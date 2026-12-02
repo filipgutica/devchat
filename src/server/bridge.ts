@@ -455,7 +455,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     if (labels.undeliverable !== undefined) return state.unconfirmed.includes(id) ? 'unconfirmed' : 'undeliverable'
     const attempt = state.attempts[id]
     if (attempt?.resend) return attempt.unchecked ? 'checking' : 'sending'
-    return attempt?.held ? 'uncertain' : 'waiting'
+    if (attempt?.held) return 'uncertain'
+    // A try T3 has not answered yet, in flight or left by a run that died: not late, only unconfirmed.
+    return (attempt?.tries.length ?? 0) > 0 ? 'confirming' : 'waiting'
   }
 
   /** The asked messages' states from their records; answers the ones that have none. */

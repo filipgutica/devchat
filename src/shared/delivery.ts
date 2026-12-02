@@ -75,6 +75,7 @@ export function deliveryRecord({ id, ...labels }: DeliveryInput) {
 /**
  * Where a delivery the bridge took up stands, beyond `fwd` on the message:
  * - `waiting`: not sent yet; its record is written, a definite failure left it to retry, or a run stopped before it.
+ * - `confirming`: a try is sent and T3 has not answered yet; the bridge holds it once a run finds its fate unknown.
  * - `uncertain`: held; a send's fate is unknown.
  * - `sending`: the user asked to send it again.
  * - `checking`: the user asked to send it again, and the last read for its earlier tries failed, so
@@ -82,4 +83,4 @@ export function deliveryRecord({ id, ...labels }: DeliveryInput) {
  * - `undeliverable`: its `to` thread is gone.
  * - `unconfirmed`: its `to` thread is gone, and a try T3 may have shown before then was never confirmed.
  */
-export type DeliveryState = 'waiting' | 'uncertain' | 'sending' | 'checking' | 'undeliverable' | 'unconfirmed'
+export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'undeliverable' | 'unconfirmed'

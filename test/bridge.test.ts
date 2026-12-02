@@ -709,3 +709,34 @@ test('The deliveries read scans a bounded number of posts past the cursor, and a
   await host.write({ kind: 'msg', rid: ui(2), text: 'Second.' }, { kind: 'msg', rid: ui(3), text: 'Third, past the bound.' })
   assert.deepEqual(await bridge.deliveries([ui(1), ui(3)]), { [ui(1)]: 'waiting' })
 })
+
+test('A send whose answer is still in flight reads as confirming, not waiting, and cannot be sent again yet', async (t) => {
+  const gate = () => {
+    let resolve = () => {}
+    const promise = new Promise<void>((done) => { resolve = done })
+    return { promise, resolve }
+  }
+  const accepted = gate()
+  const answer = gate()
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async send(input) {
+        const sent = await port.send(input)
+        accepted.resolve()
+        await answer.promise
+        return sent
+      },
+    }),
+  })
+  await host.bridge().run()
+  await host.write({ kind: 'msg', rid: ui(1), text: 'T3 took it; its answer is on the way.' })
+  const bridge = host.bridge()
+  const running = bridge.run()
+  await accepted.promise
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'confirming' })
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'refused')
+  answer.resolve()
+  await running
+  assert.ok((await host.posted(ui(1))).labels.fwd)
+})

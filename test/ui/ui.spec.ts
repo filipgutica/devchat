@@ -1479,6 +1479,23 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(held.getByRole('button', { name: 'Send again' })).toBeVisible()
   })
 
+  test('A send whose answer is in flight reads Waiting for T3 to confirm, however old, with no Send again', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    // The bridge's answer for every message asked about: a try T3 has not confirmed yet.
+    await page.route('**/api/ui/deliveries?*', (route) => {
+      const rids = new URL(route.request().url()).searchParams.getAll('rid')
+      return route.fulfill({ json: { deliveries: Object.fromEntries(rids.map((rid) => [rid, 'confirming'])) } })
+    })
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('On its way.')
+    await composer(page, 'Message #global').press('Enter')
+    await page.clock.runFor(11 * 60_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'On its way.' })
+    await expect(row.locator('.delivery')).toHaveText('Waiting for T3 to confirm')
+    await expect(row.getByRole('button', { name: 'Send again' })).toHaveCount(0)
+  })
+
   test('A failed deliveries read keeps the last delivery lines and the rest of the page', async ({ page, host }) => {
     await page.clock.install()
     await host.pass()

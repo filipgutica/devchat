@@ -35,6 +35,7 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
   const state = message.labels.rid === undefined ? undefined : states[message.labels.rid]
   if (state === 'undeliverable') return 'Not delivered: thread is gone'
   if (state === 'unconfirmed') return 'Thread is gone; delivery could not be confirmed'
+  if (state === 'confirming') return 'Waiting for T3 to confirm'
   if (state === 'uncertain') return 'Delivery uncertain'
   if (state === 'sending') return 'Sending again'
   if (state === 'checking') return 'Waiting for T3 to check the earlier send'
