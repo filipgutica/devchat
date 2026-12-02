@@ -79,14 +79,15 @@ export function App() {
         readT3State(),
         opened,
       ])
-      // Which delivery each shown message has, read after the lists that name the messages.
+      // Which delivery each shown message has, read after the lists that name the messages. A failed
+      // read keeps the states shown before, so the rest of the page still updates.
       const states = await readDeliveries(undelivered([
         ...[...needs.open, ...needs.answered, ...(threads ?? [])].flatMap(({ message, last, turn }) => [message, last, turn]),
         open?.root, ...(open?.replies ?? []),
-      ]))
+      ])).catch(() => undefined)
       // A newer read started meanwhile: its answer is the one to show.
       if (run !== latest.current) return
-      setDeliveryStates(states)
+      if (states) setDeliveryStates(states)
       setNeedsYou(needs)
       setRepos(channels.repos)
       setT3(coordinator)
