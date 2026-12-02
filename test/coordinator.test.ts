@@ -106,7 +106,7 @@ type SyncOutcome = 'ok' | 'locked' | 'stopped'
 type ReferenceOptions = {
   /** This machine's `claims/` files: a fresh coordinator turn after a crash shares them. */
   claims?: Set<string>
-  /** What each `devchat sync` does, in turn; then `ok`. */
+  /** What each run of `devchat sync` does, in turn; then `ok`. */
   syncs?: SyncOutcome[]
 }
 /** What `verify` printed on exit 0, one key each. */
@@ -138,11 +138,10 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
     )
     return 'prints' in checked ? { printed: checked.prints as Printed } : { reason: checked.reason }
   }
-  /** `devchat sync`, once more when another sync holds the lock: whether it counts. */
+  /** `devchat sync`, up to 3 runs until one counts: whether one did. */
   const sync = () => {
-    for (let run = 0; run < 2; run += 1) {
-      const outcome = outcomes.shift() ?? 'ok'
-      if (outcome !== 'locked') return outcome === 'ok'
+    for (let run = 0; run < 3; run += 1) {
+      if ((outcomes.shift() ?? 'ok') === 'ok') return true
     }
     return false
   }
@@ -226,17 +225,10 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
       throw error
     }
   }
-  /**
-   * `devchat msg reply`, which names only a message this machine's snapshot holds: `stale` without a
-   * sync that counted, `not-a-message` when the board has no message with that rid.
-   */
-  const reply = async (id: string, root: string, synced: boolean) => {
-    if (!synced) return 'stale'
-    const response = await host.server.tailnet.request(`/threads?channel=msg&label=${encodeURIComponent(`rid=${root}`)}`)
-    if ((JSON.parse(response.body) as { threads: unknown[] }).threads.length === 0) return 'not-a-message'
+  /** `devchat msg reply` in a message thread. */
+  const reply = async (id: string, root: string) => {
     acts.push(`reply ${root}`)
     await host.submit({ v: 1, rid: forRid(id, 'note'), kind: 'note', root, text: 'Noted.', by: 'coordinator' })
-    return 'replied'
   }
 
   /**
@@ -267,8 +259,9 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
     if (!printed) return
     claims.add(id)
     printedBefore.set(id, printed)
-    const synced = sync()
-    const { kind, root = '', repo, env, thread: to, user = '' } = printed
+    // No sync that counts: nothing for this ID, and the delivery stays open.
+    if (!sync()) return
+    const { kind, root = '', repo, env, thread: to, user = '', channel } = printed
     const mayLaunch = asksForThread(user) && repo !== undefined && allowlist(thread).includes(repo.split('/')[0] ?? '')
     if (kind === 'summary') {
       acts.push(`summary ${id}`)
@@ -283,7 +276,8 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
     } else if (to !== undefined) {
       // A thread with no `env` is out of reach: only the ack. A gone thread too, unless the user asks for a new one.
       if (env !== undefined && !await send(to, id, user) && mayLaunch) await launch(id, printed)
-    } else if (await reply(id, root, synced) === 'stale') return
+    } else if (channel === 'msg') await reply(id, root)
+    // An answer in a work item with no thread waits for its agent's next `devchat work start`: only the ack.
     if (!stopBeforeAck) await ack(id, thread, printed.nonce ?? '')
   }
 
@@ -559,7 +553,7 @@ test('Scripted: a send that fails in any way but a missing thread starts nothing
   }
 })
 
-test('Scripted: an answer to a work item with no thread is acked only after a sync that counts', async (t) => {
+test('Scripted: a turn acts only after a sync that counts, within 3 runs; an answer verify prints in channel work is then only acked', async (t) => {
   const host = await startHost(t)
   const { coordinator } = await answerFor(host, { user: 'Use CSV.', thread: false })
   const claims = new Set<string>()
@@ -569,11 +563,30 @@ test('Scripted: an answer to a work item with no thread is acked only after a sy
     return ref.acts
   }
 
-  assert.deepEqual(await turn(['stopped']), [], 'a stopped sync decides nothing')
-  assert.deepEqual(await turn(['locked', 'locked']), [], 'nor a sync another one holds the lock for')
-  assert.equal((await host.labels(`out:${ui(1)}`)).done, undefined)
-  assert.deepEqual(await turn(['locked', 'ok']), [`ack ${ui(1)}`], 'msg reply finds no message with that rid: the reply waits for the agent')
+  assert.deepEqual(await turn(['stopped', 'stopped', 'stopped']), [], 'three stopped syncs decide nothing')
+  assert.deepEqual(await turn(['locked', 'locked', 'locked']), [], 'nor three syncs another one holds the lock for')
+  assert.equal((await host.labels(`out:${ui(1)}`)).done, undefined, 'the delivery stays open, for the summary to list')
+  assert.deepEqual(await turn(['stopped', 'locked', 'ok']), [`ack ${ui(1)}`], 'the third run counts: the reply waits for the work item\'s agent')
   assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
+})
+
+test('Scripted: an answer verify prints in channel msg is answered in the message thread, then acked', async (t) => {
+  const host = await startHost(t)
+  await firstEnable(host)
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Rerun the nightly import.', repo: 'example/project' })
+  await host.submit(
+    { v: 1, rid: 'queue-1', kind: 'queue', root: ui(1), text: '', by: 'coordinator' },
+    { ...agent, rid: 'ask-1', kind: 'ask', root: ui(1), text: 'Skip the failed rows?' },
+  )
+  await host.write({ kind: 'answer', rid: ui(2), root: ui(1), re: 'ask-1', text: 'Yes.' })
+  await host.bridge().run()
+  const [coordinator] = host.coordinatorThreads()
+  assert.ok(coordinator)
+  const envelope = host.fake.messages(coordinator.threadId).find(({ text }) => text.startsWith(`[devchat delivery] id=${ui(2)}`))?.text ?? ''
+  const ref = referenceCoordinator(host)
+  await ref.handle(coordinator.threadId, envelope)
+
+  assert.deepEqual(ref.acts, [`reply ${ui(1)}`, `ack ${ui(2)}`])
 })
 
 test('One coordinator thread per date: a crash after the launch and before the record write starts no second thread, also after a re-approval', async (t) => {
@@ -784,4 +797,42 @@ test('The summary record: an allowlisted item whose text names a repo off the al
   const record = await summaryRecord(host)
   assert.ok(record.includes('- work-1 · work · example/project · question open · 0 days since its last post · "Port the fix from [another repo]."'), record.join('\n'))
   assert.doesNotMatch(record.join('\n'), /secret/i)
+})
+
+test('The summary state lists deliveries T3 took over a day ago that no ack settled: rids only, allowlisted only, none deleted or acked', async (t) => {
+  const host = await startHost(t, { writerAllowlist: ['example', 'other'], allowlist: ['example'] })
+  // Board stamps posts with the real time, so the clock starts there.
+  host.clock.now = new Date()
+  await firstEnable(host)
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'Acked.', repo: 'example/project' },
+    { kind: 'msg', rid: ui(2), text: 'Never acted on.', repo: 'example/project' },
+    { kind: 'msg', rid: ui(3), text: 'Never acted on either.', repo: 'other/secret' },
+    { kind: 'msg', rid: ui(4), text: 'Deleted by the user.', repo: 'example/project' },
+  )
+  await host.bridge().run()
+  const [coordinator] = host.coordinatorThreads()
+  assert.ok(coordinator)
+  const ref = referenceCoordinator(host)
+  await ref.handle(coordinator.threadId, `[devchat delivery] id=${ui(1)}`)
+  await host.owner.delete((await host.owner.posted(`app:${ui(4)}`)).id)
+  const notActed = (state: string) => state.split('\n').filter((line) => line.startsWith('Not acted'))
+
+  assert.deepEqual(notActed(await host.coordinator().summaryState('2026-12-02')), [], 'none is over a day old yet')
+  host.clock.now = new Date(Date.now() + 2 * day)
+  const state = await host.coordinator().summaryState('2026-12-04')
+  assert.deepEqual(notActed(state), [`Not acted; write again (no ack for over a day): 1 · ${ui(2)}`])
+  assert.doesNotMatch(state, /secret|Never acted/i, 'rids only, and none off the allowlist')
+})
+
+test('The summary state fits its limit with the deliveries not acted on, and names at most 10 of them', () => {
+  const item: BriefItem = { rid: 'work-1', channel: 'work', repo: 'example/project', state: 'question open', days: 0 }
+  const notActed = Array.from({ length: 30 }, (_, n) => `${String(n).padStart(2, '0')}${'a'.repeat(194)}`)
+  const state = summaryState({ allowlist: ['example'], waiting: Array.from({ length: 60 }, () => ({ item, text: 'x'.repeat(400) })), quiet: 0, notActed, limit: 5000 })
+
+  assert.ok(state.length <= 5000, String(state.length))
+  const [line = ''] = state.split('\n').filter((one) => one.startsWith('Not acted'))
+  assert.ok(line.startsWith('Not acted; write again (no ack for over a day): 30 · 00'), line)
+  assert.ok(line.endsWith(`09${'a'.repeat(194)}, and 20 more`), line)
+  assert.match(state, /^- and \d+ more, cut to fit$/m)
 })

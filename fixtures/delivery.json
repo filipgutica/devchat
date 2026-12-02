@@ -241,6 +241,7 @@
         "kind": "answer",
         "nonce": "0123456789abcdef0123456789abcdef",
         "root": "work-1",
+        "channel": "work",
         "repo": "example/project",
         "machine": "laptop",
         "env": "env-1",
@@ -248,6 +249,75 @@
         "re": "ask-1",
         "ask": "Which format?",
         "user": "Use CSV."
+      }
+    },
+    {
+      "name": "an answer in a message thread: verify prints channel msg, so the root is a message",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000003",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000003",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "parent": "app:ui-00000000-0000-4000-8000-000000000003",
+          "id": "app:ask-3",
+          "text": "Roll back first?",
+          "labels": {
+            "rid": "ask-3",
+            "by": "agent",
+            "kind": "ask"
+          }
+        },
+        {
+          "parent": "app:ui-00000000-0000-4000-8000-000000000003",
+          "id": "app:ui-00000000-0000-4000-8000-000000000004",
+          "text": "Yes.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000004",
+            "by": "user",
+            "kind": "answer",
+            "re": "ask-3"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000004",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000004",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000004",
+            "root": "ui-00000000-0000-4000-8000-000000000003",
+            "re": "ask-3",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000004",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 0,
+      "prints": {
+        "delivery": "ui-00000000-0000-4000-8000-000000000004",
+        "kind": "answer",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "root": "ui-00000000-0000-4000-8000-000000000003",
+        "channel": "msg",
+        "repo": "example/project",
+        "re": "ask-3",
+        "ask": "Roll back first?",
+        "user": "Yes."
       }
     },
     {
@@ -348,6 +418,7 @@
         "kind": "answer",
         "nonce": "0123456789abcdef0123456789abcdef",
         "root": "work-1",
+        "channel": "work",
         "repo": "example/project",
         "machine": "laptop",
         "env": "env-1",

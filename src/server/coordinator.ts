@@ -7,7 +7,7 @@ import { boardTextLimit, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { brief, summaryState, type BriefItem } from './brief.ts'
 import type { T3Port } from './t3-port.ts'
-import { isAllowlisted, withTurn } from './writer.ts'
+import { findOwn, isAllowlisted, withTurn } from './writer.ts'
 
 /** The day's coordinator thread, once T3 started it. Kept apart from the bridge's state, which a new `epoch` resets. */
 const stateSchema = z.object({ date: z.string(), threadId: z.string() })
@@ -113,6 +113,25 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     return { waiting: [...waiting.values()].sort((a, b) => byAge(a.item, b.item)), quiet: quiet.sort(byAge) }
   }
 
+  /**
+   * The deliveries of the user's posts that T3 took (`fwd` on the post) more than a day ago and that no
+   * ack settled: a record with no `done` and no `undeliverable`, oldest first, by rid. A record off
+   * the allowlist, or whose post or root the user deleted, is left out.
+   */
+  async function notActed(port: BoardPort) {
+    const stale: MessageView[] = []
+    for (const { message: record } of await allThreads(port, { channel: channels.out })) {
+      const { rid, kind, done, undeliverable, src, root, repo, dest } = record.labels
+      if (rid === undefined || kind === 'summary' || done !== undefined || undeliverable !== undefined) continue
+      if (now().getTime() - Date.parse(record.createdAt) <= day) continue
+      if ([repo, dest].some((named) => named !== undefined && !isAllowlisted(named, allowlist))) continue
+      const [post, rootPost] = await Promise.all([findOwn(port, `app:${src}`), findOwn(port, `app:${root}`)])
+      if (!post || post.deleted || post.labels.fwd === undefined || !rootPost || rootPost.deleted) continue
+      stale.push(record)
+    }
+    return stale.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).map(({ labels }) => labels.rid ?? '')
+  }
+
   return {
     /** The coordinator thread for `date`, started with the brief when the date has none. */
     async thread(date: string) {
@@ -143,7 +162,7 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
         return { item, text: thread.message.labels.ask === 'open' && turn ? turn.text : thread.message.text }
       })
       const limit = boardTextLimit - deliveryText(`summary@${date}`, 'summary').length - 1
-      return summaryState({ allowlist, waiting: texts, quiet: quiet.length, limit })
+      return summaryState({ allowlist, waiting: texts, quiet: quiet.length, notActed: await notActed(port), limit })
     },
   }
 }

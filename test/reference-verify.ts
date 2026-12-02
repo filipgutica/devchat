@@ -67,7 +67,10 @@ export async function referenceVerify(request: Request, { delivery, thread, outb
   return {
     exit: 0,
     prints: {
-      delivery, kind: kind ?? '', nonce: nonce ?? '', root: root.labels.rid ?? '', ...routing,
+      delivery, kind: kind ?? '', nonce: nonce ?? '', root: root.labels.rid ?? '',
+      // An answer names its root's channel, so the coordinator tells a message from a work item.
+      ...(kind === 'answer' ? { channel: root.channel } : {}),
+      ...routing,
       ...(ask ? { re: ask.labels.rid ?? '', ask: ask.text } : {}),
       user: src.text,
     },
