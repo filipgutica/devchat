@@ -834,12 +834,12 @@ test('The summary state lists deliveries T3 took over a day ago that no ack sett
   const ref = referenceCoordinator(host)
   await ref.handle(coordinator.threadId, `[devchat delivery] id=${ui(1)}`)
   await host.owner.delete((await host.owner.posted(`app:${ui(4)}`)).id)
-  const notActed = (state: string) => state.split('\n').filter((line) => line.startsWith('Not acted'))
+  const notActed = (state: string) => state.split('\n').filter((line) => line.startsWith('No acknowledgement'))
 
   assert.deepEqual(notActed(await host.coordinator().summaryState('2026-12-02')), [], 'none is over a day old yet')
   host.clock.now = new Date(Date.now() + 2 * day)
   const state = await host.coordinator().summaryState('2026-12-04')
-  assert.deepEqual(notActed(state), [`Not acted; write again (no ack for over a day): 1 · ${ui(2)}`])
+  assert.deepEqual(notActed(state), [`No acknowledgement recorded for over a day. Check the original before repeating: 1 · ${ui(2)}`])
   assert.doesNotMatch(state, /secret|Never acted/i, 'rids only, and none off the allowlist')
 })
 
@@ -849,8 +849,8 @@ test('The summary state fits its limit with the deliveries not acted on, and nam
   const state = summaryState({ allowlist: ['example'], waiting: Array.from({ length: 60 }, () => ({ item, text: 'x'.repeat(400) })), quiet: 0, notActed, limit: 5000 })
 
   assert.ok(state.length <= 5000, String(state.length))
-  const [line = ''] = state.split('\n').filter((one) => one.startsWith('Not acted'))
-  assert.ok(line.startsWith('Not acted; write again (no ack for over a day): 30 · 00'), line)
+  const [line = ''] = state.split('\n').filter((one) => one.startsWith('No acknowledgement'))
+  assert.ok(line.startsWith('No acknowledgement recorded for over a day. Check the original before repeating: 30 · 00'), line)
   assert.ok(line.endsWith(`09${'a'.repeat(194)}, and 20 more`), line)
   assert.match(state, /^- and \d+ more, cut to fit$/m)
 })
