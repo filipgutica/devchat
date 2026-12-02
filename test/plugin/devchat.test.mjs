@@ -451,10 +451,13 @@ test('the plugin registers its hook and both marketplace entries', () => {
     policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
     category: 'Productivity',
   }])
-  for (const manifest of ['.claude-plugin', '.codex-plugin', '.antigravity-plugin']) assert.equal(read(`plugin/${manifest}/plugin.json`).name, 'devchat', manifest)
-  // A release stamps one version into all five manifests; the hosts cache the plugin by it.
-  assert.equal(PLUGIN_MANIFESTS.length, 5)
-  assert.equal(new Set(PLUGIN_MANIFESTS.map((path) => read(path).version)).size, 1, 'one version in every manifest')
+  const pluginManifests = ['.claude-plugin', '.codex-plugin', '.antigravity-plugin'].map((host) => `plugin/${host}/plugin.json`)
+  for (const path of pluginManifests) assert.equal(read(path).name, 'devchat', path)
+  // A release stamps one version into all five manifests; the hosts cache the plugin by it. The
+  // stamp list names each of them once, and they all carry one version.
+  const manifests = ['.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json', ...pluginManifests]
+  assert.deepEqual([...PLUGIN_MANIFESTS].sort(), [...manifests].sort(), 'the release stamps each manifest once')
+  assert.deepEqual(manifests.map((path) => [path, read(path).version]), manifests.map((path) => [path, read(manifests[0]).version]), 'one version in every manifest')
   const hooks = read('plugin/hooks/hooks.json').hooks
   assert.deepEqual(Object.keys(hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse'])
   assert.equal(hooks.SessionStart[0].matcher, undefined, 'every start, resume included, reaches the hook')

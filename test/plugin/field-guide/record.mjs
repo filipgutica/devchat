@@ -1,12 +1,20 @@
 // Records Field Guide's side of the differential tests, so they run without Field Guide.
 //
-//   node test/plugin/field-guide/record.mjs --filip-stack <checkout>
+//   node test/plugin/field-guide/record.mjs --filip-stack <checkout> [--out <dir>]
 //
-// <checkout> is a clean filip-stack checkout; its plugins/field-guide is the oracle. The recorder
-// runs the cases in cases.mjs through Field Guide's real CLI and hook, as filip-stack's tests did
-// (tests/devchat at a11347b2), and writes guide.json, hook.json, and migrate.json here. Each file
-// names the commit it came from and keeps the inputs it was made from. Scratch paths in recorded
-// output are replaced by placeholders. It runs no devchat code.
+// <checkout> is a clean filip-stack checkout at a11347b2, the commit the checked-in recordings
+// name; its plugins/field-guide is the oracle. The recorder runs the cases in cases.mjs through
+// Field Guide's real CLI and hook, as filip-stack's tests did (tests/devchat at a11347b2), and
+// writes guide.json, hook.json, and migrate.json to <dir>, by default this folder. Each file names
+// the commit it came from and keeps the inputs it was made from. Scratch paths in recorded output
+// are replaced by placeholders. It runs no devchat code.
+//
+// Field Guide stamps times and random evidence and annotation IDs, so two recordings never match
+// byte for byte. To check that a fresh recording agrees with the checked-in one, record to another
+// folder and compare them with compare.mjs:
+//
+//   node test/plugin/field-guide/record.mjs --filip-stack <a11347b2 checkout> --out "$TMPDIR/fg"
+//   node test/plugin/field-guide/compare.mjs "$TMPDIR/fg"
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -20,8 +28,8 @@ import {
   storeCaptures, storeTriggers,
 } from './cases.mjs'
 
-const { values } = parseArgs({ options: { 'filip-stack': { type: 'string' } } })
-if (!values['filip-stack']) throw new Error('usage: node test/plugin/field-guide/record.mjs --filip-stack <checkout>')
+const { values } = parseArgs({ options: { 'filip-stack': { type: 'string' }, out: { type: 'string' } } })
+if (!values['filip-stack']) throw new Error('usage: node test/plugin/field-guide/record.mjs --filip-stack <checkout> [--out <dir>]')
 const checkout = resolve(values['filip-stack'])
 const commit = execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
 const dirty = execFileSync('git', ['-C', checkout, 'status', '--porcelain', '--', 'plugins/field-guide'], { encoding: 'utf8' })
@@ -30,9 +38,12 @@ const source = `Field Guide at filip-stack ${commit.slice(0, 8)} (${commit}, plu
 
 const fieldGuideRoot = join(checkout, 'plugins/field-guide')
 const fieldGuideCli = join(fieldGuideRoot, 'skills/field-guide/scripts/field-guide.mjs')
+// The handoff retrieve command as an agent types it: the CLI path shell-quoted, so a checkout path
+// with spaces stays one word, as Field Guide's hook reads the command.
+const retrieveCommand = `node '${fieldGuideCli.replaceAll("'", "'\\''")}' retrieve --event handoff`
 const fieldGuideHook = JSON.parse(readFileSync(join(fieldGuideRoot, 'hooks/hooks.json'), 'utf8')).hooks.UserPromptSubmit[0].hooks[0].command
 const noNetwork = pathToFileURL(fileURLToPath(new URL('../no-network.mjs', import.meta.url))).href
-const here = fileURLToPath(new URL('.', import.meta.url))
+const out = values.out ? resolve(values.out) : fileURLToPath(new URL('.', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'devchat-fg-record-'))
 process.on('exit', () => rmSync(scratch, { recursive: true, force: true }))
 
@@ -44,7 +55,7 @@ const gitRepo = (dir, origin) => {
 const write = (name, recording) => {
   const text = `${JSON.stringify({ source, ...recording }, null, 2)}\n`
   assert.ok(!text.includes(scratch) && !text.includes(checkout), `${name} records no scratch or checkout path`)
-  writeFileSync(join(here, name), text)
+  writeFileSync(join(out, name), text)
   console.log(`wrote ${name}`)
 }
 
@@ -188,7 +199,7 @@ const recordHook = () => {
     const base = { hook_event_name: event, session_id: key, cwd: checkouts.here }
     const input = event === 'SessionStart' ? { ...base, source: start }
       : event === 'UserPromptSubmit' ? { ...base, prompt: text }
-        : { ...base, tool_name: 'Bash', tool_input: { command: retrieve ? `node ${fieldGuideCli} retrieve --event handoff` : command }, tool_response: { stdout: '' } }
+        : { ...base, tool_name: 'Bash', tool_input: { command: retrieve ? retrieveCommand : command }, tool_response: { stdout: '' } }
     return { step, output: runFieldGuideHook(t3State, input) }
   })
 
@@ -200,7 +211,7 @@ const recordHook = () => {
     response,
     output: runFieldGuideHook(t4State, {
       hook_event_name: 'PostToolUse', session_id: 'corpus', cwd: checkouts.here, tool_name: 'Bash',
-      tool_input: { command: command.replace('RETRIEVE', `${fieldGuideCli} retrieve --event handoff`) }, tool_response: response,
+      tool_input: { command: command.replace('RETRIEVE', retrieveCommand) }, tool_response: response,
     }),
   }))
 
@@ -241,7 +252,7 @@ const recordMigrate = () => {
   write('migrate.json', { store: { captures: storeCaptures, triggers: storeTriggers, ids, files } })
 }
 
-mkdirSync(here, { recursive: true })
+mkdirSync(out, { recursive: true })
 recordGuide()
 recordHook()
 recordMigrate()

@@ -5,7 +5,7 @@ The devchat app, its host installer (`devchat-host`), the board contract, and th
 ## Checks
 
 - `pnpm verify`: typecheck, every `test/*.test.ts`, the plugin's tests, build, and pack, as CI runs it. Run it before you push.
-- `pnpm test:plugin`: the plugin's tests in `test/plugin/` (plain `.mjs` under `node --test`). The Field Guide comparisons read recordings in `test/plugin/field-guide/`; rebuild them with `node test/plugin/field-guide/record.mjs --filip-stack <checkout>` when a case in `cases.mjs` changes.
+- `pnpm test:plugin`: the plugin's tests in `test/plugin/` (plain `.mjs` under `node --test`). The Field Guide comparisons read recordings in `test/plugin/field-guide/`, made from filip-stack `a11347b2`. When a case in `cases.mjs` changes, rebuild them with `node test/plugin/field-guide/record.mjs --filip-stack <checkout at a11347b2>`. To check a fresh recording without replacing the checked-in one, add `--out <dir>`, then run `node test/plugin/field-guide/compare.mjs <dir>`. It ignores timestamps and generated IDs but keeps record recency order.
 - `pnpm test:ui`: Playwright specs in `test/ui/` against the built UI. Run it after any change under `ui/` or to a read the UI makes.
 - One file: `node --test test/<name>.test.ts`. Board tests need Node 22.20 or later; CI uses 24.
 - `test/host-setup-ci.sh` installs system services and runs only in GitHub Actions. Locally, check it with `bash -n`; the `host-setup` CI job is its real run.
