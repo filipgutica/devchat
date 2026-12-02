@@ -84,7 +84,8 @@ function connectionFailure(error: unknown, signal: AbortSignal) {
 const aboveLimit = /^Thread "[^"]*" runs in \S+, above this caller's \S+ limit\./
 const missingThread = (message: string, threadId: string) =>
   ['The thread was not found.', `Thread ${threadId} was not found.`, `Thread ${threadId} is no longer available.`].some((start) => message.startsWith(start))
-const archivedThread = (message: string, threadId: string) => message.startsWith(`Thread ${threadId} is archived and cannot receive messages.`)
+/** T3's whole text for an archived thread, and nothing else: a longer message is not this refusal. */
+const archivedThread = (message: string, threadId: string) => message === `Thread ${threadId} is archived and cannot receive messages.`
 
 /**
  * A tool's failure as a `T3Error`, in fixed words: T3's text can quote what the call carried, so it

@@ -318,6 +318,10 @@ test('A send to an archived thread is a definite refusal: T3 refuses it before d
   stub.archived.add(threadId)
   await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'b' }), definite())
   assert.equal(stub.fake.accepted.send, 0)
+  // Only T3's exact text: one that goes on after it is a failure devchat does not know.
+  stub.archived.clear()
+  stub.toolError = `Thread ${threadId} is archived and cannot receive messages. It was unarchived and failed later.`
+  await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'c' }), (error) => error instanceof T3Error && error.kind === 'uncertain')
 })
 
 test('An expired token or one for another origin or level is never sent; the reminder is due from 3 days before expiry', async (t) => {
