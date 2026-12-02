@@ -5,6 +5,7 @@ import { channels, rid, uiRid, userWriteSchema, type UserWrite } from '../shared
 import type { Bridge } from './bridge.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { Guard } from './guard.ts'
+import { pushEndpointSchema, pushSubscriptionSchema, type Push } from './push.ts'
 import { allThreads, findOwn, readWholeThread, withTurn, type StateWriter, type UserWriteRefusal } from './writer.ts'
 
 export type UiRouteOptions = {
@@ -17,6 +18,8 @@ export type UiRouteOptions = {
   onWrite?: () => void
   /** The bridge, when T3 is configured: it takes "Send again" and says where each delivery stands. */
   bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends'>
+  /** Push (§14): its public key and the browsers' subscriptions. Without it push reads as off. */
+  push?: Pick<Push, 'enabled' | 'publicKey' | 'subscribe' | 'unsubscribe'>
 }
 
 /** The channels the route reads and writes. No query reaches any other channel. */
@@ -150,18 +153,8 @@ const reads: Record<string, (port: BoardPort, query: URLSearchParams) => Promise
 }
 
 /** The UI write a request's JSON body holds, once the guard passes every string it writes, or why not. */
-async function readWrite(request: IncomingMessage, guard: Guard): Promise<{ write: UserWrite } | { status: number; error: object }> {
-  if (header(request, 'content-type')?.split(';')[0]?.trim() !== 'application/json') {
-    return { status: 415, error: { error: 'send application/json' } }
-  }
-  const body = await readBody(request)
-  if (body === null) return { status: 413, error: { error: 'request body too large' } }
-  let parsed
-  try {
-    parsed = userWriteSchema.safeParse(JSON.parse(body))
-  } catch {
-    return { status: 400, error: { error: 'invalid JSON' } }
-  }
+function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status: number; error: object } {
+  const parsed = userWriteSchema.safeParse(body)
   if (!parsed.success) return { status: 400, error: { error: 'invalid write', issues: parsed.error.issues } }
   // Every string the request writes to the board, its `repo` too.
   const reason = Object.values(parsed.data).flatMap((value) => (typeof value === 'string' ? guard(value) ?? [] : []))[0]
@@ -185,17 +178,36 @@ async function readWrite(request: IncomingMessage, guard: Guard): Promise<{ writ
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.
  */
-export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge }: UiRouteOptions) {
+export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push }: UiRouteOptions) {
   const host = settings.host.toLowerCase()
   const authority = settings.httpsPort === 443 ? host : `${host}:${settings.httpsPort}`
   const origin = `https://${authority}`
 
-  async function write(request: IncomingMessage, response: ServerResponse) {
+  /**
+   * The checks every write passes after the Host and login: a same-origin request from the devchat
+   * origin with a JSON body of at most 64 KiB. Its parsed body, or undefined once it has answered.
+   */
+  async function guardWrite(request: IncomingMessage, response: ServerResponse): Promise<{ body: unknown } | undefined> {
     if (header(request, 'sec-fetch-site') !== 'same-origin' || header(request, 'origin') !== origin) {
       return json(response, 403, { error: 'cross-origin request' })
     }
+    if (header(request, 'content-type')?.split(';')[0]?.trim() !== 'application/json') {
+      return json(response, 415, { error: 'send application/json' })
+    }
+    const text = await readBody(request)
+    if (text === null) return json(response, 413, { error: 'request body too large' })
+    try {
+      return { body: JSON.parse(text) }
+    } catch {
+      return json(response, 400, { error: 'invalid JSON' })
+    }
+  }
+
+  async function write(request: IncomingMessage, response: ServerResponse) {
+    const guarded = await guardWrite(request, response)
+    if (!guarded) return
     if (!guard) return json(response, 503, { error: 'the text guard is not loaded' })
-    const parsed = await readWrite(request, guard)
+    const parsed = readWrite(guarded.body, guard)
     if (!('write' in parsed)) return json(response, parsed.status, parsed.error)
     if (parsed.write.kind === 'resend') {
       // No post: the bridge sends the held delivery again, once per request rid, with a new try.
@@ -224,6 +236,29 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
   }
 
   /**
+   * A browser's push subscription (§14): POST adds it, or replaces the one with its endpoint, and
+   * DELETE removes it. Refused: 404 while push is off, 400 for an endpoint off the push services'
+   * list or malformed keys, and 409 `full` for a 21st endpoint.
+   */
+  async function subscription(request: IncomingMessage, response: ServerResponse) {
+    const guarded = await guardWrite(request, response)
+    if (!guarded) return
+    if (!push?.enabled) return json(response, 404, { error: 'push is off' })
+    if (request.method === 'DELETE') {
+      const parsed = pushEndpointSchema.safeParse(guarded.body)
+      if (!parsed.success) return json(response, 400, { error: 'invalid push endpoint' })
+      await push.unsubscribe(parsed.data.endpoint)
+      return json(response, 200, { subscribed: false })
+    }
+    const parsed = pushSubscriptionSchema.safeParse(guarded.body)
+    // The issues would quote the endpoint: the answer names none of it.
+    if (!parsed.success) return json(response, 400, { error: 'invalid push subscription' })
+    const outcome = await push.subscribe(parsed.data)
+    if (outcome === 'full') return json(response, 409, { error: 'this host already has the most push subscriptions it keeps', refused: 'full' })
+    json(response, outcome === 'added' ? 201 : 200, { subscribed: true })
+  }
+
+  /**
    * Where the user's messages stand with the bridge, by rid, for the delivery lines (§12): those with
    * a record, and of them the held, resent, and undeliverable ones. A message with no state here was
    * never taken up by the bridge, such as one from before it was on. Empty without a bridge.
@@ -236,6 +271,11 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     return [200, bridge ? { deliveries: await bridge.deliveries(rids), resends: await bridge.resends() } : { deliveries: {}, resends: {} }]
   }
 
+  /** Whether push is on, and the VAPID public key a browser subscribes with (§14). */
+  async function pushInfo(): Promise<[number, unknown]> {
+    return [200, push?.enabled ? { enabled: true, publicKey: push.publicKey } : { enabled: false, publicKey: null }]
+  }
+
   /** Answers a request under `/api/ui/`. */
   return async (request: IncomingMessage, response: ServerResponse, url: URL) => {
     if (header(request, 'host') !== authority) return json(response, 403, { error: 'wrong host' })
@@ -245,7 +285,11 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       if (request.method !== 'POST') return void response.writeHead(405, { Allow: 'POST' }).end()
       return write(request, response)
     }
-    const read = name === 'deliveries' ? deliveries : Object.hasOwn(reads, name) ? reads[name] : undefined
+    if (name === 'push/subscriptions') {
+      if (request.method !== 'POST' && request.method !== 'DELETE') return void response.writeHead(405, { Allow: 'POST, DELETE' }).end()
+      return subscription(request, response)
+    }
+    const read = name === 'deliveries' ? deliveries : name === 'push' ? pushInfo : Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     // Only the devchat origin's own page reads through the user's browser (devchat#6): another

@@ -157,3 +157,30 @@ test('At request time the shell serves a listed path only while it is still a re
   await symlink(join(build, '.hidden', 'assets'), join(build, 'assets'))
   assert.equal((await fetch(`${url}/assets/c.js`)).status, 404)
 })
+
+test('The PWA files: the manifest and icons with their types, and /sw.js unhashed, never cached long, under the page\'s policy; /devchat.json says push is on', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-shell-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await mkdir(join(dir, 'icons'))
+  await writeFile(join(dir, 'index.html'), '<!doctype html>')
+  await writeFile(join(dir, 'sw.js'), 'self.addEventListener("push", () => {})')
+  await writeFile(join(dir, 'manifest.webmanifest'), '{"name":"devchat"}')
+  await writeFile(join(dir, 'icons', 'icon-192.png'), 'png')
+
+  const push = { enabled: true, publicKey: 'key', subscribe: async () => 'added' as const, unsubscribe: async () => undefined }
+  const app = createApp({ version: '0.0.0', shell: dir, push, openBoard: () => { throw new Error('no board in this test') } })
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  t.after(() => app.close())
+  const url = `http://127.0.0.1:${(app.address() as AddressInfo).port}`
+
+  const worker = await fetch(`${url}/sw.js`)
+  assert.equal(worker.headers.get('content-type'), 'text/javascript; charset=utf-8')
+  assert.equal(worker.headers.get('cache-control'), 'no-cache')
+  assert.equal(worker.headers.get('content-security-policy'), (await fetch(`${url}/`)).headers.get('content-security-policy'))
+  assert.equal((await fetch(`${url}/manifest.webmanifest`)).headers.get('content-type'), 'application/manifest+json')
+  assert.equal((await fetch(`${url}/icons/icon-192.png`)).headers.get('content-type'), 'image/png')
+  // /devchat.json says push is on when the host turned it on, with the board unreachable too.
+  const info = await (await fetch(`${url}/devchat.json`)).json() as { push: unknown; board: unknown }
+  assert.deepEqual([info.push, info.board], [{ enabled: true }, { reachable: false }])
+})

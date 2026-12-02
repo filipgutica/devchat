@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { createPush, maxSubscriptions, type PushSend, type PushSubscription } from '../src/server/push.ts'
+import { createStateWriter } from '../src/server/writer.ts'
+import type { Intent, UserPostWrite } from '../src/shared/layout.ts'
+import { createMemoryBoard } from '../src/testing/index.ts'
+
+const agent = { v: 1, by: 'laptop-claude' } as const
+const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+/** A subscription as a browser's `toJSON()` gives it: an FCM endpoint, a 65-byte key, a 16-byte secret. */
+const subscription = (n: number): PushSubscription => ({
+  endpoint: `https://fcm.googleapis.com/fcm/send/device-${n}`,
+  expirationTime: null,
+  keys: { p256dh: `B${String(n).padStart(86, 'k')}`, auth: `a${String(n).padStart(21, 's')}` },
+})
+
+type Sent = { endpoint: string; text: string }
+
+/**
+ * A board in memory, the state writer, and push over a fake sender: no test reaches a push service.
+ * `answer` decides each send's HTTP status by endpoint, or throws for no answer. Each `push()` is a
+ * fresh app process on the same `push.json`.
+ */
+async function startHost(t: TestContext, { crashBeforeMark = () => false }: { crashBeforeMark?: () => boolean } = {}) {
+  const { handle, close } = createMemoryBoard()
+  t.after(close)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-push-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: {} }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
+  const sent: Sent[] = []
+  const host = {
+    file: join(dir, 'push.json'),
+    sent,
+    answer: (_endpoint: string): number => 201,
+    async push({ enabled = true }: { enabled?: boolean } = {}) {
+      const send: PushSend = async ({ subscription, text }) => {
+        sent.push({ endpoint: subscription.endpoint, text })
+        return host.answer(subscription.endpoint)
+      }
+      // `pushed` is the one label push writes: a crash before it leaves the root as it was.
+      const label: typeof handle.label = async (id, change) => {
+        if (crashBeforeMark()) throw new Error('the app died before the mark')
+        return handle.label(id, change)
+      }
+      return createPush({ enabled, file: host.file, send, openBoard: () => ({ ...handle, label }) })
+    },
+    async submit(...intents: Intent[]) {
+      for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+      await writer.pass()
+    },
+    async write(write: UserPostWrite) {
+      assert.ok(!('refused' in await writer.writeUser(write)))
+    },
+    labels: async (rid: string) => (await handle.posted(`app:${rid}`)).labels,
+    remove: async (rid: string) => void await handle.delete((await handle.posted(`app:${rid}`)).id),
+  }
+  return host
+}
+
+const work = { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the export.', repo: 'example/project' } as const satisfies Intent
+const blockingAsk = (rid: string, extra: object = {}): Intent => ({ ...agent, rid, kind: 'ask', root: 'work-1', text: 'May I drop the old table?', block: 1, ...extra })
+
+test('One block sends one push with the fixed text to every subscription, and sets pushed to its turn', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await push.subscribe(subscription(2))
+  await host.submit(work, blockingAsk('ask-1'))
+  await push.run()
+  assert.deepEqual(host.sent, [
+    { endpoint: subscription(1).endpoint, text: 'An agent is waiting on you' },
+    { endpoint: subscription(2).endpoint, text: 'An agent is waiting on you' },
+  ])
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+  // The next loops send nothing more, also from a new app process.
+  await push.run()
+  await (await host.push()).run()
+  assert.equal(host.sent.length, 2)
+})
+
+test('An ask without block sends none, also on an item an earlier ask blocked', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await host.submit(work, { ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Ship it now?' })
+  await push.run()
+  assert.deepEqual(host.sent, [])
+
+  await host.submit(blockingAsk('ask-2'))
+  await push.run()
+  assert.equal(host.sent.length, 1)
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-2', text: 'Yes.' })
+  await host.submit({ ...agent, rid: 'ask-3', kind: 'ask', root: 'work-1', re: ui(1), text: 'And the index?' })
+  await push.run()
+  assert.equal(host.sent.length, 1)
+})
+
+test('A blocking ask replaced before the loop ran sends none: by a later ask in one batch, or by a note after a crash; nor does one deleted from the board', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await host.submit(work, blockingAsk('ask-1'), { ...agent, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'Or keep it?' })
+  await push.run()
+  assert.deepEqual(host.sent, [])
+
+  // The app died after the pass that folded the block, before push ran; a note came in meanwhile.
+  await host.submit(blockingAsk('ask-3'))
+  await host.submit({ ...agent, rid: 'note-1', kind: 'note', root: 'work-1', text: 'Never mind, kept it.' })
+  await (await host.push()).run()
+  assert.deepEqual(host.sent, [])
+
+  // A deletion adds no post, so the root keeps its blocked labels; the question itself is gone.
+  await host.submit(blockingAsk('ask-4'))
+  await host.remove('ask-4')
+  await push.run()
+  assert.deepEqual(host.sent, [])
+  assert.equal((await host.labels('work-1')).status, 'blocked')
+})
+
+test('A crash between send and mark sends again; resolve, reopen, and a new block each push again', async (t) => {
+  let crash = true
+  const host = await startHost(t, { crashBeforeMark: () => crash })
+  await (await host.push()).subscribe(subscription(1))
+  await host.submit(work, blockingAsk('ask-1'))
+  await assert.rejects((await host.push()).run(), /died before the mark/)
+  assert.equal(host.sent.length, 1)
+  assert.equal((await host.labels('work-1')).pushed, undefined)
+  crash = false
+  await (await host.push()).run()
+  assert.equal(host.sent.length, 2, 'the restarted app sends again')
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+
+  const push = await host.push()
+  // Resolved: nothing. Reopened by a note, then blocked again: one more.
+  await host.submit({ ...agent, rid: 'done-1', kind: 'done', root: 'work-1', text: '' })
+  await push.run()
+  await host.submit({ ...agent, rid: 'note-1', kind: 'note', root: 'work-1', text: 'Reopening: the export failed.' }, blockingAsk('ask-2'))
+  await push.run()
+  assert.equal(host.sent.length, 3)
+  assert.equal((await host.labels('work-1')).pushed, 'ask-2')
+  // Answered, then a new block on the open item: one more.
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-2', text: 'Retry it.' })
+  await host.submit(blockingAsk('ask-3', { re: ui(1) }))
+  await push.run()
+  assert.equal(host.sent.length, 4)
+  assert.equal((await host.labels('work-1')).pushed, 'ask-3')
+})
+
+test('A subscription the push service reports gone is deleted; any other failure keeps it and leaves pushed for the next loop; the log names no endpoint or key', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  for (const n of [1, 2, 3]) await push.subscribe(subscription(n))
+  await host.submit(work, blockingAsk('ask-1'))
+  const logged: string[] = []
+  for (const method of ['log', 'error', 'warn', 'info'] as const) t.mock.method(console, method, (...args: unknown[]) => void logged.push(args.map(String).join(' ')))
+
+  const status: Record<string, number> = { [subscription(1).endpoint]: 410, [subscription(2).endpoint]: 404, [subscription(3).endpoint]: 500 }
+  host.answer = (endpoint) => status[endpoint] ?? 201
+  await push.run()
+  assert.equal((await host.labels('work-1')).pushed, undefined, 'one send failed')
+  const stored = JSON.parse(await readFile(host.file, 'utf8')) as { subscriptions: PushSubscription[] }
+  assert.deepEqual(stored.subscriptions.map(({ endpoint }) => endpoint), [subscription(3).endpoint])
+
+  // No answer at all is a failure too.
+  host.answer = () => { throw Object.assign(new Error(`connect ECONNREFUSED ${subscription(3).endpoint}`), { code: 'ECONNREFUSED' }) }
+  await push.run()
+  assert.equal((await host.labels('work-1')).pushed, undefined)
+
+  host.answer = () => 201
+  await push.run()
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+  assert.deepEqual(host.sent.map(({ endpoint }) => endpoint), [1, 2, 3, 3, 3].map((n) => subscription(n).endpoint))
+
+  assert.ok(logged.length > 0)
+  const secrets = [1, 2, 3].flatMap((n) => [subscription(n).endpoint, 'device-', subscription(n).keys.p256dh, subscription(n).keys.auth])
+  for (const line of logged) for (const secret of secrets) assert.ok(!line.includes(secret), line)
+})
+
+test('push.json is mode 600 and holds the VAPID keys and at most 20 subscriptions; a renewed endpoint replaces its subscription', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  assert.equal((await stat(host.file)).mode & 0o777, 0o600)
+  for (let n = 1; n <= maxSubscriptions; n++) assert.equal(await push.subscribe(subscription(n)), 'added')
+  assert.equal(await push.subscribe(subscription(21)), 'full')
+  const renewed = { ...subscription(1), keys: subscription(99).keys }
+  assert.equal(await push.subscribe(renewed), 'replaced')
+  await push.unsubscribe(subscription(2).endpoint)
+  assert.equal(await push.subscribe(subscription(21)), 'added')
+
+  assert.equal((await stat(host.file)).mode & 0o777, 0o600)
+  const stored = JSON.parse(await readFile(host.file, 'utf8')) as { vapid: { publicKey: string }; subscriptions: PushSubscription[] }
+  assert.equal(stored.subscriptions.length, maxSubscriptions)
+  assert.deepEqual(stored.subscriptions.find(({ endpoint }) => endpoint === renewed.endpoint), renewed)
+  // A new process keeps the key pair, so every browser's subscription stays valid.
+  const again = await host.push()
+  assert.equal(again.publicKey, push.publicKey)
+  assert.equal(stored.vapid.publicKey, push.publicKey)
+  assert.match(push.publicKey ?? '', /^[A-Za-z0-9_-]{87}$/)
+})
+
+test('With push off the app keeps no keys, accepts no subscription, and sends nothing', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push({ enabled: false })
+  assert.equal(push.publicKey, null)
+  await assert.rejects(push.subscribe(subscription(1)), /push is off/)
+  await host.submit(work, blockingAsk('ask-1'))
+  await push.run()
+  assert.deepEqual(host.sent, [])
+  await assert.rejects(stat(host.file), { code: 'ENOENT' })
+})
+
+test('A push.json that does not parse stops the app instead of making new keys', async (t) => {
+  const host = await startHost(t)
+  await (await host.push()).subscribe(subscription(1))
+  await writeFile(host.file, '{"vapid":')
+  await assert.rejects(host.push(), SyntaxError)
+})

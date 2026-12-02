@@ -5,6 +5,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { extname, join, relative, sep } from 'node:path'
 import { boardMarker } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
+import type { Push } from './push.ts'
 import type { T3State, T3Status } from './t3-port.ts'
 import { createUiRoute, type UiRouteOptions } from './ui-route.ts'
 
@@ -25,17 +26,17 @@ export type AppInfo = {
 
 /**
  * The release 3 contract: release 2's messages, queue, ack, and reactions, plus work-lane todos and
- * the guidance contract (`fixtures/guide.json`). It promises nothing of push, which is not built
- * yet, so it reads off; `t3` comes from the bridge's connection, and reads off without one.
+ * the guidance contract (`fixtures/guide.json`). `push` follows the host's `push.enabled`, and `t3`
+ * the bridge's connection; each reads off without one.
  */
-const release = { contract: 3, push: { enabled: false } } as const satisfies Pick<AppInfo, 'contract' | 'push'>
+const release = { contract: 3 } as const satisfies Pick<AppInfo, 'contract'>
 
 /**
  * The board client caches its owner token until it expires and never reads the file again, while
  * each board restart mints a new one. So every request opens a fresh handle, which reads the
  * current token from `vb serve`'s file.
  */
-async function describe(openBoard: () => Board, version: string): Promise<Omit<AppInfo, keyof WriterStats | 't3'>> {
+async function describe(openBoard: () => Board, version: string): Promise<Omit<AppInfo, keyof WriterStats | 't3' | 'push'>> {
   try {
     const marker = await createBoardPort(openBoard()).getPost(boardMarker.id)
     const epoch = Number(marker.labels.epoch)
@@ -55,11 +56,13 @@ const shellTypes: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.woff2': 'font/woff2',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
 }
 
 /**
  * The page's policy: everything from this origin, and nothing inline but styles, which ui-sdk adds
- * at run time (§12).
+ * at run time (§12). The service worker runs under it too.
  */
 const shellPolicy = [
   "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self'",
@@ -128,7 +131,7 @@ async function serveShell({ root, files }: Shell, path: string, method: string |
     'Cache-Control': urlPath.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    ...(urlPath.endsWith('.html') ? { 'Content-Security-Policy': shellPolicy } : {}),
+    ...(urlPath.endsWith('.html') || urlPath === '/sw.js' ? { 'Content-Security-Policy': shellPolicy } : {}),
   }).end(method === 'HEAD' ? undefined : body)
 }
 
@@ -139,8 +142,10 @@ type AppOptions = {
   writerStats?: () => WriterStats
   /** The bridge's T3 connection (§13); without a bridge `/devchat.json` says `off`. */
   t3Status?: () => T3Status
+  /** Push (§14), which the UI route serves; without it `/devchat.json` says push is off. */
+  push?: UiRouteOptions['push']
   /** Serves the UI route under `/api/ui/` (§12). */
-  ui?: Omit<UiRouteOptions, 'openBoard'>
+  ui?: Omit<UiRouteOptions, 'openBoard' | 'push'>
   /** The built web UI's directory, which the app serves at `/` (§12). */
   shell?: string
 }
@@ -149,8 +154,8 @@ type AppOptions = {
  * The app's HTTP server: `/devchat.json`, with `ui` the UI route, and with `shell` the web UI's
  * files. It never sends a token.
  */
-export function createApp({ version, openBoard = () => board(), writerStats, t3Status, ui, shell }: AppOptions) {
-  const uiRoute = ui && createUiRoute({ ...ui, openBoard })
+export function createApp({ version, openBoard = () => board(), writerStats, t3Status, push, ui, shell }: AppOptions) {
+  const uiRoute = ui && createUiRoute({ ...ui, openBoard, ...(push ? { push } : {}) })
   const shellFiles: Shell = shell === undefined ? { root: '', files: new Map() } : listShell(shell)
   return createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://app.invalid')
@@ -172,7 +177,7 @@ export function createApp({ version, openBoard = () => board(), writerStats, t3S
     }
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     describe(openBoard, version).then((info) => {
-      const body: AppInfo = { ...info, t3: t3Status?.() ?? { state: 'off' }, ...writerStats?.() }
+      const body: AppInfo = { ...info, t3: t3Status?.() ?? { state: 'off' }, push: { enabled: push?.enabled ?? false }, ...writerStats?.() }
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
     }, (error: unknown) => {
       console.error('devchat: /devchat.json failed:', error)
