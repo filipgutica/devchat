@@ -55,8 +55,12 @@ test('refuses a pr URL that is not a storable label value', () => {
   }
 })
 
-test('refuses a work-lane todo in release 1', () => {
-  assert.equal(intentSchema.safeParse({ v: 1, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Check the queue.', by: 'agent', work: 1 }).success, false)
+test('accepts a work-lane todo with no repo and no thread, and refuses one with either', () => {
+  const laneTodo = { v: 1, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Check the queue.', by: 'agent', work: 1 } as const satisfies Intent
+  assert.deepEqual(intentSchema.parse(laneTodo), laneTodo)
+  for (const extra of [{ repo: 'example/project' }, { thread: 'thread-1' }, { work: 2 }]) {
+    assert.equal(intentSchema.safeParse({ ...laneTodo, ...extra }).success, false, JSON.stringify(extra))
+  }
 })
 
 test('enforces target, Board input, and work-lane boundaries', () => {

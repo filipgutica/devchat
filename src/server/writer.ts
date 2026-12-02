@@ -219,6 +219,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
           env: machine !== undefined && Object.hasOwn(settings.machines, machine) ? settings.machines[machine] : undefined,
           thread: intent.thread,
           issue: intent.kind === 'work' ? intent.issue : undefined,
+          work: intent.kind === 'todo' && intent.work === 1 ? '1' : undefined,
         }),
       })
     }

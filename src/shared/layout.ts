@@ -115,14 +115,17 @@ const reply = {
 // the allowlist (refused `repo`), and a profile other than `coordinator` where only it may write
 // (refused `profile`); the schema checks only that each field fits a label value.
 
-// Work-lane todos (`work: 1`) arrive in release 3; release 1 refuses the field.
+// A work-lane todo (`work: 1`, release 3) comes from a repo the router keeps off the board (§5):
+// it names no `repo` and no `thread`, so nothing of that repo or its session reaches the board.
 const todoIntent = z.strictObject({
   ...base,
   ...provenance,
   kind: z.literal('todo'),
   channel: z.literal(channels.todos),
   text,
-})
+  work: z.literal(1).optional(),
+}).refine((todo) => todo.work === undefined || (todo.repo === undefined && todo.thread === undefined),
+  'A work-lane todo has no repo and no thread')
 
 export const intentSchema = z.discriminatedUnion('kind', [
   todoIntent,

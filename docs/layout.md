@@ -25,7 +25,7 @@ A new root has `channel`. A reply has `root`, the target root's `rid`.
 
 | Kind | Target | Optional fields |
 | --- | --- | --- |
-| `todo` | `channel: "todos"` | `repo`, `machine`, `thread`. Work-lane todos (`work: 1`) arrive in release 3. |
+| `todo` | `channel: "todos"` | `repo`, `machine`, `thread`; or, for a work-lane todo (release 3), `work: 1` with no `repo` and no `thread`. The app writes `work=1` on the root. |
 | `work` | `channel: "work"` | `repo`, `machine`, `thread`, `issue` |
 | `note` | `root` | `re`, `pr` as a URL |
 | `ask` | `root` | `re`, `block: 1` |
@@ -49,7 +49,7 @@ The app writes user answers with `by=user` and `kind=answer`.
 The app's state writer reads `inbox` in log order from the app marker's `applied` label, every 15 s. For each intent it writes the canonical post, or sets `refused=<reason>` on the intent's `inbox` post and writes nothing. It validates each intent first, then looks for `app:<rid>`. When that post is this intent's canonical post, in the same channel, with the same parent root and labels, `digest` among them, the intent was already applied: a replay only folds that post's thread again and repeats no other check, such as the pending guard. A root's state labels and `env` are not compared, since they change after the root is written. Any other post with that ID refuses the intent as `rid`, and so do a deleted one, which keeps no labels to compare, and one without `digest`.
 
 - Every canonical post, an intent's or a UI write's, carries `digest`: the SHA-256, in hex, of the exact text the app asked Board to write. Board rewrites a known `@handle` in the text it stores, so a replay compares `digest`, not the stored text. Only the app's canonical write sets it; no intent or UI write carries labels.
-- A new root carries `rid`, `by`, and the routing labels `repo`, `machine`, `env`, and `thread`, set once; a work item also carries `issue`. The app sets `env` from the host's machine map (`devchat-host install --machine <name>=<T3 environment ID>`) and leaves it unset for a machine the map does not name.
+- A new root carries `rid`, `by`, and the routing labels `repo`, `machine`, `env`, and `thread`, set once; a work item also carries `issue`, and a work-lane todo `work=1`. The app sets `env` from the host's machine map (`devchat-host install --machine <name>=<T3 environment ID>`) and leaves it unset for a machine the map does not name.
 - A reply carries `rid`, `by`, `kind`, and the applicable `re`, `block=1`, or `pr.<n>`, where `<n>` is the number at the end of the `pr` URL's `/pull/<n>` path.
 - A message root carries `rid`, `by`, `repo`, and `kind=summary` for the morning summary. A queue reply carries `kind=queue` and `dest`.
 - An ack writes no post: the app sets `done=1` on the record `out:<delivery>`, so a replay only sets it again.
