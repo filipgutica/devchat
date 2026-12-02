@@ -1,6 +1,7 @@
 import { BoardError, type Board } from '@vercel/board'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { closeSync, openSync } from 'node:fs'
 import { z } from 'zod'
 import { createBoardPort } from '../server/board-port.ts'
 import { readWholeThread } from '../server/writer.ts'
@@ -19,23 +20,21 @@ export const migrateActions = ['claim', 'sources', 'release'] as const
 export const migrateLockFile = `${hostPaths.stateDir}/migrate.lock`
 
 /**
- * Runs `task` while holding an exclusive `flock` on `file`, so one `migrate` write runs at a time
- * on this host: a plan's source write cannot interleave with another plan's release and claim.
- * A child `flock` holds the lock until its stdin closes, which also happens if this process dies.
+ * Runs `task` while this process holds an exclusive `flock` on `file`, so one `migrate` write runs
+ * at a time on this host: a plan's source write cannot interleave with another plan's release and
+ * claim. The lock belongs to this process's own open file: `flock` locks it through an inherited
+ * descriptor and exits, so no other process holds it. Only closing the file, or this process
+ * dying, frees it.
  */
 export async function withHostLock<T>(file: string, task: () => Promise<T>): Promise<T> {
-  const holder = spawn('flock', ['--exclusive', '--wait', '300', file, 'sh', '-c', 'echo locked; exec cat >/dev/null'], { stdio: ['pipe', 'pipe', 'inherit'] })
-  const exited = once(holder, 'exit')
+  const fd = openSync(file, 'a', 0o600)
   try {
-    await new Promise<void>((resolve, reject) => {
-      holder.stdout.once('data', () => resolve())
-      holder.once('error', reject)
-      void exited.then(([code]) => reject(new Error(`could not take the migrate lock ${file} (flock exited ${code})`)))
-    })
+    const locker = spawn('flock', ['--exclusive', '--wait', '300', '3'], { stdio: ['ignore', 'ignore', 'inherit', fd] })
+    const [code] = await Promise.race([once(locker, 'exit'), once(locker, 'error').then(([error]) => { throw error })])
+    if (code !== 0) throw new Error(`could not take the migrate lock ${file} (flock exited ${code})`)
     return await task()
   } finally {
-    holder.stdin.end()
-    await exited
+    closeSync(fd)
   }
 }
 

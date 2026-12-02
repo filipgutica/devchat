@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { board, type Board } from '@vercel/board'
 import { z } from 'zod'
@@ -253,4 +253,33 @@ test('an old plan cannot append sources after a new plan takes the board (Critic
   resume()
   await Promise.all([sourcesA, takeover])
   assert.deepEqual(events, ['A reply while migrating=not B', 'A sources done', 'B claimed'])
+})
+
+/** A separate Node process that takes the host lock through withHostLock, prints `locked`, and keeps it. */
+async function lockHolder(t: TestContext, lock: string) {
+  const migrate = fileURLToPath(new URL('../src/host/migrate.ts', import.meta.url))
+  const writer = spawn(process.execPath, ['--input-type=module', '-e',
+    `const { withHostLock } = await import(${JSON.stringify(migrate)}); await withHostLock(${JSON.stringify(lock)}, async () => { console.log('locked'); await new Promise(() => { setInterval(() => {}, 1000) }) })`,
+  ], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => writer.kill('SIGKILL'))
+  await once(writer.stdout, 'data')
+  return writer
+}
+/** Whether another process could take the lock now, without waiting. */
+const lockIsFree = (lock: string) => spawnSync('flock', ['--nonblock', lock, 'true']).status === 0
+
+test('the writer owns the host lock: killing any other process leaves it held, and killing the writer frees it', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-lock-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const lock = join(dir, 'migrate.lock')
+  const writer = await lockHolder(t, lock)
+  assert.equal(lockIsFree(lock), false)
+  // Every process the writer started, such as a lock helper, is killed: the lock stays.
+  spawnSync('pkill', ['-KILL', '-P', String(writer.pid)])
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(writer.exitCode, null, 'the writer still runs')
+  assert.equal(lockIsFree(lock), false, 'killing a process other than the writer freed the lock')
+  writer.kill('SIGKILL')
+  await once(writer, 'exit')
+  assert.equal(lockIsFree(lock), true, 'the lock outlived its writer')
 })

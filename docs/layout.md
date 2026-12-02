@@ -164,7 +164,7 @@ A promotion write at flush carries `if` on the `state` and `act` the client read
 
 **Migration.** `migrate collect` writes one bundle per machine: `{schema: 1, machine, digest, records, index}` and nothing else. A record is `{id, fingerprint, scope, subject, text, state, origin, created, triggers, repo?}`: `id` and `fingerprint` as Field Guide stores them, `scope` `shared` or `project`, `repo` (lowercase `<owner>/<repo>`) exactly on a project record, and `text` the old learning, which may be over 400 characters until `migrate plan` rewrites or rejects it. `index` lists `{id, fingerprint}`. `digest` hashes the ID, fingerprint, and state of every record in the old store; the client computes and compares it.
 
-`devchat-host migrate` makes the three `sys` writes of §9 as the service account. Each runs one `sudo bash`; they share one sudo session, so a person types the password once, or three times with `timestamp_timeout=0`. All three hold one host lock (`flock` on `/var/lib/devchat/migrate.lock`) for the whole write, so a plan's source write never interleaves with another plan's release and claim. Claim and release also keep Board's compare-and-set on `migrating`.
+`devchat-host migrate` makes the three `sys` writes of §9 as the service account. Each runs one `sudo bash`; they share one sudo session, so a person types the password once, or three times with `timestamp_timeout=0`. All three hold one host lock (`flock` on `/var/lib/devchat/migrate.lock`, owned by the writing process itself, so only its exit frees it) for the whole write, so a plan's source write never interleaves with another plan's release and claim. Claim and release also keep Board's compare-and-set on `migrating`.
 
 | Command | Does | Refuses (exit 1) |
 | --- | --- | --- |
