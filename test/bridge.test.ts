@@ -35,11 +35,13 @@ type HostOptions = {
   afterLabel?: (change: Parameters<MemoryHandle['label']>[1]) => void
   /** The host's local `HH:MM` from which the morning summary is due; none without it. */
   summaryTime?: string
+  /** Reads one reconciliation makes at most. */
+  readPages?: number
 }
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime }: HostOptions = {}) {
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime, readPages }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -71,7 +73,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     return labelled
   }
   const bridgeBoard = { ...handle, thread, label }
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}) })
+  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}) })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -421,7 +423,7 @@ test('Reconciliation does not mark on the thread\'s agent quoting the envelope: 
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
 })
 
-for (const [name, misread] of [['answers the same page again', 'repeat'], ['answers a time it cannot parse', 'time']] as const) {
+for (const [name, misread] of [['answers the same page again', 'repeat']] as const) {
   test(`A reconciliation read that ${name} ends as a failed check: a queued Send again waits as checking, and sends once the read behaves`, async (t) => {
     let misbehave = false
     let reads = 0
@@ -432,8 +434,7 @@ for (const [name, misread] of [['answers the same page again', 'repeat'], ['answ
           if (!misbehave) return port.read(input)
           // A loop that never ends would hang the run inside exclusive(): fail it instead.
           if (++reads > 10) throw new Error('the read never ends')
-          const { messages } = await port.read(misread === 'repeat' ? { threadId: input.threadId, limit: input.limit } : input)
-          return { messages: misread === 'time' ? messages.map((message) => ({ ...message, createdAt: 'not a time' })) : messages }
+          return port.read(misread === 'repeat' ? { threadId: input.threadId, limit: input.limit } : input)
         },
       }),
     })
@@ -944,7 +945,6 @@ test('Stop trying on a held delivery whose resends T3 refuses keeps unconfirmed,
   host.fake.failNext({ kind: 'timeout' })
   const bridge = host.bridge()
   await bridge.run()
-  assert.equal(await bridge.stop(ui(1), ui(900)), 'refused', 'only a delivery T3 refuses can be stopped')
   assert.equal(await bridge.resend(ui(1), ui(901)), 'resend')
   refuse = true
   await bridge.run()
@@ -955,6 +955,109 @@ test('Stop trying on a held delivery whose resends T3 refuses keeps unconfirmed,
   const [record] = await host.records()
   assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', '1'])
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+})
+
+test('Stop trying ends a delivery left uncertain: the record is given up with unconfirmed=1, and nothing more is sent', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out.' })
+  host.fake.failNext({ kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+  assert.equal(await bridge.stop(ui(1), ui(900)), 'stopped')
+  const [record] = await host.records()
+  assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', '1'])
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+  const sends = host.fake.calls.send
+  await bridge.run()
+  assert.equal(host.fake.calls.send, sends, 'nothing more is sent')
+})
+
+test('A read page whose earlierPosition is not its oldest message proves nothing: the held delivery is not sent again', async (t) => {
+  let skewed = false
+  const host = await startHost(t, {
+    pageSize: 100,
+    wrap: (port) => ({
+      ...port,
+      // The probe's page: its oldest item is at 5, its cursor says 2, and the send T3 took sits at 3.
+      async read(input) {
+        const page = await port.read(input)
+        if (!skewed || input.beforePosition !== undefined) return page
+        skewed = false
+        return { messages: page.messages.filter(({ position }) => position >= 5), earlierPosition: 2 }
+      },
+    }),
+  })
+  await host.bridge().run()
+  const threadId = await host.coordinatorThread('2026-12-02')
+  host.fake.post(threadId, 'assistant', 'Ready.')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its answer is lost.' })
+  host.fake.failNext({ kind: 'lost' })
+  const bridge = host.bridge()
+  await bridge.run()
+  host.fake.post(threadId, 'assistant', 'On it.')
+  host.fake.post(threadId, 'assistant', 'Still on it.')
+  host.fake.post(threadId, 'assistant', 'Done.')
+  assert.deepEqual(host.fake.messages(threadId).map(({ position, role }) => [position, role]), [[1, 'user'], [2, 'assistant'], [3, 'user'], [4, 'assistant'], [5, 'assistant'], [6, 'assistant']])
+  // A re-approval, then Send again: a resend now would be a second message.
+  host.fake.changeNamespace()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  skewed = true
+  await bridge.run()
+  assert.equal(host.fake.accepted.send, 1, 'not sent again')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
+})
+
+test('A read over pages with gaps in their positions, as T3 numbers a messages view among hidden activity items, finds an older try', async (t) => {
+  const host = await startHost(t, { pageSize: 2 })
+  await host.bridge().run()
+  const threadId = await host.coordinatorThread('2026-12-02')
+  // Another thread's items take positions in between, as activity items do in T3's visible index.
+  const other = await host.coordinatorThread('2026-12-01')
+  const activity = () => host.fake.post(other, 'assistant', 'tool call')
+  activity()
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its answer is lost.' })
+  host.fake.failNext({ kind: 'lost' })
+  const bridge = host.bridge()
+  await bridge.run()
+  for (const text of ['On it.', 'Still on it.', 'Done.']) {
+    activity()
+    host.fake.post(threadId, 'assistant', text)
+  }
+  const positions = host.fake.messages(threadId).map(({ position }) => position)
+  assert.ok(positions.some((position, index) => index > 0 && position - (positions[index - 1] ?? 0) > 1), `gaps: ${positions.join(',')}`)
+  host.fake.changeNamespace()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  await bridge.run()
+  assert.equal(host.fake.accepted.send, 1, 'found on an older page, not sent again')
+  assert.ok((await host.posted(ui(1))).labels.fwd)
+})
+
+test('A read with no match and a message sent into the thread whose text T3 cut proves nothing: the Send again waits as checking', async (t) => {
+  let cut = false
+  const host = await startHost(t, {
+    pageSize: 100,
+    wrap: (port) => ({
+      ...port,
+      async read(input) {
+        const page = await port.read(input)
+        return cut ? { ...page, messages: page.messages.map((message) => (message.text === 'brief' ? { ...message, text: 'br', truncated: true as const } : message)) } : page
+      },
+    }),
+  })
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out.' })
+  host.fake.failNext({ kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  cut = true
+  await bridge.run()
+  assert.equal(host.fake.calls.send, 1, 'not sent again')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
 })
 
 test('A crash after Stop trying updates the Board, before the state file saves, reads given-up, asked for or not', async (t) => {
@@ -1016,35 +1119,74 @@ test('Send again checks its rid first: a rid bound to one delivery conflicts on 
   assert.equal(await bridge.resend(ui(2), ui(901)), 'sent')
 })
 
-test('A read that shows the earlier envelope with a time it cannot parse, on a page whose oldest time it can, ends as a failed check and sends nothing', async (t) => {
-  const delivery = ui(1)
-  const prefix = envelopeLine(delivery)
-  const host = await startHost(t, {
-    wrap: (port) => ({
-      ...port,
-      async read(input) {
-        const { messages } = await port.read(input)
-        return { messages: messages.map((message) =>
-          message.text.startsWith(prefix) ? { ...message, createdAt: 'not a time' } : message) }
-      },
-    }),
+// S2.1 nit 2: T3's clock is not the app's. A key is random and used once, so it alone proves the send.
+for (const [name, skew] of [['a time before the try', (at: string) => new Date(Date.parse(at) - 60 * 60_000).toISOString()], ['a time it cannot read', () => 'not a time']] as const) {
+  test(`Reconciliation finds the earlier envelope by its key alone: T3 showing it with ${name} marks it and sends nothing more`, async (t) => {
+    const delivery = ui(1)
+    const host = await startHost(t, {
+      wrap: (port) => ({
+        ...port,
+        async read(input) {
+          const { messages } = await port.read(input)
+          return { messages: messages.map((message) => ({ ...message, createdAt: skew(message.createdAt) })) }
+        },
+      }),
+    })
+    const bridge = host.bridge()
+    await bridge.run()
+    const to = await host.coordinatorThread('2026-12-02')
+    await host.write({ kind: 'msg', rid: delivery, text: 'T3 took it; the answer was lost.' })
+    host.fake.failNext({ kind: 'lost' })
+    await bridge.run()
+    assert.equal(await bridge.resend(delivery, ui(900)), 'resend')
+    host.fake.changeNamespace()
+    await bridge.run()
+    const actual = { accepted: host.fake.accepted.send, fwd: (await host.posted(delivery)).labels.fwd, delivered: host.delivered(to) }
+    assert.deepEqual(actual, { accepted: 1, fwd: to, delivered: [delivery] })
   })
-  const bridge = host.bridge()
-  await bridge.run()
+}
+
+test('Reconciliation reads back at most readPages pages: past them the check fails, nothing is sent, and a later run that reaches the envelope marks it', async (t) => {
+  const delivery = ui(1)
+  const host = await startHost(t, { readPages: 2 })
+  await host.bridge().run()
   const to = await host.coordinatorThread('2026-12-02')
   await host.write({ kind: 'msg', rid: delivery, text: 'T3 took it; the answer was lost.' })
   host.fake.failNext({ kind: 'lost' })
+  const bridge = host.bridge()
   await bridge.run()
-  assert.deepEqual(host.delivered(to), [delivery])
+  // Two pages of 3 reach back 6 messages; the envelope is the 8th from the end.
+  for (let n = 1; n <= 7; n += 1) host.fake.post(to, 'assistant', `Working on step ${n}.`)
   assert.equal(await bridge.resend(delivery, ui(900)), 'resend')
-  host.fake.changeNamespace()
   await bridge.run()
-  const actual = {
-    accepted: host.fake.accepted.send,
-    fwd: (await host.posted(delivery)).labels.fwd,
-    deliveries: await bridge.deliveries([delivery]),
-  }
-  assert.deepEqual(actual, { accepted: 1, fwd: undefined, deliveries: { [delivery]: 'checking' } })
+  assert.deepEqual({ accepted: host.fake.accepted.send, deliveries: await bridge.deliveries([delivery]) }, { accepted: 1, deliveries: { [delivery]: 'checking' } })
+  host.fake.post(to, 'user', `${envelopeLine(delivery)}\nAn older copy, keyed by no try.`)
+  const deeper = createBridge({ t3: host.fake.port, stateFile: host.stateFile, coordinatorThread: host.coordinatorThread, openBoard: () => host.handle, readLimit: 3, readPages: 4 })
+  await deeper.run()
+  assert.deepEqual({ accepted: host.fake.accepted.send, fwd: (await host.posted(delivery)).labels.fwd }, { accepted: 1, fwd: to })
+})
+
+// S2.1 nit 1: a Send again whose reads keep failing has no way out on its own.
+test('Stop trying ends a delivery stuck checking: the record is given up with unconfirmed=1, and nothing more is sent', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out.' }, { kind: 'answer', rid: ui(2), root: ui(1), text: 'And this one waits behind it.' })
+  host.fake.failNext({ kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  host.fake.failNext({ kind: 'timeout' })
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
+  assert.equal(await bridge.stop(ui(1), ui(901)), 'stopped')
+  assert.equal(await bridge.stop(ui(1), ui(901)), 'replay')
+  const record = (await host.records()).find(({ rid }) => rid === ui(1))
+  assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', '1'])
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+  // The stopped delivery is never sent again (its one try timed out before T3 got it), and its thread's next message goes on.
+  assert.deepEqual({ sends: host.fake.calls.send, delivered: host.delivered(await host.coordinatorThread('2026-12-02')) }, { sends: 2, delivered: [ui(2)] })
 })
 
 test('The summary timer writes one summary@<date> record a day from summaryTime on, sends its pointer, and sets fwd on it', async (t) => {
@@ -1097,6 +1239,18 @@ test('A summary send whose answer was lost is held, then marked when T3 shows it
   await host.bridge().run()
   assert.deepEqual(host.delivered(next), ['summary@2026-12-03'])
   assert.equal((await host.records()).length, 2, 'no second record')
+})
+
+// S2.2: an unusable summary record said so on every run that day.
+test('An unusable summary record is logged once, not on every run, and sends nothing', async (t) => {
+  const host = await startHost(t, { summaryTime: '08:00' })
+  host.clock.now = new Date(2026, 11, 2, 8, 0)
+  await host.handle.post('out', { id: 'out:summary@2026-12-02', text: 'not a summary record', labels: { kind: 'order' } })
+  const logged = t.mock.method(console, 'error', () => {})
+  const bridge = host.bridge()
+  for (let run = 0; run < 3; run += 1) await bridge.run()
+  const said = logged.mock.calls.filter(({ arguments: [line] }) => String(line).includes('out:summary@2026-12-02 is not a record the app can use'))
+  assert.deepEqual({ said: said.length, accepted: host.fake.accepted.send }, { said: 1, accepted: 0 })
 })
 
 test('A day without the summary sends none late, and its unsettled try is dropped', async (t) => {

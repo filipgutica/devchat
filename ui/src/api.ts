@@ -20,7 +20,7 @@ export type NeedsYou = { open: ThreadSummary[]; answered: ThreadSummary[] }
 /** A channel's tabs, each a board channel: Messages lists `msg`. */
 export type Tab = 'messages' | 'todos' | 'work'
 const tabChannel = { messages: 'msg', todos: 'todos', work: 'work' } as const satisfies Record<Tab, string>
-/** Whether the app's T3 token works, as `/devchat.json` says (§13): `off` while no coordinator is configured. */
+/** Whether the app's T3 token works (§13): `off` while no coordinator is configured. */
 export type { T3State }
 /** Where a delivery the bridge took up stands (`GET /api/ui/deliveries`, docs/layout.md "UI route"). */
 export type { DeliveryState }
@@ -97,19 +97,44 @@ export async function readThread(rid: string): Promise<Thread | null> {
   }
 }
 
-/** The app's T3 state from `/devchat.json`, which the app serves beside the UI route. */
-export async function readT3State(): Promise<T3State> {
+/**
+ * The app's T3 connection (`GET /api/ui/t3`): its state, when its token expires, and the level an
+ * approval code must be for. `off` while T3 and the coordinator are not both configured.
+ */
+export type T3Info = { state: T3State; expiresAt?: string; access?: string; reason?: 'unanswered' }
+
+export async function readT3State(): Promise<T3Info> {
+  const body = await read<{ state?: unknown; expiresAt?: unknown; access?: unknown; reason?: unknown }>('t3')
+  const state = body.state === 'connected' || body.state === 'not-connected' || body.state === 'mode-denied' ? body.state : 'off'
+  return {
+    state,
+    ...(typeof body.expiresAt === 'string' && !Number.isNaN(Date.parse(body.expiresAt)) ? { expiresAt: body.expiresAt } : {}),
+    ...(typeof body.access === 'string' ? { access: body.access } : {}),
+    ...(state === 'not-connected' && body.reason === 'unanswered' ? { reason: 'unanswered' as const } : {}),
+  }
+}
+
+/** Hands the app an approval code T3 made (P4). Null once it connected, else what to tell the user; no message repeats the code. */
+export async function connectT3(code: string): Promise<string | null> {
   let response: Response
   try {
-    response = await fetch('/devchat.json', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    response = await fetch('/api/ui/t3/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ code }),
+      cache: 'no-store',
+      // The code goes to this route alone: a redirect would carry it, body and all, somewhere else.
+      redirect: 'error',
+    })
   } catch {
-    throw new Unreachable()
+    return "devchat can't be reached. Try again when it's back."
   }
-  if (isUnreachable(response.status)) throw new Unreachable()
-  if (!response.ok) throw new ReadError(response.status, `devchat refused a read (${response.status}): ${await errorText(response)}`)
-  const body: unknown = await response.json()
-  const state = typeof body === 'object' && body !== null && 't3' in body && typeof body.t3 === 'object' && body.t3 !== null && 'state' in body.t3 ? body.t3.state : undefined
-  return state === 'connected' || state === 'not-connected' || state === 'mode-denied' ? state : 'off'
+  if (response.ok) return null
+  if (response.status === 400) return 'T3 refused this code. Make a new one at the level shown, and paste it within 5 minutes: each code works once.'
+  if (response.status === 404) return 'T3 is off on this host.'
+  if (response.status === 503) return "T3 didn't finish the approval. Check that T3 is running, then try again with a new code."
+  if (isUnreachable(response.status) || response.status >= 500) return 'devchat had an error. Try again with a new code.'
+  return `devchat refused it (${response.status}).`
 }
 
 /** The most messages one deliveries read asks about, as the UI route allows. */
@@ -192,7 +217,7 @@ const refusals: Record<string, string> = {
   root: 'Not saved: this thread is no longer on the board.',
   invalid: 'Not saved: the board refused this text.',
   delivery: 'Not sent again: this message is no longer waiting to be sent again.',
-  stop: 'Not stopped: T3 is no longer refusing this message.',
+  stop: 'Not stopped: this message is no longer paused or waiting on a check.',
 }
 
 /** Sends one UI write (§12, docs/layout.md "UI route"). The browser adds `Origin` and `Sec-Fetch-Site`. */

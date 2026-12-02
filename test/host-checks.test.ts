@@ -149,12 +149,12 @@ test('install flags: an absent --allowlist or --machine keeps the installed valu
 test('install flags: push, t3, and coordinator merge field by field, a rerun without them keeps them, and --t3-origin \'\' turns T3 off', () => {
   const { allowlist: _allowlist, machines: _machines, ...ports } = settings
   const merge = (flags: Parameters<typeof blockFlags>[0], current: Settings | null) => mergeSettings({ ...ports, ...blockFlags(flags) }, current)
-  const full = merge({ push: 'on', 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p-1', 'coordinator-model': 'claude-opus-5-5' }, settings)
+  const full = merge({ push: 'on', 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p-1', 'coordinator-model': 'claudeAgent/claude-opus-5-5' }, settings)
   assert.deepEqual(full, {
     ...settings,
     push: { enabled: true },
     t3: { origin: 'http://127.0.0.1:37915', access: 'auto' },
-    coordinator: { projectId: 'p-1', model: 'claude-opus-5-5', summaryTime: '08:00' },
+    coordinator: { projectId: 'p-1', model: 'claudeAgent/claude-opus-5-5', summaryTime: '08:00' },
   })
   assert.deepEqual(merge({}, full), full)
   assert.deepEqual(merge({ 't3-access': 'full-access', 'summary-time': '07:30', push: 'off' }, full),
@@ -174,8 +174,8 @@ test('install flags: push, t3, and coordinator merge field by field, a rerun wit
   assert.throws(() => merge({ 'summary-time': '07:30' }, settings), /--coordinator-project and --coordinator-model/)
   assert.throws(() => blockFlags({ push: 'yes' }), /--push yes: use on or off/)
   for (const flags of [{ 't3-origin': 'http://example.com:37915' }, { 't3-origin': 'https://127.0.0.1:37915' }, { 't3-origin': 'http://127.0.0.1:65536' },
-    { 't3-access': 'root' }, { 'summary-time': '24:00' }, { 'summary-time': '8:00' }]) {
-    assert.throws(() => merge({ 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p', 'coordinator-model': 'm', ...flags }, null),
+    { 't3-access': 'root' }, { 'summary-time': '24:00' }, { 'summary-time': '8:00' }, { 'coordinator-model': 'claude-opus-5-5' }]) {
+    assert.throws(() => merge({ 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p', 'coordinator-model': 'claudeAgent/m', ...flags }, null),
       Error, JSON.stringify(flags))
   }
 })

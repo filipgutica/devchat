@@ -32,7 +32,8 @@ const stateText: Record<Exclude<DeliveryState, 'waiting'>, string> = {
   undeliverable: 'Not delivered: thread is gone',
   unconfirmed: 'Thread is gone; delivery could not be confirmed',
   'given-up': 'Stopped: T3 refused this send',
-  'given-up-unconfirmed': 'Stopped: T3 refused this send; delivery could not be confirmed',
+  // Stopped while an earlier try was unresolved: a refused resend, or a check that kept failing.
+  'given-up-unconfirmed': 'Stopped trying; delivery could not be confirmed',
 }
 
 /**
@@ -57,18 +58,22 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
 
 /**
  * The delivery line in a message's links line, with Send again for a held delivery and Stop trying
- * for one T3 refuses; nothing for a post the bridge never forwards.
+ * for one T3 refuses, one held, or one whose check keeps failing; nothing for a post the bridge never forwards.
  */
 export function Delivery({ message }: { message: Message }) {
   const deliveries = useContext(DeliveriesInView)
   const text = deliveryText(message, deliveries)
   if (!text) return null
   const rid = message.labels.rid
+  // A refused send can still have an earlier try T3 may have taken: one the user sent again.
+  const mayHaveArrived = text !== stateText.refused || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
   return (
     <>
       <span className="delivery">{message.labels.fwd && <Icon name="check" />}{text}</span>
       {rid && text === stateText.uncertain && <SendAgain delivery={rid} />}
-      {rid && text === stateText.refused && <StopTrying delivery={rid} />}
+      {rid && (text === stateText.refused || text === stateText.uncertain || text === stateText.checking) && (
+        <StopTrying delivery={rid} mayHaveArrived={mayHaveArrived} />
+      )}
     </>
   )
 }
@@ -107,10 +112,12 @@ function SendAgain({ delivery }: { delivery: string }) {
 }
 
 /**
- * Stop trying for a delivery T3 refuses: it can't be undone, so it asks once more. The request is
- * retried as the same one while its answer is unknown; stopping is final, so a retry says so.
+ * Stop trying for a delivery T3 refuses, one held because its send's answer was lost, or one whose
+ * Send again waits on a check that keeps failing: it can't be undone, so it asks once more, and for a
+ * try T3 may have taken (`mayHaveArrived`) says the message may have reached T3 already. The request
+ * is retried as the same one while its answer is unknown; stopping is final, so a retry says so.
  */
-function StopTrying({ delivery }: { delivery: string }) {
+function StopTrying({ delivery, mayHaveArrived }: { delivery: string; mayHaveArrived: boolean }) {
   const deliveries = useContext(DeliveriesInView)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -134,7 +141,7 @@ function StopTrying({ delivery }: { delivery: string }) {
   }
   return (
     <>
-      <span>The coordinator will not get this message.</span>
+      <span>{mayHaveArrived ? 'devchat will stop trying. An earlier try may already have reached T3.' : 'The coordinator will not get this message.'}</span>
       <Button data-variant="text" data-size="sm" disabled={disabled} aria-busy={busy ? 'true' : undefined} onClick={() => void stop()}>Stop trying</Button>
       <Button data-variant="text" data-size="sm" disabled={busy} onClick={() => setAsking(false)}>Keep trying</Button>
       {error && <span role="alert">{error}</span>}

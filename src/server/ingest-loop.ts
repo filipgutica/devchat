@@ -1,9 +1,12 @@
+import type { Bridge } from './bridge.ts'
 import type { Push } from './push.ts'
 
 type IngestLoopOptions = {
   /** One state writer pass; it rejects when the pass failed. */
   pass: () => Promise<unknown>
   push: Pick<Push, 'run'>
+  /** The bridge, when T3 and the coordinator are configured (§13): one run after each pass that finished. */
+  bridge?: Pick<Bridge, 'run'> | undefined
   /** Milliseconds from the end of one pass to the next. */
   every?: number
 }
@@ -16,8 +19,12 @@ type IngestLoopOptions = {
  * Push reads the folded labels, so it starts only after a pass that finished (§12, Recovery). The
  * loop does not wait for it: push runs beside the writer, one pass at a time, so a push service that
  * stalls never holds up the board.
+ *
+ * The bridge follows the writer (§13): it runs after each pass that finished, and the next pass waits
+ * for it, so the two never write the board at once. Its T3 calls have a deadline, so a T3 that stalls
+ * holds a pass up by that at most per call.
  */
-export function createIngestLoop({ pass, push, every = 15_000 }: IngestLoopOptions) {
+export function createIngestLoop({ pass, push, bridge, every = 15_000 }: IngestLoopOptions) {
   let timer: NodeJS.Timeout | undefined
   let running: Promise<void> | null = null
   let again = false
@@ -33,6 +40,7 @@ export function createIngestLoop({ pass, push, every = 15_000 }: IngestLoopOptio
         continue
       }
       void push.run().catch((error: unknown) => console.error('devchat: push failed:', error instanceof Error ? error.message : error))
+      await bridge?.run().catch((error: unknown) => console.error('devchat: bridge run failed:', error instanceof Error ? error.message : error))
     } while (again)
   }
 

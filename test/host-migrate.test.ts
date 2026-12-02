@@ -192,7 +192,8 @@ test('migrate against vb serve: claim, sources, and release as the service accou
 
   await t.test('a migrate write refuses any principal but the loopback owner, before it writes', async () => {
     const asLogin: Board = { ...owner, me: async () => ({ ...await owner.me(), principal: `tailscale:user:${login}` }) }
-    for (const write of [claimMigration(asLogin, planA, silent), releaseMigration(asLogin, planA, silent), postSources(asLogin, planA, sources, silent)]) {
+    // Each write starts only once its rejection is awaited: one started early would reject unhandled.
+    for (const write of [() => claimMigration(asLogin, planA, silent), () => releaseMigration(asLogin, planA, silent), () => postSources(asLogin, planA, sources, silent)]) {
       await assert.rejects(write, /devchat-host migrate needs the loopback owner \(the service account\), not tailscale:user:/)
     }
     assert.equal((await marker()).migrating, undefined)

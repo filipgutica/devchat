@@ -49,10 +49,11 @@ const browser: Headers = {
  * loopback. `openBoard` lets a test watch the writer's board calls.
  */
 async function startHost(t: TestContext, {
-  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, host = settings.host, bridge, push, loopbackAliases,
+  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, host = settings.host, bridge, push, loopbackAliases, t3,
 }: {
   withGuard?: boolean; openBoard?: () => Board; readBoard?: () => Board; httpsPort?: number; host?: string
   bridge?: NonNullable<Parameters<typeof createApp>[0]['ui']>['bridge']
+  t3?: NonNullable<Parameters<typeof createApp>[0]['ui']>['t3']
   /** Push on or off, over a sender that fails the test if called; without it the app has no push. */
   push?: 'on' | 'off'
   loopbackAliases?: string[]
@@ -69,7 +70,7 @@ async function startHost(t: TestContext, {
   const pushing = push && await createPush({ enabled: push === 'on', file: pushFile, send: () => assert.fail('no push is sent here') })
   const app = createApp({ version: '0.0.0', openBoard: readBoard, ...(pushing ? { push: pushing } : {}), ui: {
     settings: { ...settings, host, httpsPort }, guard: withGuard ? guardReason : undefined, writer,
-    ...(bridge ? { bridge } : {}), ...(loopbackAliases ? { loopbackAliases } : {}),
+    ...(bridge ? { bridge } : {}), ...(loopbackAliases ? { loopbackAliases } : {}), ...(t3 ? { t3 } : {}),
   } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
@@ -922,4 +923,34 @@ test('With push off, GET /api/ui/push says so and no subscription is accepted', 
   assert.equal(info.enabled, true)
   assert.match(info.publicKey, /^[A-Za-z0-9_-]{87}$/)
   assert.equal((await on.call('/api/ui/push', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403)
+})
+
+test('The T3 connect write passes the same guard as every write: wrong Host, login, cross-origin, or not JSON never reaches T3', async (t) => {
+  const codes: string[] = []
+  const host = await startHost(t, {
+    t3: { status: () => ({ state: 'not-connected' }), access: 'auto', connect: async (code) => (codes.push(code), { expiresAt: '2027-01-01T12:00:00.000Z' }) },
+  })
+  const connect = (headers: Headers = {}, body: unknown = { code: 'AUTO-FIRST0000001' }) => host.call('/api/ui/t3/connect', { method: 'POST', headers, body })
+  const cases: [string, Promise<{ status: number | undefined }>, number][] = [
+    ['wrong Host', connect({ Host: 'other.example.test:8443' }), 403],
+    ['wrong login', connect({ 'Tailscale-User-Login': 'other@example.com' }), 403],
+    ['cross-site', connect({ 'Sec-Fetch-Site': 'cross-site' }), 403],
+    ['other Origin', connect({ Origin: 'https://evil.example.test' }), 403],
+    ['form post', connect({ 'Content-Type': 'application/x-www-form-urlencoded' }, 'code=AUTO-FIRST0000001'), 415],
+    ['not JSON', connect({}, '{"code":'), 400],
+    ['GET', host.call('/api/ui/t3/connect'), 405],
+  ]
+  for (const [name, response, status] of cases) assert.equal((await response).status, status, name)
+  assert.deepEqual(codes, [])
+  const connected = await connect()
+  assert.deepEqual([connected.status, connected.json()], [200, { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' }])
+  assert.deepEqual(codes, ['AUTO-FIRST0000001'])
+  assert.deepEqual((await host.call('/api/ui/t3')).json(), { state: 'not-connected', access: 'auto' })
+})
+
+test('Without a T3 connection the route reads T3 as off and refuses a connect', async (t) => {
+  const host = await startHost(t)
+  assert.deepEqual((await host.call('/api/ui/t3')).json(), { state: 'off' })
+  const refused = await host.call('/api/ui/t3/connect', { method: 'POST', body: { code: 'AUTO-FIRST0000001' } })
+  assert.deepEqual([refused.status, refused.json()], [404, { error: 'T3 is off' }])
 })

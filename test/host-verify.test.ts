@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { board } from '@vercel/board'
-import { checkApp, checkVb, type CheckResult } from '../src/host/verify.ts'
+import { checkApp, checkT3Sudo, checkVb, type CheckResult } from '../src/host/verify.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
 test('checkVb passes a refusal and fails an allowed write, for an authenticated caller', async (t) => {
@@ -41,4 +41,21 @@ test('checkApp fails, and does not throw, when the app does not answer (devchat#
     ['app: /devchat.json reports the board reachable with epoch 1', false],
   ])
   assert.match(results[0]?.detail ?? '', /^not answering \(fetch failed\)/)
+})
+
+test('N4: with T3 configured, as the app reports it, passwordless sudo fails verify; with T3 off the check does not run', () => {
+  const run = (state: 'off' | 'connected' | 'not-connected' | 'mode-denied' | undefined, passwordless: boolean) => {
+    const results: CheckResult[] = []
+    let asked = 0
+    checkT3Sudo(state === undefined ? undefined : { t3: { state } }, (name, ok, detail) => { results.push({ name, ok, detail }) }, () => (asked += 1, passwordless))
+    return { asked, results: results.map(({ name, ok }) => [name, ok]) }
+  }
+  const name = 'no passwordless sudo while T3 is configured'
+  for (const state of ['connected', 'not-connected', 'mode-denied'] as const) {
+    assert.deepEqual(run(state, true), { asked: 1, results: [[name, false]] }, state)
+    assert.deepEqual(run(state, false), { asked: 1, results: [[name, true]] }, state)
+  }
+  // T3 off, or an app that did not answer (checkApp failed already): sudo is not even asked.
+  assert.deepEqual(run('off', true), { asked: 0, results: [] })
+  assert.deepEqual(run(undefined, true), { asked: 0, results: [] })
 })

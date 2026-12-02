@@ -17,6 +17,10 @@ const screens = [
   { name: 'todos-few', hash: '#/global', ready: 'Rotate the backup drive' },
   { name: 'channel', hash: '#/repo/example/devchat?tab=work', ready: 'devchat: build the web UI' },
   { name: 'messages', hash: '#/repo/example/devchat?tab=messages', ready: 'Draft the release notes' },
+  // #global's messages: every delivery line, among them one checking with Stop trying.
+  { name: 'messages-global', hash: '#/global?tab=messages', ready: 'Renew the staging certificate' },
+  // The same, with Stop trying's confirmation open on the send left Delivery uncertain.
+  { name: 'messages-global-stop-uncertain', hash: '#/global?tab=messages', ready: 'Renew the staging certificate', stop: 'Pause the nightly import until Monday.' },
   { name: 'message-thread', hash: '#/repo/example/devchat?tab=messages&thread=ui-00000000-0000-4000-8000-000000000005', ready: 'Started a thread' },
   { name: 'drawer', hash: '#/needs-you', ready: 'You answered' },
   { name: 'thread', hash: '#/repo/example/devchat?tab=work&thread=seed-work-1', ready: 'Should the composer keep a draft' },
@@ -42,6 +46,12 @@ test('Needs you, a channel, and the thread pane at phone and desktop width, ligh
           await expect(page.getByRole('dialog', { name: 'devchat' })).toBeVisible()
         }
         if (screen.name === 'composer-focused') await page.getByRole('textbox', { name: 'New todo in #global' }).focus()
+        if (screen.stop) {
+          const row = page.getByRole('list', { name: 'Open messages in #global', exact: true }).locator(':scope > li:not(.day)').filter({ hasText: screen.stop })
+          await row.getByRole('button', { name: 'Stop trying' }).click()
+          await expect(row).toContainText('An earlier try may already have reached T3.')
+          await row.scrollIntoViewIfNeeded()
+        }
         await page.evaluate(() => document.fonts.ready)
         // Park the pointer on the page's edge, so no row shows its hover fill.
         await page.mouse.move(width - 1, height - 1)
@@ -103,5 +113,29 @@ for (const state of pushStates) {
         await page.screenshot({ path: join(folder!, `push-${state.name}-${label}-${colorScheme}.png`), animations: 'disabled' })
       }
     }
+  })
+}
+
+/** The T3 connection's notice in each state that shows one (§13), over the seeded board. */
+for (const state of ['expiring', 'not-connected', 'mode-denied', 'unanswered'] as const) {
+  test.describe(`T3 notice, ${state}`, () => {
+    test.use({ hostOptions: { t3: state, push: true } })
+
+    test(`at phone and desktop width, light and dark`, async ({ page, host }) => {
+      await fakePushService(page, host)
+      await host.seed()
+      await mkdir(folder!, { recursive: true })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        for (const [width, height, label] of [[375, 812, 'phone'], [1280, 800, 'desktop']] as const) {
+          await page.setViewportSize({ width, height })
+          await open(page, host, '#/needs-you')
+          await expect(page.locator('.t3-notice')).toBeVisible()
+          await page.evaluate(() => document.fonts.ready)
+          await page.mouse.move(width - 1, height - 1)
+          await page.screenshot({ path: join(folder!, `t3-${state}-${label}-${colorScheme}.png`), animations: 'disabled' })
+        }
+      }
+    })
   })
 }

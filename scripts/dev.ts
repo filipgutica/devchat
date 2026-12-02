@@ -1,4 +1,4 @@
-// `pnpm dev [--serve] [--port <n>] [--t3 connected|not-connected]`: builds the web UI and serves it against a local board with sample
+// `pnpm dev [--serve] [--port <n>] [--t3 connected|not-connected|mode-denied|expiring|unanswered]`: builds the web UI and serves it against a local board with sample
 // items, through scripts/ui-host.ts. It needs no sudo and no host install. With --serve it listens on
 // this node's Tailscale address only and answers its MagicDNS name; otherwise on loopback.
 import { execFileSync } from 'node:child_process'
@@ -10,10 +10,13 @@ import { startUiHost } from './ui-host.ts'
 const { values } = parseArgs({ options: {
   serve: { type: 'boolean', default: false },
   port: { type: 'string', default: '5180' },
-  // The coordinator's state the seed shows: `not-connected` fails every call to the in-memory T3.
+  // The coordinator's state the seed shows: `not-connected` and `mode-denied` fail every call to the
+  // in-memory T3; `expiring` has a token that ends in 2 days; `unanswered` is a T3 that does not answer its status check.
   t3: { type: 'string', default: 'connected' },
 } })
-if (values.t3 !== 'connected' && values.t3 !== 'not-connected') throw new Error('--t3 takes connected or not-connected')
+const t3Seeds = ['connected', 'not-connected', 'mode-denied', 'expiring', 'unanswered'] as const
+const t3 = t3Seeds.find((seed) => seed === values.t3)
+if (!t3) throw new Error(`--t3 takes ${t3Seeds.join(', ')}`)
 const tailscale = (...args: string[]) => execFileSync('tailscale', args, { encoding: 'utf8' })
 
 let bind = '127.0.0.1'
@@ -30,7 +33,7 @@ await build({ configFile: new URL('../ui/vite.config.ts', import.meta.url).pathn
 // with --serve the tailnet name is the only one.
 const loopbackAliases = values.serve ? [] : ['localhost']
 // Push is on, over a sender that only records: Needs you offers Turn on notifications, and the app sends no push.
-const ui = await startUiHost({ bind, host, loopbackAliases, port: Number(values.port), ingestEvery: 15_000, t3: values.t3, push: true })
+const ui = await startUiHost({ bind, host, loopbackAliases, port: Number(values.port), ingestEvery: 15_000, t3, push: true })
 await ui.seed()
 console.log(`devchat UI: ${ui.urls.join(' or ')}  (local board with sample items; Ctrl+C stops it)`)
 

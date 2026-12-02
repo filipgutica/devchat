@@ -1569,6 +1569,82 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(row.getByRole('button', { name: 'Stop trying' })).toHaveCount(0)
   })
 
+  test('A Send again whose check keeps failing offers Stop trying; once confirmed, it stops and says delivery could not be confirmed', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Lost in flight.')
+    await composer(page, 'Message #global').press('Enter')
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
+    await row.getByRole('button', { name: 'Send again' }).click()
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(row.locator('.delivery')).toHaveText('Waiting for T3 to check the earlier send')
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(row).toContainText('devchat will stop trying. An earlier try may already have reached T3.')
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(row.locator('.delivery')).toHaveText('Stopped trying; delivery could not be confirmed')
+    const sends = host.t3?.calls.send
+    await host.pass()
+    expect(host.t3?.calls.send).toBe(sends)
+  })
+
+  test('Stop trying a send whose Send again T3 refuses says an earlier try may already have reached T3', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Lost in flight.')
+    await composer(page, 'Message #global').press('Enter')
+    // The first try's answer never comes, and no read shows it.
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
+    await row.getByRole('button', { name: 'Send again' }).click()
+    // The bridge's read before the resend passes; T3 refuses the resend.
+    host.t3?.failNext({ kind: 'ok' }, { kind: 'definite' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(row.locator('.delivery')).toHaveText('Paused: T3 refuses this send')
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(row).toContainText('devchat will stop trying. An earlier try may already have reached T3.')
+    await expect(row).not.toContainText('The coordinator will not get this message.')
+  })
+
+  test('A send left Delivery uncertain offers Stop trying beside Send again; its confirmation says an earlier try may have reached T3', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Lost in flight.')
+    await composer(page, 'Message #global').press('Enter')
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
+    await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
+    await expect(row.getByRole('button', { name: 'Send again' })).toHaveCount(1)
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(row).toContainText('devchat will stop trying. An earlier try may already have reached T3.')
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(row.locator('.delivery')).toHaveText('Stopped trying; delivery could not be confirmed')
+    const sends = host.t3?.calls.send
+    await host.pass()
+    expect(host.t3?.calls.send).toBe(sends)
+  })
+
   test('A failed deliveries read keeps the last delivery lines and the rest of the page', async ({ page, host }) => {
     await page.clock.install()
     await host.pass()
@@ -2015,4 +2091,85 @@ test('A saved channel the page cannot link to falls back to #global, and the pag
   await page.addInitScript(() => localStorage.setItem('devchat:last-channel', '#/repo/example/a\uD800b'))
   await open(page, host, '#/needs-you')
   await expect(page.getByRole('navigation', { name: 'Switch view' }).getByRole('link', { name: '#global', exact: true })).toBeVisible()
+})
+
+test.describe('the T3 connection notice, with a token that ends in 2 days', () => {
+  test.use({ hostOptions: { t3: 'expiring' } })
+
+  test('says when the connection ends and which code to make; a new code connects it again and the notice goes', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/needs-you')
+    const notice = page.locator('.t3-notice')
+    await expect(notice).toContainText("devchat's connection to T3 ends on")
+    await expect(notice).toContainText('Choose Auto, then Get code')
+    await notice.getByRole('textbox', { name: 'T3 approval code' }).fill('AUTO-DEVCHAT00001')
+    await notice.getByRole('button', { name: 'Connect' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Connected to T3' })).toHaveCount(1)
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(notice).toHaveCount(0)
+  })
+})
+
+test.describe('the T3 connection notice, when T3 does not answer its status check', () => {
+  test.use({ hostOptions: { t3: 'unanswered' } })
+
+  test('says T3 is not answering and asks for no code: the token may still be good', async ({ page, host }) => {
+    await host.pass()
+    await open(page, host, '#/needs-you')
+    const notice = page.locator('.t3-notice')
+    await expect(notice).toContainText("T3 isn't answering, so messages wait on the board. devchat tries again on its own.")
+    await expect(notice.getByRole('textbox')).toHaveCount(0)
+    await expect(notice.getByRole('button', { name: 'Connect' })).toHaveCount(0)
+  })
+})
+
+test.describe('the T3 connection notice, not connected', () => {
+  test.use({ hostOptions: { t3: 'not-connected' } })
+
+  test('says messages wait; a code T3 refuses says so without repeating it, and a good one connects', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/needs-you')
+    const notice = page.locator('.t3-notice')
+    await expect(notice).toContainText("devchat isn't connected to T3, so messages wait on the board.")
+    await notice.getByRole('textbox', { name: 'T3 approval code' }).fill('no good')
+    await notice.getByRole('button', { name: 'Connect' }).click()
+    await expect(notice.getByRole('alert')).toHaveText('T3 refused this code. Make a new one at the level shown, and paste it within 5 minutes: each code works once.')
+    await notice.getByRole('textbox', { name: 'T3 approval code' }).fill('AUTO-DEVCHAT00001')
+    await notice.getByRole('button', { name: 'Connect' }).click()
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(notice).toHaveCount(0)
+  })
+})
+
+test.describe('the T3 connection notice, when the connect answer is a redirect', () => {
+  test.use({ hostOptions: { t3: 'not-connected' } })
+
+  test('the code is not carried on to where the redirect points', async ({ page, host }) => {
+    const carried: string[] = []
+    page.on('request', (request) => { if (request.url().includes('/api/ui/elsewhere')) carried.push(`${request.method()} ${request.postData() ?? ''}`) })
+    await page.route('**/api/ui/t3/connect', (route) => route.fulfill({ status: 307, headers: { location: '/api/ui/elsewhere' } }))
+    await host.pass()
+    await open(page, host, '#/needs-you')
+    const notice = page.locator('.t3-notice')
+    await notice.getByRole('textbox', { name: 'T3 approval code' }).fill('AUTO-DEVCHAT00001')
+    await notice.getByRole('button', { name: 'Connect' }).click()
+    await expect(notice.getByRole('alert')).toBeVisible()
+    expect(carried).toEqual([])
+  })
+})
+
+test.describe('the T3 connection notice, mode denied', () => {
+  test.use({ hostOptions: { t3: 'mode-denied' } })
+
+  test('says the coordinator thread runs above devchat\'s level, with no code field', async ({ page, host }) => {
+    await host.pass()
+    await open(page, host, '#/needs-you')
+    const notice = page.locator('.t3-notice')
+    await expect(notice).toContainText("it runs in a mode above devchat's Auto access. Lower that thread's mode in T3")
+    await expect(notice.getByRole('textbox')).toHaveCount(0)
+  })
 })

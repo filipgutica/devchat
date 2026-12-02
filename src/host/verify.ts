@@ -239,7 +239,7 @@ export function inactiveApp(state: string) {
     : `${unitNames.app} is ${state}: nothing applies intents or forwards messages. Start it: sudo systemctl start ${unitNames.app}`
 }
 
-/** The app's `/devchat.json`: an app that does not answer fails the checks, and never ends the run. */
+/** The app's `/devchat.json`: an app that does not answer fails the checks, and never ends the run. Answers what the app reported, if it parsed. */
 export async function checkApp(settings: Pick<InstallSettings, 'appPort'>, check: Check) {
   let status: number | string
   let info: z.infer<typeof appInfo> | undefined
@@ -255,6 +255,27 @@ export async function checkApp(settings: Pick<InstallSettings, 'appPort'>, check
     info === undefined ? `${status}, response outside the schema` : `version=${info.version}, contract=${info.contract}, t3=${info.t3.state}`)
   check('app: /devchat.json reports the board reachable with epoch 1', info?.board.reachable === true && info.epoch === 1,
     `reachable=${info?.board.reachable}, epoch=${info?.epoch}`)
+  return info
+}
+
+/**
+ * Whether this account runs `sudo` without a password. `-k` ignores a password typed in the last
+ * minutes, so a recent `install` does not count; `-n` never prompts. No `sudo` at all is no.
+ */
+export const passwordlessSudo = () => spawnSync('sudo', ['-n', '-k', 'true'], { stdio: 'ignore', timeout: 10_000 }).status === 0
+
+/**
+ * N4: with the T3 connection configured, as the app reports it (any `t3.state` but `off`), this
+ * account must not have passwordless `sudo`: as root it could read the T3 token, which the trust model
+ * keeps from every agent in it (§13). Without T3 the check does not run. The app's own report decides,
+ * not a flag, so no caller can skip it; an app that does not answer has failed `checkApp` already.
+ */
+export function checkT3Sudo(info: Pick<z.infer<typeof appInfo>, 't3'> | undefined, check: Check, sudo = passwordlessSudo) {
+  if (info === undefined || info.t3.state === 'off') return
+  const passwordless = sudo()
+  check('no passwordless sudo while T3 is configured', !passwordless, passwordless
+    ? 'this account runs sudo without a password, so its agents could read the T3 token: remove its NOPASSWD rule, or turn T3 off'
+    : `sudo asks this account for a password; t3=${info.t3.state}`)
 }
 
 /** The release 1 trust tests, run from the user's own account without sudo. */
@@ -275,7 +296,7 @@ export async function verifyHost(settings: InstallSettings, { expose }: { expose
   }
   const app = unitState(unitNames.app)
   check(`${unitNames.app} is active`, app === 'active', inactiveApp(app) ?? app)
-  await checkApp(settings, check)
+  checkT3Sudo(await checkApp(settings, check), check)
 
   await checkAnonymousRoute(plainClient(loopback), 'loopback, plain HTTP', check)
   checkVb({ url: loopback, route: 'loopback' }, check)
