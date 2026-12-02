@@ -235,9 +235,13 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite }: U
     const read = Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
-    // Another site's page may not read the board through the user's browser (devchat#6). A client
-    // that sends no Fetch Metadata, such as curl, still reads: the login header guards the route.
-    if (header(request, 'sec-fetch-site') === 'cross-site') return json(response, 403, { error: 'cross-site request' })
+    // Only the devchat origin's own page reads through the user's browser (devchat#6): another
+    // tailnet host is same-site. A client that sends no Fetch Metadata, such as curl, still reads,
+    // since the login header guards the route; a header sent twice is refused.
+    const site = request.headersDistinct['sec-fetch-site']
+    if (site !== undefined && !(site.length === 1 && (site[0] === 'same-origin' || site[0] === 'none'))) {
+      return json(response, 403, { error: 'cross-site request' })
+    }
     const [status, body] = await read(createBoardPort(openBoard()), url.searchParams)
     json(response, status, body)
   }

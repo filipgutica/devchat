@@ -606,6 +606,10 @@ test('The user writes a message, answers and resolves under it, and reacts; read
   const crossSite = await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': 'cross-site' } })
   assert.equal(crossSite.status, 403)
   assert.equal((await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': undefined } })).status, 200, 'curl sends no Fetch Metadata')
+  assert.equal((await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': 'none' } })).status, 200, 'the address bar')
+  for (const site of ['same-site', 'other', ['same-origin', 'same-origin']]) {
+    assert.equal((await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': site } })).status, 403, String(site))
+  }
   for (const response of [crossSite, tap, await host.call('/api/ui/channels')]) assert.equal(response.headers['x-content-type-options'], 'nosniff')
 })
 

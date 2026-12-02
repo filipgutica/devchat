@@ -793,8 +793,9 @@ test('A 👍 on an open ask writes one accepted reaction with the fixed text and
   assert.deepEqual((await host.canonical(ui(2)))?.labels, { rid: ui(2), by: 'user', kind: 'react', react: 'up', re: 'ask-1' })
   assert.equal((await host.canonical(ui(2)))?.text, approve)
   assert.equal((await host.rootLabels('work-1')).turn, ui(1))
-  // The same rid with another reaction is another write.
+  // The same rid with another reaction, or as a typed answer with the same text, is another write.
   assert.deepEqual(await host.writer().writeUser({ ...tap, react: 'down' }), { refused: 'conflict' })
+  assert.deepEqual(await host.writer().writeUser({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: approve }), { refused: 'conflict' })
 })
 
 test('A 👍 after a replaced ask and a 👍 on another message write kind=react and change no ask; a reply whose re names a replaced ask keeps that re', async (t) => {
