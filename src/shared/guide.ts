@@ -158,7 +158,7 @@ export function recapture({ labels, explicit }: { labels: LifecycleLabels & { ri
  * `origin=explicit`, raises `act`, and unsets `superseded-by`, on the condition of the `state` and
  * `act` read. Null for an active record, which needs no write.
  */
-export function explicitActivation(labels: LifecycleLabels): GuideLabelChange | null {
+function explicitActivation(labels: LifecycleLabels): GuideLabelChange | null {
   if (labels.state === 'active') return null
   return lifecycleWrite(labels, { state: 'active', origin: 'explicit' }, labels['superseded-by'] === undefined ? [] : ['superseded-by'])
 }

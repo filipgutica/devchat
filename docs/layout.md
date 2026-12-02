@@ -144,7 +144,7 @@ Board 0.56.1 bounds every label, and these limits come from it: a key is 1 to 64
 | `superseded` | Refused; the refusal names the `superseded-by` record |
 | `archived` | Refused, unless the capture is explicit: then the explicit activation below makes it active and explicit and raises `act` |
 
-**Explicit activation** (`explicitActivation`). When the user acts on an existing record that is not active, one write makes it active: `set` `state=active`, `origin=explicit`, `act=<act+1>`; `unset` `superseded-by` when set; `if` the `state` and `act` read. An active record gets no write.
+**Explicit activation.** When the user acts on an existing record that is not active, one write makes it active: `set` `state=active`, `origin=explicit`, `act=<act+1>`; `unset` `superseded-by` when set; `if` the `state` and `act` read. An active record gets no write.
 
 **UI edit** (`uiEdit`). Board does not change a root's text, so an edit makes the edited text a record of its own, in the same channel and subject. Its `rid` is the one a capture of the edited text gets; `ui-<uuid>` stays only the request ID of the write that carries it. The edit is explicit. In order, each write with `if` on the labels read:
 
