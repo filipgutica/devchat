@@ -136,7 +136,7 @@ const retiredStates: ReadonlySet<GuideState> = new Set(['superseded', 'withdrawn
  * or active record gains an observation (`promotedState` then decides an inferred capture's state).
  * Explicit means explicit on every path: an explicit capture of a candidate, or of an active record
  * that is not yet explicit, then makes it active and explicit by `explicitActivation`. A
- * retired record stays retired (§6): a withdrawn one names `guide undo`, a superseded one names its
+ * retired record stays retired (§6): a withdrawn one tells the agent to ask the user (only the user's `guide undo` restores it), a superseded one names its
  * replacement, and an archived one returns to active only for an explicit capture, by `explicitActivation`.
  */
 export function recapture({ labels, explicit }: { labels: LifecycleLabels & { rid: string; origin?: string | undefined }; explicit: boolean }):
@@ -147,7 +147,7 @@ export function recapture({ labels, explicit }: { labels: LifecycleLabels & { ri
   if (state === 'candidate' || state === 'active') {
     return { outcome: 'observe', activate: explicit && (state === 'candidate' || labels.origin !== 'explicit') ? explicitActivation(labels) : null }
   }
-  if (state === 'withdrawn') return { outcome: 'refused', message: `${rid} is withdrawn, and a capture does not restore it. To restore it: devchat guide undo ${rid}` }
+  if (state === 'withdrawn') return { outcome: 'refused', message: `${rid} was retired by the user; ask the user whether to restore it` }
   if (state === 'superseded') {
     return { outcome: 'refused', message: `${rid} is superseded by ${labels['superseded-by'] ?? 'another record'}, and a capture does not restore it` }
   }

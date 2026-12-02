@@ -278,7 +278,7 @@
         }
       },
       {
-        "name": "a withdrawn record is refused, and the refusal names guide undo",
+        "name": "a withdrawn record is refused, and the refusal tells the agent to ask the user",
         "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
           "state": "withdrawn",
@@ -287,7 +287,7 @@
         "explicit": true,
         "result": {
           "outcome": "refused",
-          "message": "g-505de6d1b61f42bf7571e0ab1465a99c is withdrawn, and a capture does not restore it. To restore it: devchat guide undo g-505de6d1b61f42bf7571e0ab1465a99c"
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c was retired by the user; ask the user whether to restore it"
         }
       },
       {
@@ -771,7 +771,7 @@
         },
         "recapture": {
           "outcome": "refused",
-          "message": "g-be3c0c1d5663ca424bcb855684d5a8b2 is withdrawn, and a capture does not restore it. To restore it: devchat guide undo g-be3c0c1d5663ca424bcb855684d5a8b2"
+          "message": "g-be3c0c1d5663ca424bcb855684d5a8b2 was retired by the user; ask the user whether to restore it"
         }
       },
       {

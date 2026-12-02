@@ -141,7 +141,7 @@ Board 0.56.1 bounds every label, and these limits come from it: a key is 1 to 64
 | Existing `state` | Capture |
 | --- | --- |
 | `candidate`, `active` | Adds an observation; promotion decides an inferred capture's `state`. An explicit capture of a candidate, or of an active record that is not `origin=explicit`, then makes its explicit activation, below. |
-| `withdrawn` | Refused; the refusal names `devchat guide undo <rid>` |
+| `withdrawn` | Refused with `<rid> was retired by the user; ask the user whether to restore it`. Restoring it is the user's action (`devchat guide undo <rid>`), which the agent does not run on its own |
 | `superseded` | Refused; the refusal names the `superseded-by` record |
 | `archived` | Refused, unless the capture is explicit: then the explicit activation below makes it active and explicit and raises `act` |
 
