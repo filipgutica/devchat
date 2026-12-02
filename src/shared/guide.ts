@@ -50,15 +50,17 @@ export const guideFingerprint = ({ channel, subject, text }: { channel: string; 
 export const guideRid = (fingerprint: string) => `g-${fingerprint.slice(0, 32)}`
 
 /**
- * A migrated record's channel and `rid`, from its source as the bundle holds it: the rid a fresh
- * capture of the source text gets, so a recapture finds it. A line edited in the migration preview
- * keeps this rid; only its text changes. A project record for a repo Board cannot name stays local.
+ * A migrated record's channel and `rid`, from the plan's output record: a kept record's own source,
+ * or a merged or rewritten record's planned text. It is the rid a fresh capture of that text gets,
+ * so a later capture dedupes to it; the sources stay linked through `mig.<n>` and the source list.
+ * A line edited in the migration preview keeps this rid; only its text changes. A project record
+ * for a repo Board cannot name stays local.
  */
-export function migratedRid(source: { subject: string; text: string } & ({ scope: 'shared' } | { scope: 'project'; repo: string })):
+export function migratedRid(planned: { subject: string; text: string } & ({ scope: 'shared' } | { scope: 'project'; repo: string })):
   { channel: string; rid: string } | { refused: string | null } {
-  const { subject, text } = source
-  const channel = guideChannelFor(source.scope === 'shared' ? undefined : source.repo)
-  if (channel === null) return { refused: source.scope === 'project' ? guideRepoRefusal(source.repo) : null }
+  const { subject, text } = planned
+  const channel = guideChannelFor(planned.scope === 'shared' ? undefined : planned.repo)
+  if (channel === null) return { refused: planned.scope === 'project' ? guideRepoRefusal(planned.repo) : null }
   return { channel, rid: guideRid(guideFingerprint({ channel, subject, text })) }
 }
 

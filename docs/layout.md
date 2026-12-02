@@ -117,7 +117,7 @@ From release 3 a client posts and labels in `guide/*` itself, as the tailnet log
 
 | Label | Value |
 | --- | --- |
-| `rid` | `g-` and the first 32 hex characters of the fingerprint for a capture; `ui-<uuid>` for a UI edit; a migrated record's `rid` as `migrate apply` gives it |
+| `rid` | `g-` and the first 32 hex characters of the fingerprint for a capture; `ui-<uuid>` for a UI edit; a migrated record's `rid` as `migrate apply` gives it, by the same rule from its planned text |
 | `state` | `candidate`, `active`, `superseded`, `withdrawn`, or `archived` |
 | `act` | A positive integer; unset reads as 0. A new active record has `act=1`; a candidate has none. |
 | `subject` | A lowercase slug, `[a-z0-9]+(-[a-z0-9]+)*`, at most 128 characters |
@@ -183,7 +183,7 @@ How a client reads them (pinned in `guide.json` under `migration`; only the serv
 - Every guidance record's `rid` is `g-<32 hex>`, migrated records included, so a migrated record and a fresh capture of the same learning match. The spec's "a kept record keeps its Field Guide ID as `rid`" no longer holds; `mig.<n>` keeps the Field Guide IDs.
 - `src` is the SHA-256 of a public domain constant and the session key, not a secret salt, so the fixture can pin it. It is linkable, not secret: anyone who knows a session ID can tell which observations came from that session. Session IDs never reach the board.
 - A source-list reply's text is the Field Guide ID, since Board refuses empty text.
-- A migrated record's `rid` is the one a fresh capture of its source text gets in its channel (`migratedRid`): Field Guide's `shared` scope maps to `guide/global`, `project` to the repo's lowercase channel. A line edited in the migration preview keeps that `rid`, and only its text changes, so a later capture of the source text finds it; a capture of the edited text is a new record. `guide.json` pins the cases under `migration.rids`.
+- A migrated record's `rid` is the one a fresh capture of its planned text gets in its channel (`migratedRid`): a kept record's text is its source's, and a merged or rewritten record's is the text the plan wrote for it. Field Guide's `shared` scope maps to `guide/global`, `project` to the repo's lowercase channel. So a later capture of the planned text dedupes to the migrated record, and a merged or rewritten record's sources stay linked through `mig.<n>` and the source list, not through its `rid`. A line edited in the migration preview keeps that `rid`, and only its text changes; a capture of the edited text is a new record. `guide.json` pins kept, merged, and rewritten cases under `migration.rids`.
 - Undoing a retire returns the record to `active`, also a retired candidate, as Field Guide does; `act` is raised, so no earlier confirmation applies again.
 - **Residual risk, by design:** release 3 puts no server gate on `guide/*`. Any tailnet client can post there and write any label, so `origin` and `state` are as honest as the clients that write them. Authority does not depend on them: the hook never turns board text or labels into `[confirmed]`, which comes only from the user's own typed confirmation on each machine (§6).
 

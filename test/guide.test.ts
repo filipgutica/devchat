@@ -30,6 +30,10 @@ const lifecycleName = z.enum(['promote', 'retire', 'undo', 'supersede'])
 const oneRecordStep = z.enum(['promote', 'retire', 'undo'])
 
 /** `fixtures/guide.json`, the guidance contract shared with filip-stack (docs/layout.md). */
+const migratedRecord = z.discriminatedUnion('scope', [
+  z.strictObject({ scope: z.literal('shared'), subject: z.string(), text: z.string() }),
+  z.strictObject({ scope: z.literal('project'), repo: z.string(), subject: z.string(), text: z.string() }),
+])
 const fixture = z.strictObject({
   limits: z.strictObject({ text: z.number(), unit: z.literal('UTF-16 code units') }),
   contract: z.strictObject({ minimum: z.number(), note: z.string() }),
@@ -107,10 +111,9 @@ const fixture = z.strictObject({
     }),
     rids: z.array(z.strictObject({
       name: z.string(),
-      source: z.discriminatedUnion('scope', [
-        z.strictObject({ scope: z.literal('shared'), subject: z.string(), text: z.string() }),
-        z.strictObject({ scope: z.literal('project'), repo: z.string(), subject: z.string(), text: z.string() }),
-      ]),
+      kind: z.enum(['kept', 'merged', 'rewritten']),
+      sources: z.array(z.intersection(z.object({ id: z.string() }), migratedRecord)).min(1),
+      planned: migratedRecord,
       edited: z.string().nullable(), channel: z.string().nullable(), rid: z.string().nullable(),
     })),
   }),
@@ -327,16 +330,32 @@ test('guide.json record labels and bundles: valid examples parse, invalid ones a
   for (const { name, bundle } of fixture.bundles.invalid) assert.equal(migrationBundle.safeParse(bundle).success, false, name)
 })
 
+test('guide.json migrated rids cover kept, merged, and rewritten records, each with a preview edit', () => {
+  for (const kind of ['kept', 'merged', 'rewritten'] as const) {
+    assert.ok(fixture.migration.rids.some((c) => c.kind === kind && c.rid !== null && c.edited !== null), kind)
+  }
+})
+
 for (const c of fixture.migration.rids) {
   test(`guide.json migrated rid: ${c.name}`, () => {
-    const mapped = migratedRid(c.source)
+    const mapped = migratedRid(c.planned)
     assert.deepEqual(mapped, c.channel === null || c.rid === null
-      ? { refused: c.source.scope === 'project' ? guideRepoRefusal(c.source.repo) : null }
+      ? { refused: c.planned.scope === 'project' ? guideRepoRefusal(c.planned.repo) : null }
       : { channel: c.channel, rid: c.rid })
+    if (c.kind === 'kept') {
+      assert.equal(c.sources.length, 1)
+      const { id: _id, ...source } = c.sources[0]!
+      assert.deepEqual(source, c.planned, 'a kept record is its source')
+    }
+    if (c.kind === 'merged') assert.ok(c.sources.length >= 2, 'a merge has two sources or more')
     if (c.channel === null || c.rid === null) return
-    // A recapture of the source text finds the migrated record; a capture of the edited text is another record.
-    assert.equal(guideRid(guideFingerprint({ channel: c.channel, subject: c.source.subject, text: c.source.text })), c.rid)
-    if (c.edited !== null) assert.notEqual(guideRid(guideFingerprint({ channel: c.channel, subject: c.source.subject, text: c.edited })), c.rid)
+    const captured = (text: string) => guideRid(guideFingerprint({ channel: c.channel!, subject: c.planned.subject, text }))
+    // A fresh capture of the planned text finds the migrated record. An edit in the preview keeps the
+    // rid, so a capture of the edited text is another record. A merged or rewritten record's sources
+    // stay linked through mig.<n> and the source list, not through its rid.
+    assert.equal(captured(c.planned.text), c.rid)
+    if (c.edited !== null) assert.notEqual(captured(c.edited), c.rid)
+    if (c.kind !== 'kept') for (const { text } of c.sources) assert.notEqual(captured(text), c.rid, text)
   })
 }
 

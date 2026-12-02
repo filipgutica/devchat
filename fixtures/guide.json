@@ -1704,7 +1704,16 @@
     "rids": [
       {
         "name": "a kept shared record: the rid a fresh capture of its text gets",
-        "source": {
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the full test suite before you open a pull request."
+          }
+        ],
+        "planned": {
           "scope": "shared",
           "subject": "pr-review",
           "text": "Run the full test suite before you open a pull request."
@@ -1714,8 +1723,17 @@
         "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
       },
       {
-        "name": "a shared record edited in preview keeps the rid of its source text",
-        "source": {
+        "name": "a kept record edited in preview keeps the rid of its planned text",
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the full test suite before you open a pull request."
+          }
+        ],
+        "planned": {
           "scope": "shared",
           "subject": "pr-review",
           "text": "Run the full test suite before you open a pull request."
@@ -1725,8 +1743,18 @@
         "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
       },
       {
-        "name": "a project record maps to its lowercase project channel",
-        "source": {
+        "name": "a kept project record maps to its lowercase project channel",
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000002",
+            "scope": "project",
+            "repo": "example/project",
+            "subject": "release-notes",
+            "text": "Name the migration in the release notes."
+          }
+        ],
+        "planned": {
           "scope": "project",
           "repo": "example/project",
           "subject": "release-notes",
@@ -1737,8 +1765,18 @@
         "rid": "g-d40600b287d7c6d76414cecb64c31709"
       },
       {
-        "name": "a project record for a repo Board cannot name stays local",
-        "source": {
+        "name": "a kept project record for a repo Board cannot name stays local",
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000003",
+            "scope": "project",
+            "repo": "example/project.docs",
+            "subject": "release-notes",
+            "text": "Name the migration in the release notes."
+          }
+        ],
+        "planned": {
           "scope": "project",
           "repo": "example/project.docs",
           "subject": "release-notes",
@@ -1747,6 +1785,54 @@
         "edited": null,
         "channel": null,
         "rid": null
+      },
+      {
+        "name": "a merged record gets the rid of its planned text, not of a source; a preview edit keeps it",
+        "kind": "merged",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000004",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the tests before you open a pull request."
+          },
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000005",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the linter before you open a pull request."
+          }
+        ],
+        "planned": {
+          "scope": "shared",
+          "subject": "pr-review",
+          "text": "Run the tests and the linter before you open a pull request."
+        },
+        "edited": "Run the tests and the linter before you push a branch for review.",
+        "channel": "guide/global",
+        "rid": "g-9527fadff6b07f64ad5590e3dfe1bd70"
+      },
+      {
+        "name": "a rewritten record gets the rid of its planned text, not of its source; a preview edit keeps it",
+        "kind": "rewritten",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000006",
+            "scope": "project",
+            "repo": "example/project",
+            "subject": "release-notes",
+            "text": "When a release adds a schema migration, the release notes for it must name that migration."
+          }
+        ],
+        "planned": {
+          "scope": "project",
+          "repo": "example/project",
+          "subject": "release-notes",
+          "text": "Name each schema migration in its release notes."
+        },
+        "edited": "Name every schema migration in the release notes.",
+        "channel": "guide/gh/example/project",
+        "rid": "g-903f6c80121408675d5f4ae165e4ffab"
       }
     ]
   }
