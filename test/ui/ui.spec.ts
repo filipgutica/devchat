@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { MessageView } from '@vercel/board'
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, Route } from '@playwright/test'
 import type { UiHost } from '../../scripts/ui-host.ts'
-import { agent, expect, open, takeHostDown, test } from './fixtures.ts'
+import { agent, expect, fakePushService, open, takeHostDown, test } from './fixtures.ts'
 
 /** Thread or message rows, excluding day dividers. */
 const rows = (page: Page, list: string) => page.getByRole('list', { name: list, exact: true }).locator(':scope > li:not(.day)')
@@ -1622,6 +1622,128 @@ test.describe('delivery lines with a coordinator', () => {
     await host.pass()
     await page.reload()
     await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText(['Sent to the coordinator', 'Not delivered: thread is gone'])
+  })
+})
+
+test('With push off on the host, Needs you offers no notifications and no service worker is installed', async ({ page, host }) => {
+  await fakePushService(page, host)
+  await open(page, host)
+  await expect(page.getByText('Nothing needs you.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Turn on notifications' })).toHaveCount(0)
+  expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0)
+})
+
+test.describe('with push on', () => {
+  test.use({ hostOptions: { push: true } })
+
+  const blocked = async (host: UiHost, n: number) => {
+    await host.submit({ ...agent, rid: `work-${n}`, kind: 'work', channel: 'work', text: `Migrate table ${n}.` })
+    await host.submit({ ...agent, rid: `ask-${n}`, root: `work-${n}`, kind: 'ask', block: 1, text: 'May I drop the old table?' })
+    await host.pass()
+  }
+
+  test('Turn on notifications subscribes this device, and a blocked ask then pushes the fixed text once; Turn off stops it', async ({ page, host }) => {
+    await fakePushService(page, host)
+    await open(page, host)
+    await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Turn off' })).toBeFocused()
+
+    await blocked(host, 1)
+    await host.pass()
+    expect(host.pushes).toEqual([{ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', text: 'An agent is waiting on you' }])
+
+    // A reload reads the same state from the browser's subscription.
+    await page.reload()
+    await page.getByRole('button', { name: 'Turn off' }).click()
+    await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeFocused()
+    await blocked(host, 2)
+    expect(host.pushes).toHaveLength(1)
+  })
+
+  test('A device the host no longer keeps reads off after a reload, though the browser kept its subscription, and Turn on enrolls it again', async ({ page, host }) => {
+    await fakePushService(page, host)
+    await open(page, host)
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+
+    // The host forgets the device; the browser keeps its subscription and the key it was made with.
+    await page.evaluate(() => fetch('/api/ui/push/subscriptions', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device' }) }))
+    await page.reload()
+    await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('devchat-test-push'))).not.toBeNull()
+    await blocked(host, 1)
+    expect(host.pushes).toEqual([])
+
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+    await blocked(host, 2)
+    // Both items: the first still waited on a device when this one came back.
+    expect(host.pushes).toEqual([1, 2].map(() => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', text: 'An agent is waiting on you' })))
+  })
+
+  test('An open page reads off at its next refresh once the host no longer keeps the device', async ({ page, host }) => {
+    await fakePushService(page, host)
+    await page.clock.install()
+    await open(page, host)
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+
+    await page.evaluate(() => fetch('/api/ui/push/subscriptions', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device' }) }))
+    await page.clock.runFor(15_000)
+    await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible()
+  })
+
+  test('A slow check spans refreshes as the only one out, and its false answer reads off', async ({ page, host }) => {
+    await fakePushService(page, host)
+    const held: Route[] = []
+    await page.route('**/api/ui/push/subscribed', (route) => void held.push(route))
+    await open(page, host)
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+    await expect.poll(() => held.length).toBe(1)
+
+    await page.evaluate(() => fetch('/api/ui/push/subscriptions', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device' }) }))
+    // Two refreshes while the check is out, as the browser coming back on line starts them.
+    for (let n = 0; n < 2; n++) {
+      const read = page.waitForResponse('**/api/ui/needs-you')
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      await read
+    }
+    // The first check gets the app's real answer.
+    await held[0]?.continue()
+    await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
+    expect(held).toHaveLength(1)
+  })
+
+  test('Notifications the browser blocks say where to allow them, with no button', async ({ page, host }) => {
+    await fakePushService(page, host, { permission: 'denied' })
+    await open(page, host)
+    await expect(page.getByRole('status').filter({ hasText: "Notifications are blocked for devchat. Allow them in this browser's site settings to turn them on." })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Turn on notifications' })).toHaveCount(0)
+  })
+
+  test('A subscription the host refuses is dropped in the browser too, and the reason shows', async ({ page, host }) => {
+    await fakePushService(page, host)
+    await page.route('**/api/ui/push/subscriptions', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"full","refused":"full"}' }))
+    await open(page, host)
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Not turned on: This host already sends notifications to 20 devices. Turn them off on one you no longer use.')
+    await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('devchat-test-push'))).toBeNull()
+  })
+
+  test('With the service worker installed, an outage still shows the offline notice and keeps the page', async ({ page, host }) => {
+    await fakePushService(page, host)
+    await page.clock.install()
+    await open(page, host)
+    await page.evaluate(() => navigator.serviceWorker.ready)
+    await takeHostDown(page, host)
+    await page.clock.runFor(15_000)
+    await expect(page.getByRole('status').filter({ hasText: "Offline: devchat can't be reached." })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeDisabled()
   })
 })
 

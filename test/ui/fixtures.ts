@@ -54,3 +54,38 @@ export async function takeHostDown(page: Page, host: UiHost) {
   await page.evaluate(() => document.fonts.ready)
   host.setReachable(false)
 }
+
+/**
+ * Stands in for the browser's push service, so no test registers a real subscription or reaches
+ * one: `subscribe` and `getSubscription` keep a made-up FCM subscription in the page's storage.
+ * `permission` sets what the page reads for notifications; the default grants them, to the service
+ * worker too. Headless Chromium reports `Notification.permission` as denied even after a grant, so
+ * the page's answer is set here.
+ */
+export async function fakePushService(page: Page, host: UiHost, { permission = 'granted' }: { permission?: NotificationPermission } = {}) {
+  if (permission === 'granted') await page.context().grantPermissions(['notifications'], { origin: new URL(host.url).origin })
+  await page.addInitScript((answer) => {
+    const stored = 'devchat-test-push'
+    Object.defineProperty(Notification, 'permission', { get: () => answer })
+    Notification.requestPermission = async () => answer
+    const subscription = (key: number[]) => ({
+      endpoint: 'https://fcm.googleapis.com/fcm/send/test-device',
+      options: { applicationServerKey: new Uint8Array(key).buffer, userVisibleOnly: true },
+      toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', expirationTime: null, keys: { p256dh: 'BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM', auth: `${'s'.repeat(21)}g` } }),
+      unsubscribe: async () => {
+        localStorage.removeItem(stored)
+        return true
+      },
+    })
+    PushManager.prototype.getSubscription = async function () {
+      const key = localStorage.getItem(stored)
+      return key ? subscription(JSON.parse(key) as number[]) as unknown as PushSubscription : null
+    }
+    PushManager.prototype.subscribe = async function (options) {
+      const raw = options?.applicationServerKey
+      const key = raw instanceof Uint8Array ? Array.from(raw) : []
+      localStorage.setItem(stored, JSON.stringify(key))
+      return subscription(key) as unknown as PushSubscription
+    }
+  }, permission)
+}

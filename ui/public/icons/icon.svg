@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The devchat app icon: a message bubble in the design system's project hue (--color-project), on
+       a full-bleed square so it also serves as a maskable icon; the bubble stays in the central safe zone. -->
+  <rect width="512" height="512" fill="#4b45d1"/>
+  <path d="M176 144h160a48 48 0 0 1 48 48v88a48 48 0 0 1-48 48H232l-72 56 16-56a48 48 0 0 1-48-48v-88a48 48 0 0 1 48-48z" fill="#f4f5f6"/>
+  <circle cx="200" cy="236" r="18" fill="#4b45d1"/>
+  <circle cx="256" cy="236" r="18" fill="#4b45d1"/>
+  <circle cx="312" cy="236" r="18" fill="#4b45d1"/>
+</svg>

@@ -16,5 +16,7 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  // The service worker has its own globals: tsconfig.sw.json.
+  "exclude": ["src/sw.ts"]
 }

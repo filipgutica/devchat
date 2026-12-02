@@ -895,3 +895,18 @@ test('A UI write and an accepted reaction still replay after the bridge marks th
   assert.deepEqual(await writer.writeUser(message), { ...first[0], replayed: true })
   assert.deepEqual(await writer.writeUser(tap), { ...first[1], replayed: true })
 })
+
+test('A work root still replays, as an intent and as a UI write, after push marks it with pushed', async (t) => {
+  const host = await startHost(t)
+  const writer = host.writer()
+  await host.submit(work('work-1'))
+  await writer.pass()
+  const item = { kind: 'work', rid: ui(12), text: 'Ship the export.', repo: 'example/project' } as const
+  const first = await writer.writeUser(item)
+  for (const rid of ['work-1', ui(12)]) await host.owner.label((await host.owner.posted(`app:${rid}`)).id, { set: { pushed: 'ask-1' } })
+  // The same intent again under another client ID: it replays, and is not refused as rid.
+  await host.submit(work('work-1'), 'work-1-again')
+  await writer.pass()
+  assert.deepEqual((await host.messages('inbox')).filter(({ labels }) => labels.refused), [])
+  assert.deepEqual(await writer.writeUser(item), { ...first, replayed: true })
+})

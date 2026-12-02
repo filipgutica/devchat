@@ -10,6 +10,7 @@ import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
 import { T3Error } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
+import { createPush, type PushSend } from '../src/server/push.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import type { Intent } from '../src/shared/layout.ts'
 import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
@@ -33,6 +34,11 @@ type UiHostOptions = {
    * `/devchat.json` reports its state. `not-connected` fails every T3 call. Off when unset.
    */
   t3?: 'connected' | 'not-connected'
+  /**
+   * Push on (§14), over a sender that only records each push: nothing reaches a push service. Each
+   * pass then runs push after the writer, and the Needs you view offers Turn on notifications. Off when unset.
+   */
+  push?: boolean
   /** Where the board keeps its data; inside the repository by default, so nothing lands in a system temp folder. */
   directory?: string
 }
@@ -54,7 +60,7 @@ const shell = join(repoRoot, 'dist', 'ui')
  */
 export async function startUiHost({
   bind = '127.0.0.1', port = 0, host = '127.0.0.1', login = 'user@example.com', allowlist = ['example'],
-  guard = true, ingestEvery, t3, directory = join(repoRoot, '.board', 'ui-host'), loopbackAliases = [],
+  guard = true, ingestEvery, t3, push: pushOn = false, directory = join(repoRoot, '.board', 'ui-host'), loopbackAliases = [],
 }: UiHostOptions = {}) {
   await mkdir(directory, { recursive: true })
   const server = await startBoardServer({ directory })
@@ -78,6 +84,13 @@ export async function startUiHost({
       return fake.port.send(input)
     },
   }
+  /** Each push the app sent, by the subscription's endpoint, with its text. */
+  const pushes: { endpoint: string; text: string }[] = []
+  const send: PushSend = async ({ subscription, text }) => {
+    pushes.push({ endpoint: subscription.endpoint, text })
+    return 201
+  }
+  const push = await createPush({ enabled: pushOn, file: join(stateDir, 'push.json'), send })
   const bridgeStateFile = join(stateDir, 'bridge-state.json')
   const bridge = t3 && createBridge({
     t3: t3Port,
@@ -100,11 +113,12 @@ export async function startUiHost({
   const authorities = [host, ...loopbackAliases].map((name) => `${name}:${frontPort}`)
 
   let timer: NodeJS.Timeout | undefined
-  // Passes run one at a time, each the writer's and then the bridge's, as the host's app loop runs them.
+  // Passes run one at a time, each the writer's, then push, then the bridge's, as the host's app loop runs them.
   let passes: Promise<unknown> = Promise.resolve()
   const pass = () => {
     const run = passes.then(async () => {
       await writer.pass()
+      await push.run()
       await bridge?.run()
     })
     passes = run.catch(() => {})
@@ -117,7 +131,7 @@ export async function startUiHost({
       .finally(() => { timer = setTimeout(wake, ingestEvery) })
   }
   const app = createApp({
-    version: 'dev', shell, writerStats: writer.stats, ...(bridge ? { t3Status: bridge.status } : {}),
+    version: 'dev', shell, writerStats: writer.stats, push, ...(bridge ? { t3Status: bridge.status } : {}),
     ui: { settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake, ...(bridge ? { bridge } : {}), loopbackAliases },
   })
   app.listen(0, '127.0.0.1')
@@ -174,6 +188,8 @@ export async function startUiHost({
     writes,
     /** The in-memory T3 behind the bridge, when `t3` is set: a test can fail its calls or read what it got. */
     t3: bridge ? fake : undefined,
+    /** Every push the app sent, when `push` is on. */
+    pushes,
     /** The board's owner, to read what the app wrote, or to write a post as an earlier app did. */
     owner: board(),
     pass,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createECDH, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { request, type IncomingHttpHeaders } from 'node:http'
 import { connect } from 'node:net'
 import type { AddressInfo } from 'node:net'
@@ -13,6 +13,7 @@ import { board, BoardError, type Board, type MessageView } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
 import { createApp } from '../src/server/app.ts'
 import { guardReason } from '../src/server/guard.ts'
+import { createPush, type PushSubscription } from '../src/server/push.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import type { Intent } from '../src/shared/layout.ts'
 import { sha256, withoutDigest } from './digest.ts'
@@ -48,10 +49,12 @@ const browser: Headers = {
  * loopback. `openBoard` lets a test watch the writer's board calls.
  */
 async function startHost(t: TestContext, {
-  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, host = settings.host, bridge, loopbackAliases,
+  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, host = settings.host, bridge, push, loopbackAliases,
 }: {
   withGuard?: boolean; openBoard?: () => Board; readBoard?: () => Board; httpsPort?: number; host?: string
   bridge?: NonNullable<Parameters<typeof createApp>[0]['ui']>['bridge']
+  /** Push on or off, over a sender that fails the test if called; without it the app has no push. */
+  push?: 'on' | 'off'
   loopbackAliases?: string[]
 } = {}) {
   const server = await startBoardServer()
@@ -62,7 +65,9 @@ async function startHost(t: TestContext, {
   const dir = await mkdtemp(join(tmpdir(), 'devchat-ui-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const writer = createStateWriter({ settings: { allowlist: ['example'], machines: {} }, stateFile: join(dir, 'app-state.json'), openBoard })
-  const app = createApp({ version: '0.0.0', openBoard: readBoard, ui: {
+  const pushFile = join(dir, 'push.json')
+  const pushing = push && await createPush({ enabled: push === 'on', file: pushFile, send: () => assert.fail('no push is sent here') })
+  const app = createApp({ version: '0.0.0', openBoard: readBoard, ...(pushing ? { push: pushing } : {}), ui: {
     settings: { ...settings, host, httpsPort }, guard: withGuard ? guardReason : undefined, writer,
     ...(bridge ? { bridge } : {}), ...(loopbackAliases ? { loopbackAliases } : {}),
   } })
@@ -74,8 +79,11 @@ async function startHost(t: TestContext, {
 
   /** An HTTP call to the app; `node:http`, because `fetch` cannot set `Host`. */
   const call = (path: string, { method = 'GET', headers = {}, body }: { method?: string; headers?: Headers; body?: unknown } = {}) => {
+    const text = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
+    // A browser frames every body with its length; node frames a DELETE body only when told it.
+    const length = text === undefined ? {} : { 'Content-Length': String(Buffer.byteLength(text)) }
     // Raw header lines, so a test can send one header twice.
-    const sent = Object.entries({ ...browser, ...headers }).flatMap(([name, value]) => [value ?? []].flat().flatMap((one) => [name, one]))
+    const sent = Object.entries({ ...browser, ...length, ...headers }).flatMap(([name, value]) => [value ?? []].flat().flatMap((one) => [name, one]))
     return new Promise<{ status: number | undefined; headers: IncomingHttpHeaders; json: <T = WriteBody>() => T }>((resolve, reject) => {
       const req = request({ hostname: '127.0.0.1', port, path, method, headers: sent }, (res) => {
         let text = ''
@@ -83,7 +91,7 @@ async function startHost(t: TestContext, {
           .on('end', () => resolve({ status: res.statusCode, headers: res.headers, json: <T>() => JSON.parse(text) as T }))
       })
       req.on('error', reject)
-      req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body))
+      req.end(text)
     })
   }
   /** A UI write; an object body without a `rid` gets a new one. */
@@ -103,7 +111,16 @@ async function startHost(t: TestContext, {
   }
   /** The app's post for `rid` without its `digest`, which tests check on their own. */
   const posted = async (rid: string) => withoutDigest(await owner.posted(`app:${rid}`))
-  return { owner, writer, call, write, submit, messages, posted, port }
+  /** The endpoints push keeps, from its file, or none before it has one. */
+  const subscriptions = async () => {
+    try {
+      return (JSON.parse(await readFile(pushFile, 'utf8')) as { subscriptions: PushSubscription[] }).subscriptions.map(({ endpoint }) => endpoint)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+  }
+  return { owner, writer, call, write, submit, messages, posted, subscriptions, port }
 }
 
 const agent = { v: 1, by: 'laptop-claude' } as const
@@ -785,4 +802,124 @@ test('Without a bridge, Send again is refused and no delivery has a state', asyn
   assert.deepEqual([stopped.status, stopped.json().refused], [409, 'delivery'])
   const read = await host.call(`/api/ui/deliveries?rid=${uiRid()}`)
   assert.deepEqual([read.status, read.json<object>()], [200, { deliveries: {}, resends: {} }])
+})
+
+/** A browser's `p256dh`: the P-256 public key of the private key with every byte `n`. */
+const p256dh = (n: number) => {
+  const key = createECDH('prime256v1')
+  key.setPrivateKey(Buffer.alloc(32, n))
+  return key.getPublicKey('base64url')
+}
+
+/** A subscription as a browser's `toJSON()` gives it, at a push service on the list. */
+const subscription = (n: number, endpoint = `https://fcm.googleapis.com/fcm/send/device-${n}`) => ({
+  endpoint,
+  expirationTime: null,
+  keys: { p256dh: p256dh(n), auth: Buffer.alloc(16, n).toString('base64url') },
+})
+
+test('Push subscriptions go through the write checks: each refusal stores nothing, and a 21st endpoint is refused', async (t) => {
+  const host = await startHost(t, { push: 'on' })
+  const path = '/api/ui/push/subscriptions'
+  const subscribe = (body: unknown, headers: Headers = {}) => host.call(path, { method: 'POST', headers, body })
+  const one = subscription(1)
+  const cases: [string, Promise<{ status: number | undefined }>, number][] = [
+    ['wrong Host', subscribe(one, { Host: 'other.example.test:8443' }), 403],
+    ['wrong login', subscribe(one, { 'Tailscale-User-Login': 'other@example.com' }), 403],
+    ['cross-site', subscribe(one, { 'Sec-Fetch-Site': 'cross-site' }), 403],
+    ['other Origin', subscribe(one, { Origin: 'https://evil.example.test' }), 403],
+    ['no Origin', subscribe(one, { Origin: undefined }), 403],
+    ['not JSON', subscribe(JSON.stringify(one), { 'Content-Type': 'text/plain' }), 415],
+    ['malformed JSON', subscribe('{"endpoint":'), 400],
+    ['over 64 KiB', subscribe({ ...one, padding: 'x'.repeat(65 * 1024) }), 413],
+    ['an endpoint off the list', subscribe(subscription(1, 'https://push.example.com/send/device-1')), 400],
+    ['a look-alike host', subscribe(subscription(1, 'https://fcm.googleapis.com.example.com/send/device-1')), 400],
+    ['a bare push.apple.com', subscribe(subscription(1, 'https://push.apple.com/device-1')), 400],
+    ['http', subscribe(subscription(1, 'http://fcm.googleapis.com/fcm/send/device-1')), 400],
+    ['a port', subscribe(subscription(1, 'https://fcm.googleapis.com:8443/fcm/send/device-1')), 400],
+    ['user information', subscribe(subscription(1, 'https://user:secret@fcm.googleapis.com/fcm/send/device-1')), 400],
+    ['a user name only', subscribe(subscription(1, 'https://user@web.push.apple.com/device-1')), 400],
+    ['over 2,048 characters', subscribe(subscription(1, `https://fcm.googleapis.com/fcm/send/${'d'.repeat(2048)}`)), 400],
+    ['a label over 63 characters', subscribe(subscription(1, `https://${'a'.repeat(242)}.push.apple.com/device-1`)), 400],
+    ['a host over 253 characters', subscribe(subscription(1, `https://${`${'a'.repeat(63)}.`.repeat(4)}push.apple.com/device-1`)), 400],
+    ['a label of a hyphen', subscribe(subscription(1, 'https://-.push.apple.com/device-1')), 400],
+    ['a fragment', subscribe(subscription(1, 'https://fcm.googleapis.com/fcm/send/device-1#x')), 400],
+    ['an empty fragment', subscribe(subscription(1, 'https://fcm.googleapis.com/fcm/send/device-1#')), 400],
+    ['a short key', subscribe({ ...one, keys: { ...one.keys, p256dh: 'Bkk' } }), 400],
+    ['a key that is not base64url', subscribe({ ...one, keys: { ...one.keys, auth: `${'a'.repeat(21)}+` } }), 400],
+    ['a key off the curve', subscribe({ ...one, keys: { ...one.keys, p256dh: `B${'k'.repeat(86)}` } }), 400],
+    ['a compressed-point prefix', subscribe({ ...one, keys: { ...one.keys, p256dh: `A${one.keys.p256dh.slice(1)}` } }), 400],
+    ['a padded secret', subscribe({ ...one, keys: { ...one.keys, auth: `${one.keys.auth}==` } }), 400],
+    // The last character carries 4 unused bits; any but zero spells the same 16 bytes another way.
+    ['a secret spelled another way', subscribe({ ...one, keys: { ...one.keys, auth: `${one.keys.auth.slice(0, 21)}${String.fromCharCode(one.keys.auth.charCodeAt(21) + 1)}` } }), 400],
+    ['another field', subscribe({ ...one, extra: 1 }), 400],
+    ['GET', host.call(path), 405],
+    ['a DELETE from another origin', host.call(path, { method: 'DELETE', headers: { Origin: 'https://evil.example.test' }, body: { endpoint: one.endpoint } }), 403],
+  ]
+  for (const [name, response, status] of cases) assert.equal((await response).status, status, name)
+  assert.deepEqual(await host.subscriptions(), [])
+
+  // The explicit default port is the same endpoint, stored as the parser normalizes it.
+  assert.equal((await subscribe(subscription(1, 'https://FCM.googleapis.com:443/fcm/send/device-1'))).status, 201)
+  assert.equal((await subscribe(one)).status, 200, 'the same endpoint again replaces it')
+  for (const [n, endpoint] of [[2, 'https://web.push.apple.com/device-2'], [3, 'https://updates.push.services.mozilla.com/wpush/v2/device-3'], [4, 'https://wns2-by3p.notify.windows.com/w/?token=device-4']] as const) {
+    assert.equal((await subscribe(subscription(n, endpoint))).status, 201, endpoint)
+  }
+  for (let n = 5; n <= 20; n++) assert.equal((await subscribe(subscription(n))).status, 201)
+  const full = await subscribe(subscription(21))
+  assert.equal(full.status, 409)
+  assert.equal(full.json().refused, 'full')
+  assert.equal((await host.subscriptions()).length, 20)
+  assert.ok(!(await host.subscriptions()).includes(subscription(21).endpoint))
+
+  assert.equal((await host.call(path, { method: 'DELETE', body: { endpoint: subscription(20).endpoint } })).status, 200)
+  assert.equal((await subscribe(subscription(21))).status, 201)
+  assert.equal((await host.subscriptions()).length, 20)
+})
+
+test('POST /api/ui/push/subscribed answers whether the app keeps this exact subscription, through the write checks, and stores nothing', async (t) => {
+  const host = await startHost(t, { push: 'on' })
+  const path = '/api/ui/push/subscribed'
+  const check = (body: unknown, headers: Headers = {}) => host.call(path, { method: 'POST', headers, body })
+  const one = subscription(1)
+  assert.equal((await host.call('/api/ui/push/subscriptions', { method: 'POST', body: one })).status, 201)
+  const cases: [string, Promise<{ status: number | undefined }>, number][] = [
+    ['wrong login', check(one, { 'Tailscale-User-Login': 'other@example.com' }), 403],
+    ['other Origin', check(one, { Origin: 'https://evil.example.test' }), 403],
+    ['not JSON', check(JSON.stringify(one), { 'Content-Type': 'text/plain' }), 415],
+    ['an endpoint off the list', check(subscription(1, 'https://push.example.com/send/device-1')), 400],
+    ['another field', check({ ...one, extra: 1 }), 400],
+    ['GET', host.call(path), 405],
+  ]
+  for (const [name, response, status] of cases) assert.equal((await response).status, status, name)
+
+  const answer = async (body: unknown) => {
+    const response = await check(body)
+    assert.equal(response.status, 200)
+    return response.json<{ subscribed: boolean }>()
+  }
+  assert.deepEqual(await answer(one), { subscribed: true })
+  assert.deepEqual(await answer(subscription(2)), { subscribed: false }, 'an endpoint the app does not keep')
+  assert.deepEqual(await answer({ ...one, keys: { ...one.keys, auth: subscription(2).keys.auth } }), { subscribed: false }, 'the endpoint with another key')
+  assert.deepEqual(await host.subscriptions(), [one.endpoint])
+
+  const off = await startHost(t, { push: 'off' })
+  assert.equal((await off.call(path, { method: 'POST', body: one })).status, 404)
+})
+
+test('With push off, GET /api/ui/push says so and no subscription is accepted', async (t) => {
+  for (const push of ['off', undefined] as const) {
+    const host = await startHost(t, push ? { push } : {})
+    const info = await host.call('/api/ui/push')
+    assert.equal(info.status, 200)
+    assert.deepEqual(info.json(), { enabled: false, publicKey: null })
+    assert.equal((await host.call('/api/ui/push/subscriptions', { method: 'POST', body: subscription(1) })).status, 404)
+    assert.equal((await host.call('/api/ui/push/subscriptions', { method: 'DELETE', body: { endpoint: subscription(1).endpoint } })).status, 404)
+    assert.deepEqual(await host.subscriptions(), [])
+  }
+  const on = await startHost(t, { push: 'on' })
+  const info = (await on.call('/api/ui/push')).json<{ enabled: boolean; publicKey: string }>()
+  assert.equal(info.enabled, true)
+  assert.match(info.publicKey, /^[A-Za-z0-9_-]{87}$/)
+  assert.equal((await on.call('/api/ui/push', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403)
 })
