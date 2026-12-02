@@ -1299,7 +1299,7 @@ test('A retry of an edit that landed is stale once its replacement moved; while 
   assert.equal(retry.json<GuideWriteBody>().refused, 'stale')
   // The receipt names the replacement and the act this edit gave it.
   const receipt = await host.owner.posted(`app:${body.rid}`)
-  assert.deepEqual([receipt.text, receipt.labels], [`Edited to ${b} at act 1.`, { kind: 'guide-edit' }])
+  assert.deepEqual([receipt.text, receipt.labels], [`Edited to ${b} by post at act 1.`, { kind: 'guide-edit' }])
 })
 
 test('A retry of an interrupted edit whose replacement is no longer a record is stale, and posts no new one', async (t) => {
@@ -1325,6 +1325,78 @@ test('A retry of an interrupted edit whose replacement is no longer a record is 
   assert.deepEqual(await host.roots(channel, b), [])
 })
 
+test('A retry whose receipt names an activated root that is gone is stale: it posts no new root and supersedes nothing', async (t) => {
+  let writesUntilStop = 2
+  const host = await startGuideHost(t, { readBoard: () => new Proxy(board(), {
+    get: (target, key, receiver) => (key !== 'label' ? Reflect.get(target, key, receiver) : async (id: string, change: Parameters<Board['label']>[1]) => {
+      if (--writesUntilStop === 0) throw new Error('the app stopped after activating the replacement')
+      return target.label(id, change)
+    }),
+  }) })
+  const c = guideFixture.capture.edits.find(({ name }) => name.includes('reaching a candidate'))!
+  const channel = c.edited.channel
+  const a = c.edited.labels.rid!
+  const b = c.result.rid!
+  await host.postRecord(channel, 'The guidance before the edit.', c.edited.labels)
+  const candidate = await host.postRecord(channel, c.existing!.text, c.existing!.labels)
+  const body = { kind: 'guide-edit', rid: uiRid(), channel, target: a, act: c.request.act, text: c.text }
+  assert.equal((await host.write(body)).status, 500)
+  assert.equal((await host.owner.posted(`app:${body.rid}`)).text, `Edited to ${b} by activating ${candidate.id} at act 1.`)
+  // The client deletes the candidate it posted, which the edit had activated; the browser retries.
+  assert.equal((await host.asClient(`/messages/${candidate.id}/delete`, { method: 'POST', body: {} })).status, 200)
+  const retry = await host.write(body)
+  assert.equal(retry.status, 409, JSON.stringify(retry.json()))
+  assert.equal(retry.json<GuideWriteBody>().refused, 'stale')
+  assert.equal(retry.json<GuideWriteBody>().record?.labels.rid, a)
+  assert.deepEqual(await host.roots(channel, b), [])
+  assert.deepEqual(await host.labelsOf(channel, a), c.edited.labels)
+})
+
+test('An edit that a client capture races during its receipt answers stale with both records, never 201', async (t) => {
+  let during: (() => Promise<unknown>) | undefined
+  const host = await startGuideHost(t, { readBoard: () => new Proxy(board(), {
+    get: (target, key, receiver) => (key !== 'reply' ? Reflect.get(target, key, receiver) : async (id: string, input: Parameters<Board['reply']>[1]) => {
+      const receipt = await target.reply(id, input)
+      await during?.()
+      return receipt
+    }),
+  }) })
+  const c = guideFixture.capture.edits.find(({ name }) => name.includes('reaching a candidate'))!
+  const channel = c.edited.channel
+  const b = c.result.rid!
+  await host.postRecord(channel, 'The guidance before the edit.', c.edited.labels)
+  // A client captures the edit's learning as a candidate after the app read the rid as free.
+  during = () => host.postRecord(channel, c.existing!.text, c.existing!.labels)
+  const write = await host.write({ kind: 'guide-edit', rid: uiRid(), channel, target: c.edited.labels.rid, act: c.request.act, text: c.text })
+  assert.equal(write.status, 409, JSON.stringify(write.json()))
+  const answer = write.json<GuideWriteBody & { replacement?: { labels: Record<string, string> } }>()
+  assert.equal(answer.refused, 'stale')
+  // The rid's record is the client's older candidate, which every reader takes: the edit is not complete.
+  assert.deepEqual([answer.record?.labels.state, answer.replacement?.labels.state], ['superseded', 'candidate'])
+  assert.deepEqual((await host.roots(channel, b)).map(({ labels }) => labels.state), ['candidate', 'active'])
+})
+
+test('A retry that a retire from another device races before its supersede answers stale, never 201', async (t) => {
+  const race = labelRace()
+  const host = await startGuideHost(t, { readBoard: race.openBoard })
+  const [edit] = guideFixture.capture.edits
+  const channel = edit!.edited.channel
+  const b = edit!.result.rid!
+  await host.postRecord(channel, 'Run the full test suite before you open a pull request.', edit!.edited.labels)
+  const body = { kind: 'guide-edit', rid: uiRid(), channel, target: edit!.edited.labels.rid, act: edit!.request.act, text: edit!.text }
+  race.next(async () => { throw new Error('the app stopped before the supersede') })
+  assert.equal((await host.write(body)).status, 500)
+  const [replacement] = await host.roots(channel, b)
+  // The retry reads B intact; another device retires B before the retry's supersede lands.
+  race.next(() => host.asClient(`/messages/${replacement!.id}/labels`, { method: 'POST', body: { set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } } }))
+  const retry = await host.write(body)
+  assert.equal(retry.status, 409, JSON.stringify(retry.json()))
+  const answer = retry.json<GuideWriteBody & { replacement?: { labels: Record<string, string> } }>()
+  assert.equal(answer.refused, 'stale')
+  // Neither record is in force: the answer shows both, and the user restores one.
+  assert.deepEqual([answer.record?.labels.state, answer.replacement?.labels.state], ['superseded', 'withdrawn'])
+})
+
 test('A retry of an edit that stopped after its receipt writes the edit, once', async (t) => {
   const host = await startGuideHost(t)
   const [edit] = guideFixture.capture.edits
@@ -1333,7 +1405,7 @@ test('A retry of an edit that stopped after its receipt writes the edit, once', 
   const root = await host.postRecord(channel, 'Run the full test suite before you open a pull request.', edit!.edited.labels)
   const body = { kind: 'guide-edit', rid: uiRid(), channel, target: edit!.edited.labels.rid, act: edit!.request.act, text: edit!.text }
   // The app posted its receipt, then stopped before it posted B.
-  await host.owner.reply(root.id, { id: `app:${body.rid}`, text: `Edited to ${b} at act 1.`, labels: { kind: 'guide-edit' } })
+  await host.owner.reply(root.id, { id: `app:${body.rid}`, text: `Edited to ${b} by post at act 1.`, labels: { kind: 'guide-edit' } })
   assert.equal((await host.write(body)).status, 201)
   assert.deepEqual((await host.roots(channel, b)).map(({ labels }) => [labels.state, labels.act, labels.edit]), [['active', '1', body.rid]])
   assert.equal((await host.labelsOf(channel, edit!.edited.labels.rid!))?.['superseded-by'], b)
@@ -1381,7 +1453,7 @@ test('Every guide.json UI edit with a record under the rid runs through the rout
     await host.postRecord(channel, c.existing!.text, c.existing!.labels, `${target}.${index}`)
     // A retry after the post: the app posted its receipt before it, as the route does.
     if (c.existing!.labels.edit === c.request.id) {
-      await host.owner.reply(edited.id, { id: `app:${c.request.id}`, text: `Edited to ${target} at act ${c.existing!.labels.act}.`, labels: { kind: 'guide-edit' } })
+      await host.owner.reply(edited.id, { id: `app:${c.request.id}`, text: `Edited to ${target} by post at act ${c.existing!.labels.act}.`, labels: { kind: 'guide-edit' } })
     }
     const written = await host.write({ kind: 'guide-edit', rid: c.request.id, channel, target: c.edited.labels.rid, act: c.request.act, text: c.text })
     assert.equal(written.status, 201, c.name)

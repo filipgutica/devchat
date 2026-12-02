@@ -75,7 +75,7 @@ export async function guideChannels(port: BoardPort, allowlist: readonly string[
  */
 export type GuideWriteResult =
   | { outcome: 'written' | 'replayed'; record: GuideRecord }
-  | { outcome: 'refused'; refused: 'record' | 'stale' | 'state' | 'wording' | 'text' | 'taken' | 'invalid'; message: string; record?: GuideRecord }
+  | { outcome: 'refused'; refused: 'record' | 'stale' | 'state' | 'wording' | 'text' | 'taken' | 'invalid'; message: string; record?: GuideRecord; replacement?: GuideRecord }
 
 const isLabelConflict = (error: unknown) => error instanceof BoardError && error.status === 409 && error.code === 'label_conflict'
 
@@ -113,10 +113,17 @@ const isReceipt = (post: MessageView, root: MessageView, text: string) => !post.
 
 /**
  * An edit's receipt: the app's reply under the edited record, under the request's own `app:<rid>`,
- * posted before the edit's first write. Its text names the replacement and the `act` that write gives it.
+ * posted before the edit's first write. Its text names the replacement's rid, the operation (a post,
+ * or the activation of the root with that board ID), and the `act` the operation gives it.
  */
-const editReceiptText = (rid: string, act: string) => `Edited to ${rid} at act ${act}.`
-const editReceiptPattern = /^Edited to (g-[0-9a-f]{32}) at act ([1-9][0-9]*)\.$/
+type EditOperation = { rid: string; root: string | null; act: string }
+type EditWrite = Extract<GuideWrite, { kind: 'guide-edit' }>
+const editReceiptText = ({ rid, root, act }: EditOperation) => `Edited to ${rid} by ${root === null ? 'post' : `activating ${root}`} at act ${act}.`
+const editReceiptPattern = /^Edited to (g-[0-9a-f]{32}) by (?:post|activating ([0-9]+)) at act ([1-9][0-9]*)\.$/
+function readEditReceipt(text: string): EditOperation | null {
+  const match = editReceiptPattern.exec(text)
+  return match ? { rid: match[1]!, root: match[2] ?? null, act: match[3]! } : null
+}
 
 /**
  * Retire, undo, or pin a record, with the write `guide.json` gives for it. After a retire or undo
@@ -157,21 +164,24 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
 /**
  * A UI edit (`uiEdit`): before any root post it reads `label=rid=<rid>` for the edited text's rid,
  * and when a record has it, it reactivates the oldest such root instead of posting. Then it
- * supersedes the edited record. Each write holds on the labels read; a 409 answers `stale`.
+ * supersedes the edited record. Each write holds on the labels read.
  *
- * The writes run in this order, so that a retry after a stop anywhere never answers a false success:
- * 1. The receipt (`editReceiptText`), under the edited record: the replacement's rid, and the `act`
- *    the next write gives it. It writes no record label, so a stop after it changes nothing.
- * 2. The replacement: posted at act 1, or activated from the act read.
+ * An edit is two conditional writes on two posts, which Board cannot make atomic, so its guarantee
+ * is about the answer, not the writes: it never answers 2xx unless the board, read after its last
+ * write, shows the edit complete (`complete`). A concurrent client write can leave both records
+ * active, or neither; the edit then answers `stale` with both, and the user sees and fixes them.
+ *
+ * The writes run in this order:
+ * 1. The receipt (`editReceiptText`), under the edited record: the replacement's rid, the operation
+ *    (a post, or the activation of the root with that board ID), and the `act` it gives.
+ * 2. That operation.
  * 3. The edited record, superseded.
- * A retry reads its receipt first. It goes on only while the replacement still shows what this
- * request wrote or would write: it is active at the receipt's `act` with `edit=<request ID>`, or a
- * write from the state read gives it that `act`. A later write to the replacement (a client's
- * retire, another edit) raises its `act` past the receipt's, so the retry answers `stale`, even
- * after all three writes landed. A replacement this request wrote with no receipt was never
- * written by this order: `stale` too.
+ * A retry reads its receipt and goes on only with the same operation toward the same `act`; a
+ * replacement this request wrote with no receipt was not written in this order. Any other state
+ * answers `stale`. A `post` receipt with no replacement is ambiguous (never posted, or posted and
+ * deleted): the retry posts, and Board's replay of a deleted post answers `taken`.
  */
-async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-edit' }>, guard: Guard, today: string): Promise<GuideWriteResult> {
+async function edit(port: BoardPort, write: EditWrite, guard: Guard, today: string): Promise<GuideWriteResult> {
   const { channel, target, text } = write
   const refused = captureTextRefusal(text, guard) ?? mentionRefusal(text)
   if (refused !== null) return { outcome: 'refused', refused: 'text', message: `the edited text is refused: ${refused}` }
@@ -183,8 +193,8 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
   // a migrated record keeps its planned rid after a preview edit rewords its text.
   if (rid === target || rid === ridOf(edited.message.text)) return { outcome: 'refused', refused: 'text', message: `the edit leaves the learning of ${target} as it was` }
   const receipt = await findOwn(port, `app:${write.rid}`)
-  const recorded = receipt && !receipt.deleted && receipt.re === edited.message.id ? editReceiptPattern.exec(receipt.text) : null
-  if (receipt && recorded?.[1] !== rid) return { outcome: 'refused', refused: 'taken', message: `another post of the app's holds the request ID ${write.rid}` }
+  const recorded = receipt && !receipt.deleted && receipt.re === edited.message.id ? readEditReceipt(receipt.text) : null
+  if (receipt && recorded?.rid !== rid) return { outcome: 'refused', refused: 'taken', message: `another post of the app's holds the request ID ${write.rid}` }
   const existing = await guideRecord(port, channel, rid)
   const result = uiEdit({
     request: { id: write.rid, act: write.act },
@@ -194,30 +204,35 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
     created: today,
     guard,
   })
-  // The replacement as it is now, or the edited record when it is no longer a record (a client deleted or relabeled it).
-  const moved = async () => ({ outcome: 'refused', refused: 'stale', message: `${rid} changed since this edit wrote it`, record: await guideRecord(port, channel, rid) ?? edited }) as const
-  if (result.outcome === 'unchanged') {
-    // Both writes landed. The replacement must still be as this request left it.
-    const intact = existing !== null && existing.labels.state === 'active' && existing.labels.edit === write.rid && existing.labels.act === recorded?.[2]
-    return intact ? { outcome: 'replayed', record: existing } : moved()
-  }
+  const stale = (message: string) => staleEdit(port, write, rid, edited, message)
   if (result.outcome === 'refused') return { outcome: 'refused', refused: 'state', message: result.message, record: edited }
   if (result.outcome === 'conflict') {
     // The record under the rid holds another learning when its own text fingerprints to another rid.
     const wording = existing !== null && guideRid(guideFingerprint({ channel, subject: existing.labels.subject, text: existing.message.text })) !== rid
-    return wording
-      ? { outcome: 'refused', refused: 'wording', message: result.message }
-      : { outcome: 'refused', refused: 'stale', message: result.message, record: edited }
+    return wording ? { outcome: 'refused', refused: 'wording', message: result.message } : stale(result.message)
   }
-  // The replacement's `act` once this request's write to it lands (or landed, on a retry).
-  const act = result.post?.labels.act ?? result.activate?.set?.act ?? existing?.labels.act
-  // A retry goes on only toward the act its receipt holds. A first attempt finds no record this
-  // request wrote: one with `edit=<request ID>` and no receipt was not written in this order.
-  const retryMoved = recorded !== null && act !== recorded[2]
-  const writtenWithoutReceipt = recorded === null && existing?.labels.edit === write.rid
-  if (retryMoved || writtenWithoutReceipt || act === undefined) return moved()
-  if (!recorded) await port.reply(edited.message.id, { id: `app:${write.rid}`, text: editReceiptText(rid, act!), labels: { kind: 'guide-edit' } })
-  const stale = async () => ({ outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record: await reread(port, channel, target, 'edit') }) as const
+  if (result.outcome === 'unchanged') {
+    // Both writes landed earlier: only the read of the board decides the replay.
+    return recorded ? complete(port, write, edited, recorded, 'replayed') : stale(`${rid} was written without this edit's receipt`)
+  }
+  // This request's operation from the state read now, or null when it already wrote the replacement.
+  const operation: EditOperation | null = result.post ? { rid, root: null, act: '1' }
+    : result.activate && existing ? { rid, root: existing.message.id, act: result.activate.set?.act ?? '' }
+    : null
+  let expected: EditOperation
+  if (recorded) {
+    // A retry goes on only by its receipt's operation, toward its `act`: either that operation
+    // landed on the root it names, or it is still the operation the state read now gives.
+    const landed = operation === null && existing !== null && existing.labels.act === recorded.act
+      && (recorded.root === null || existing.message.id === recorded.root)
+    const same = operation !== null && operation.root === recorded.root && operation.act === recorded.act
+    if (!landed && !same) return stale(`${rid} changed since this edit's receipt`)
+    expected = recorded
+  } else {
+    if (operation === null) return stale(`${rid} was written without this edit's receipt`)
+    await port.reply(edited.message.id, { id: `app:${write.rid}`, text: editReceiptText(operation), labels: { kind: 'guide-edit' } })
+    expected = operation
+  }
   if (result.post) {
     let posted: MessageView
     try {
@@ -232,10 +247,31 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
       return { outcome: 'refused', refused: 'taken', message: `the board already holds another post of the app's under ${rid}` }
     }
   } else if (result.activate && existing && !await writeLabels(port, existing.message.id, result.activate)) {
-    return { outcome: 'refused', refused: 'stale', message: `${rid} changed since it was read`, record: await reread(port, channel, rid, 'edit') }
+    return stale(`${rid} changed since it was read`)
   }
-  if (!await writeLabels(port, edited.message.id, result.supersede)) return stale()
-  return { outcome: 'written', record: await reread(port, channel, rid, 'edit') }
+  if (!await writeLabels(port, edited.message.id, result.supersede)) return stale(`${target} changed since it was read`)
+  return complete(port, write, edited, expected, 'written')
+}
+
+/** An edit's `stale` answer: the edited record and the replacement as the board shows them now. */
+async function staleEdit(port: BoardPort, write: EditWrite, rid: string, edited: GuideRecord, message: string): Promise<GuideWriteResult> {
+  const [source, replacement] = await Promise.all([guideRecord(port, write.channel, write.target), guideRecord(port, write.channel, rid)])
+  return { outcome: 'refused', refused: 'stale', message, record: source ?? edited, ...(replacement ? { replacement } : {}) }
+}
+
+/**
+ * An edit's answer once its writes are done: `outcome` only when the board, read again, shows the
+ * edit complete. The edited record is superseded by the rid, and the rid's record (the root every
+ * reader takes) is active with this request's `edit`, at the receipt's `act`, and for an activation,
+ * is the root the receipt names. Anything else is `stale`, with both records.
+ */
+async function complete(port: BoardPort, write: EditWrite, edited: GuideRecord, expected: EditOperation, outcome: 'written' | 'replayed'): Promise<GuideWriteResult> {
+  const [source, replacement] = await Promise.all([guideRecord(port, write.channel, write.target), guideRecord(port, write.channel, expected.rid)])
+  const superseded = source?.labels.state === 'superseded' && source.labels['superseded-by'] === expected.rid
+  const active = replacement?.labels.state === 'active' && replacement.labels.edit === write.rid && replacement.labels.act === expected.act
+    && (expected.root === null || replacement.message.id === expected.root)
+  if (superseded && active) return { outcome, record: replacement }
+  return { outcome: 'refused', refused: 'stale', message: `the board does not show the edit of ${write.target} complete`, record: source ?? edited, ...(replacement ? { replacement } : {}) }
 }
 
 /**

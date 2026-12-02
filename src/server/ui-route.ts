@@ -277,8 +277,10 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     }
     const result = await writer.serialize(() => writeGuide(createBoardPort(openBoard()), write, textGuard))
     if (result.outcome === 'refused') {
-      const { refused, message, record } = result
-      return json(response, guideRefusalStatus[refused], { error: message, refused, ...(record ? { record: recordView(record) } : {}) })
+      const { refused, message, record, replacement } = result
+      return json(response, guideRefusalStatus[refused], {
+        error: message, refused, ...(record ? { record: recordView(record) } : {}), ...(replacement ? { replacement: recordView(replacement) } : {}),
+      })
     }
     json(response, result.outcome === 'written' ? 201 : 200, { rid: write.rid, record: recordView(result.record) })
     onWrite?.()
