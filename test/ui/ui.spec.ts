@@ -2112,6 +2112,19 @@ test.describe('the T3 connection notice, with a token that ends in 2 days', () =
   })
 })
 
+test.describe('the T3 connection notice, when T3 does not answer its status check', () => {
+  test.use({ hostOptions: { t3: 'unanswered' } })
+
+  test('says T3 is not answering and asks for no code: the token may still be good', async ({ page, host }) => {
+    await host.pass()
+    await open(page, host, '#/needs-you')
+    const notice = page.locator('.t3-notice')
+    await expect(notice).toContainText("T3 isn't answering, so messages wait on the board. devchat tries again on its own.")
+    await expect(notice.getByRole('textbox')).toHaveCount(0)
+    await expect(notice.getByRole('button', { name: 'Connect' })).toHaveCount(0)
+  })
+})
+
 test.describe('the T3 connection notice, not connected', () => {
   test.use({ hostOptions: { t3: 'not-connected' } })
 

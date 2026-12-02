@@ -101,15 +101,16 @@ export async function readThread(rid: string): Promise<Thread | null> {
  * The app's T3 connection (`GET /api/ui/t3`): its state, when its token expires, and the level an
  * approval code must be for. `off` while T3 and the coordinator are not both configured.
  */
-export type T3Info = { state: T3State; expiresAt?: string; access?: string }
+export type T3Info = { state: T3State; expiresAt?: string; access?: string; reason?: 'unanswered' }
 
 export async function readT3State(): Promise<T3Info> {
-  const body = await read<{ state?: unknown; expiresAt?: unknown; access?: unknown }>('t3')
+  const body = await read<{ state?: unknown; expiresAt?: unknown; access?: unknown; reason?: unknown }>('t3')
   const state = body.state === 'connected' || body.state === 'not-connected' || body.state === 'mode-denied' ? body.state : 'off'
   return {
     state,
     ...(typeof body.expiresAt === 'string' && !Number.isNaN(Date.parse(body.expiresAt)) ? { expiresAt: body.expiresAt } : {}),
     ...(typeof body.access === 'string' ? { access: body.access } : {}),
+    ...(state === 'not-connected' && body.reason === 'unanswered' ? { reason: 'unanswered' as const } : {}),
   }
 }
 

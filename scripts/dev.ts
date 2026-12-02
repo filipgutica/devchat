@@ -1,4 +1,4 @@
-// `pnpm dev [--serve] [--port <n>] [--t3 connected|not-connected|mode-denied|expiring]`: builds the web UI and serves it against a local board with sample
+// `pnpm dev [--serve] [--port <n>] [--t3 connected|not-connected|mode-denied|expiring|unanswered]`: builds the web UI and serves it against a local board with sample
 // items, through scripts/ui-host.ts. It needs no sudo and no host install. With --serve it listens on
 // this node's Tailscale address only and answers its MagicDNS name; otherwise on loopback.
 import { execFileSync } from 'node:child_process'
@@ -11,10 +11,10 @@ const { values } = parseArgs({ options: {
   serve: { type: 'boolean', default: false },
   port: { type: 'string', default: '5180' },
   // The coordinator's state the seed shows: `not-connected` and `mode-denied` fail every call to the
-  // in-memory T3; `expiring` has a token that ends in 2 days.
+  // in-memory T3; `expiring` has a token that ends in 2 days; `unanswered` is a T3 that does not answer its status check.
   t3: { type: 'string', default: 'connected' },
 } })
-const t3Seeds = ['connected', 'not-connected', 'mode-denied', 'expiring'] as const
+const t3Seeds = ['connected', 'not-connected', 'mode-denied', 'expiring', 'unanswered'] as const
 const t3 = t3Seeds.find((seed) => seed === values.t3)
 if (!t3) throw new Error(`--t3 takes ${t3Seeds.join(', ')}`)
 const tailscale = (...args: string[]) => execFileSync('tailscale', args, { encoding: 'utf8' })

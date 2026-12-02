@@ -17,8 +17,12 @@ export const reconnectBefore = 3 * 24 * 60 * 60 * 1000
  */
 export const reminderPrefix = 'reconnect@'
 
-/** A connection that is configured: whether its token works. */
-export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string }
+/**
+ * A connection that is configured: whether its token works. `reason: 'unanswered'` marks a
+ * `not-connected` that is T3 not answering, such as a refused connection, an HTTP 500, or no answer
+ * in time: the token may still be good, so the UI asks for no new code. `/devchat.json` leaves it out.
+ */
+export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string; reason?: 'unanswered' }
 
 /**
  * One message in a T3 thread, as `read` returns it. `role: 'user'` is a message sent into the thread,
@@ -52,9 +56,12 @@ export type T3Port = {
 export class T3Error extends Error {
   readonly kind: 'definite' | 'uncertain'
   readonly state: T3Status['state'] | undefined
-  /** `thread-missing`: T3 answered that the thread does not exist, a definite failure that a retry cannot fix. */
-  readonly reason: 'thread-missing' | undefined
-  constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: 'thread-missing' }) {
+  /**
+   * `thread-missing`: T3 answered that the thread does not exist, a definite failure that a retry
+   * cannot fix. `unanswered`: T3 did not answer at all, so the token's state is unknown.
+   */
+  readonly reason: 'thread-missing' | 'unanswered' | undefined
+  constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: 'thread-missing' | 'unanswered' }) {
     super(message)
     this.name = 'T3Error'
     this.kind = kind

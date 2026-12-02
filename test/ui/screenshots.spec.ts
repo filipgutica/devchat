@@ -117,7 +117,7 @@ for (const state of pushStates) {
 }
 
 /** The T3 connection's notice in each state that shows one (§13), over the seeded board. */
-for (const state of ['expiring', 'not-connected', 'mode-denied'] as const) {
+for (const state of ['expiring', 'not-connected', 'mode-denied', 'unanswered'] as const) {
   test.describe(`T3 notice, ${state}`, () => {
     test.use({ hostOptions: { t3: state, push: true } })
 

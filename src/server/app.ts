@@ -177,7 +177,9 @@ export function createApp({ version, openBoard = () => board(), writerStats, t3S
     }
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     describe(openBoard, version).then((info) => {
-      const body: AppInfo = { ...info, t3: t3Status?.() ?? { state: 'off' }, push: { enabled: push?.enabled ?? false }, ...writerStats?.() }
+      // `/devchat.json` keeps its shape: the state and expiry only, never the UI's `reason`.
+      const { state, expiresAt } = t3Status?.() ?? { state: 'off' as const }
+      const body: AppInfo = { ...info, t3: { state, ...(expiresAt === undefined ? {} : { expiresAt }) }, push: { enabled: push?.enabled ?? false }, ...writerStats?.() }
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
     }, (error: unknown) => {
       console.error('devchat: /devchat.json failed:', error)

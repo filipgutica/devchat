@@ -77,6 +77,8 @@ async function startStub(t: TestContext) {
     /** Every body the stub sent, so a test can look for a planted secret in what the app passes on. */
     sent: [] as string[],
     revoke: (token: string) => void tokens.delete(token),
+    /** T3 stops: its port refuses every connection. */
+    close: async () => {},
     /** A T3 restart: the MCP sessions are gone, the tokens stay (P4 Q5). */
     restart: () => sessions.clear(),
     tools: () => [...new Set(log.flatMap(({ method, tool }) => (method ? [tool ? `${method}:${tool}` : method] : [])))].sort(),
@@ -252,6 +254,10 @@ async function startStub(t: TestContext) {
   // The event streams the stub leaves open must not hold the test up.
   t.after(() => server.closeAllConnections())
   stub.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  stub.close = () => new Promise((done) => {
+    server.closeAllConnections()
+    server.close(() => done())
+  })
   return stub
 }
 
@@ -751,7 +757,19 @@ test('A status check that fails after a good one reports not-connected, with the
   assert.ok(expiresAt)
   app.stub.httpFail = 500
   await app.loop.wake()
+  // /devchat.json keeps its shape; the UI route says T3 did not answer, so the UI asks for no new code.
   assert.deepEqual(await t3(), { state: 'not-connected', expiresAt })
+  assert.deepEqual(JSON.parse((await app.call('/api/ui/t3')).text), { state: 'not-connected', expiresAt, reason: 'unanswered', access: 'auto' })
+  // A 401 is T3 refusing the token: no reason, so the UI asks for a new code.
+  app.stub.revoke('token-1-secret')
+  await app.loop.wake()
+  assert.deepEqual(JSON.parse((await app.call('/api/ui/t3')).text), { state: 'not-connected', expiresAt, access: 'auto' })
+  // T3 down altogether: the refused connection is not a token problem either.
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-SECOND000002' })).status, 200)
+  await app.loop.wake()
+  await app.stub.close()
+  await app.loop.wake()
+  assert.equal((JSON.parse((await app.call('/api/ui/t3')).text) as { reason?: string }).reason, 'unanswered')
 })
 
 test('Against the stub, the app calls only initialize, ping, and the three thread tools', async (t) => {

@@ -34,7 +34,8 @@ type UiHostOptions = {
    * A coordinator over an in-memory T3 (no real T3): each pass runs the bridge after the writer, and
    * `/devchat.json` reports its state. `not-connected` fails every T3 call, and `mode-denied` every
    * call as a thread above the token's level does; `expiring` is connected with a token that ends in 2
-   * days. An approval code in the UI connects it again. Off when unset.
+   * days; `unanswered` is a status check T3 does not answer, with a token that is still good. An
+   * approval code in the UI connects it again. Off when unset.
    */
   t3?: T3Seed
   /**
@@ -46,7 +47,7 @@ type UiHostOptions = {
   directory?: string
 }
 
-export type T3Seed = 'connected' | 'not-connected' | 'mode-denied' | 'expiring'
+export type T3Seed = 'connected' | 'not-connected' | 'mode-denied' | 'expiring' | 'unanswered'
 const day = 24 * 60 * 60 * 1000
 
 /** A reply no browser accepts: two different lengths for one body. */
@@ -78,7 +79,7 @@ export async function startUiHost({
   // The coordinator: one T3 thread a day, as S2.2 will start it with the brief.
   const fake = createT3Fake()
   /** What every T3 call fails with, until the UI connects again. */
-  let failing = t3 === 'not-connected' || t3 === 'mode-denied' ? t3 : null
+  let failing = t3 === 'not-connected' || t3 === 'mode-denied' ? t3 : t3 === 'unanswered' ? 'not-connected' : null
   fake.failAll(failing)
   /** A thread the seed starts itself, as an earlier day's coordinator thread: T3 takes it whatever the bridge meets. */
   const seedThread = async (title: string, clientRequestId: string) => {
@@ -110,6 +111,8 @@ export async function startUiHost({
       return fake.port.read(input)
     },
     async status() {
+      // As the T3 client reports a ping T3 does not answer: not connected, the token kept.
+      if (t3 === 'unanswered' && failing !== null) return { state: 'not-connected', expiresAt, reason: 'unanswered' }
       return { ...await fake.port.status(), expiresAt }
     },
   }

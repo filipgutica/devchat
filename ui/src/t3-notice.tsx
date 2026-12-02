@@ -18,8 +18,12 @@ const levelName = (access: string | undefined) => (access && levelNames[access])
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
 /** What the notice says about the connection, and whether a new approval code fixes it; null when nothing needs saying. */
-export function t3Notice({ state, expiresAt, access }: T3Info, now = Date.now()): { text: string; connect: boolean } | null {
+export function t3Notice({ state, expiresAt, access, reason }: T3Info, now = Date.now()): { text: string; connect: boolean } | null {
   const ends = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt)
+  // T3 did not answer, and the token has not ended: a new code would not help.
+  if (state === 'not-connected' && reason === 'unanswered' && !(ends <= now)) {
+    return { text: "T3 isn't answering, so messages wait on the board. devchat tries again on its own.", connect: false }
+  }
   if (state === 'not-connected') {
     return {
       text: expiresAt !== undefined && ends <= now
@@ -41,8 +45,8 @@ export function t3Notice({ state, expiresAt, access }: T3Info, now = Date.now())
 }
 
 /**
- * The T3 connection's notice (§13, P4): not connected, refused for its mode, or ending within 3
- * days. Where a new approval code fixes it, it takes one: the code is made in T3 and used once, so the
+ * The T3 connection's notice (§13, P4): not connected, T3 not answering, refused for its mode, or
+ * ending within 3 days. Where a new approval code fixes it, it takes one: the code is made in T3 and used once, so the
  * field keeps no draft of it.
  */
 export function T3Notice({ info, offline, onConnected }: { info: T3Info; offline: boolean; onConnected: (announcement: string) => Promise<void> }) {

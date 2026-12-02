@@ -545,7 +545,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       await runSummary(port, state)
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
-      if (error.state) status = { state: error.state }
+      if (error.state) status = { state: error.state, ...(error.reason === 'unanswered' ? { reason: 'unanswered' as const } : {}) }
       console.error(`devchat: bridge: T3 ${error.kind === 'definite' ? 'refused' : 'did not answer'} a call; retrying next run: ${error.message}`)
     }
   }

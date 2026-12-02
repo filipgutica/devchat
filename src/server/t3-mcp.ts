@@ -45,7 +45,8 @@ class SessionGone extends Error {}
 function afterLostSession(error: unknown) {
   if (error instanceof SessionGone) return new T3Error('T3 dropped the MCP session again', { kind: 'uncertain' })
   if (!(error instanceof T3Error) || error.kind === 'uncertain') return error
-  return new T3Error(error.message, { kind: 'uncertain', ...(error.state ? { state: error.state } : {}) })
+  const { state, reason } = error
+  return new T3Error(error.message, { kind: 'uncertain', ...(state ? { state } : {}), ...(reason === 'unanswered' ? { reason } : {}) })
 }
 
 const definite = (message: string, state?: T3Status['state']) => new T3Error(message, { kind: 'definite', ...(state ? { state } : {}) })
@@ -83,7 +84,7 @@ const postDirect: T3Post = (url, headers, body, signal) => new Promise((resolve,
 function connectionFailure(error: unknown, signal: AbortSignal) {
   if (signal.aborted) return uncertain('T3 did not answer in time')
   const code = error instanceof Error && 'code' in error ? error.code : undefined
-  if (code === 'ECONNREFUSED') return definite('T3 refused the connection', 'not-connected')
+  if (code === 'ECONNREFUSED') return new T3Error('T3 refused the connection', { kind: 'definite', state: 'not-connected', reason: 'unanswered' })
   return uncertain('the connection to T3 failed')
 }
 
@@ -413,9 +414,12 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
         await rpc(token, 'ping', {})
         return { state: 'connected', expiresAt }
       } catch (error) {
-        // A ping that failed in any way, such as an HTTP 500 or no answer, shows nothing works now.
-        if (error instanceof T3Error) return { state: error.state ?? 'not-connected', expiresAt }
-        throw error
+        if (!(error instanceof T3Error)) throw error
+        // T3 refused the token (a 401), or the level: its own answer about the token.
+        if (error.state !== undefined && error.reason !== 'unanswered') return { state: error.state, expiresAt }
+        // Anything else, such as a refused connection, an HTTP 500, or no answer: nothing works now,
+        // but the token may still be good, so no new code is asked for.
+        return { state: 'not-connected', expiresAt, reason: 'unanswered' }
       }
     },
   }
