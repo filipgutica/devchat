@@ -538,6 +538,27 @@ test('Scripted: an answer whose machine is off the host\'s map has a thread and 
   assert.equal(host.fake.messages(worker).length, 1, 'nothing sent to the worker\'s thread')
 })
 
+test('Scripted: a send that fails in any way but a missing thread starts nothing and acks nothing, also when the user asks for a new thread', async (t) => {
+  // Only T3's answer that the thread does not exist confirms it gone; an uncertain send is tried twice.
+  for (const [name, failures] of [
+    ['the environment is offline', [{ kind: 'definite', state: 'not-connected' }]],
+    ['the send times out twice', [{ kind: 'timeout' }, { kind: 'timeout' }]],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const host = await startHost(t)
+      const { coordinator, envelope, worker } = await answerFor(host, { keep: true })
+      host.fake.failNext(...failures)
+      const ref = referenceCoordinator(host)
+      await assert.rejects(ref.handle(coordinator, envelope), T3Error)
+
+      assert.deepEqual(ref.acts, [])
+      assert.deepEqual(host.coordinatorLaunches(), [])
+      assert.equal(host.fake.messages(worker).length, 1, 'nothing reached the worker\'s thread')
+      assert.equal((await host.labels(`out:${ui(1)}`)).done, undefined, 'the delivery stays open')
+    })
+  }
+})
+
 test('Scripted: an answer to a work item with no thread is acked only after a sync that counts', async (t) => {
   const host = await startHost(t)
   const { coordinator } = await answerFor(host, { user: 'Use CSV.', thread: false })
