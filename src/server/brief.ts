@@ -49,7 +49,8 @@ When verify exits 1 with \`claimed\`
 - Look for the action key. A send: a message that begins \`[devchat <delivery id>]\` in the thread you sent to (\`t3_thread_read\`). A launch: list the threads in the project and environment "Starting a thread" picks (\`t3_thread_list\` with \`projectId\`, \`environmentId\`, and \`titleContains: "[devchat <delivery id>]"\`, every page, no \`settled\`, \`snoozed\`, or \`statuses\` filter), then read each one's first message (\`t3_thread_read\` with \`afterPosition: -1\`). Only a first message that begins \`[devchat <delivery id>]\` counts; a title alone proves nothing.
 - Found: run only the ack, with that nonce.
 - Not found: run \`devchat msg verify <delivery id> --resume --profile coordinator\` unless you just did, then act on what it prints, as above.
-- When a list or read fails, or you cannot tell which project or environment to search, the search is inconclusive: do nothing for that ID, no act and no ack.`
+- When no T3 project matches the item's \`repo\`, or it has none, no launch can have happened: that part of the search found nothing.
+- When a list or read fails, \`t3_project_list\` among them, the search is inconclusive: do nothing for that ID, no act and no ack.`
 
 /** One item in today's state: board labels the app checked, never an item's text. */
 export type BriefItem = {
@@ -86,7 +87,7 @@ const list = (items: BriefItem[]) => (items.length === 0 ? ['- none'] : [
 ])
 
 /** A summary shows at most this many characters of an item's first line. */
-export const summaryLineLimit = 200
+const summaryLineLimit = 200
 
 /**
  * A text's first line, cut at `summaryLineLimit` characters and JSON-quoted, with what JSON leaves raw

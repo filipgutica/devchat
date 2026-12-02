@@ -88,7 +88,7 @@
       }
     },
     {
-      "name": "a morning summary: no src, root, or re; the text is the one call, then the board state when it was due",
+      "name": "a morning summary: no src, root, or re",
       "input": {
         "id": "summary@2026-12-01",
         "kind": "summary",
@@ -358,7 +358,7 @@
       }
     },
     {
-      "name": "a morning summary: the one call, then the data line and the record's board state",
+      "name": "a morning summary",
       "posts": [
         {
           "channel": "out",

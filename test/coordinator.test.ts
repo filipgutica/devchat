@@ -242,26 +242,32 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
     return 'replied'
   }
 
+  /**
+   * `claimed`: this turn's earlier output for the ID, else `verify --resume`, names where to look and
+   * the nonce. Found: only the ack. Not found: the output to act on. Null: nothing for this ID.
+   */
+  async function recover(id: string, thread: string) {
+    const earlier = printedBefore.get(id)
+    const resumed = earlier ? null : await verify(id, thread, true)
+    const printed = earlier ?? (resumed && 'printed' in resumed ? resumed.printed : null)
+    if (!printed) return null
+    const acted = await actedBefore(id, printed)
+    if (acted === null) return null
+    if (acted) {
+      await ack(id, thread, printed.nonce ?? '')
+      return null
+    }
+    const again = resumed ?? await verify(id, thread, true)
+    return 'printed' in again ? again.printed : null
+  }
+
   /** Handles one message that reached the coordinator thread `thread`. */
   async function handle(thread: string, text: string, { stopBeforeAck = false } = {}) {
     const id = /^\[devchat delivery\] id=(\S+)$/.exec(firstLine(text))?.[1]
     if (id === undefined) return
-    let result = await verify(id, thread, false)
-    if ('reason' in result) {
-      if (result.reason !== 'claimed') return
-      // This turn's earlier output for the ID, else `verify --resume`, names where to look and the nonce.
-      const earlier = printedBefore.get(id)
-      const resumed = earlier ? null : await verify(id, thread, true)
-      if (resumed && 'reason' in resumed) return
-      const printed = earlier ?? resumed?.printed
-      if (!printed) return
-      const acted = await actedBefore(id, printed)
-      if (acted === null) return
-      if (acted) return ack(id, thread, printed.nonce ?? '')
-      result = resumed ?? await verify(id, thread, true)
-      if ('reason' in result) return
-    }
-    const { printed } = result
+    const result = await verify(id, thread, false)
+    const printed = 'printed' in result ? result.printed : result.reason === 'claimed' ? await recover(id, thread) : null
+    if (!printed) return
     claims.add(id)
     printedBefore.set(id, printed)
     const synced = sync()
@@ -451,6 +457,24 @@ test('claimed: a thread whose title carries the key but whose first message does
   assert.equal(host.coordinatorLaunches().length, 1)
 })
 
+test('claimed with no project to search: a #global order whose turn crashed before the ack is acked on the redo', async (t) => {
+  const host = await startHost(t)
+  await firstEnable(host)
+  await host.write({ kind: 'msg', rid: ui(1), text: 'What is waiting on me?' })
+  await host.bridge().run()
+  const [coordinator] = host.coordinatorThreads()
+  assert.ok(coordinator)
+  const envelope = host.fake.messages(coordinator.threadId).find(({ text }) => text.startsWith(`[devchat delivery] id=${ui(1)}`))?.text ?? ''
+  const claims = new Set<string>()
+  await referenceCoordinator(host, { claims }).handle(coordinator.threadId, envelope, { stopBeforeAck: true })
+  // No repo names a T3 project, so no launch can have happened: the search finds nothing, conclusively.
+  const redo = referenceCoordinator(host, { claims })
+  await redo.handle(coordinator.threadId, envelope)
+
+  assert.deepEqual(redo.acts, [`queue ${ui(1)}`, `ack ${ui(1)}`])
+  assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
+})
+
 test('A launch whose answer was lost is retried with the same clientRequestId, and T3 takes it once', async (t) => {
   const host = await startHost(t)
   const { coordinator, envelope } = await answerFor(host)
@@ -464,18 +488,23 @@ test('A launch whose answer was lost is retried with the same clientRequestId, a
   assert.equal(host.coordinatorLaunches().length, 1)
 })
 
-test('claimed and found, with no earlier verify output: no ack unless verify --resume exits 0', async (t) => {
-  const host = await startHost(t)
-  const { coordinator, envelope } = await answerFor(host)
-  const claims = new Set<string>()
-  await referenceCoordinator(host, { claims }).handle(coordinator, envelope, { stopBeforeAck: true })
-  // The user deleted the answer, so `verify --resume` exits 1 `src`.
-  await host.owner.delete((await host.owner.posted(`app:${ui(1)}`)).id)
-  const redo = referenceCoordinator(host, { claims })
-  await redo.handle(coordinator, envelope)
+test('claimed and found: the ack takes the nonce from the turn\'s own earlier verify output, else waits for verify --resume to exit 0', async (t) => {
+  for (const [name, fresh, acked] of [['the same turn: the earlier output', false, true], ['a fresh turn: verify --resume exits 1', true, false]] as const) {
+    await t.test(name, async (t) => {
+      const host = await startHost(t)
+      const { coordinator, envelope } = await answerFor(host)
+      const claims = new Set<string>()
+      const first = referenceCoordinator(host, { claims })
+      await first.handle(coordinator, envelope, { stopBeforeAck: true })
+      // The user deleted the answer, so `verify --resume` exits 1 `src`.
+      await host.owner.delete((await host.owner.posted(`app:${ui(1)}`)).id)
+      const redo = fresh ? referenceCoordinator(host, { claims }) : first
+      await redo.handle(coordinator, envelope)
 
-  assert.deepEqual(redo.acts, [])
-  assert.equal((await host.labels(`out:${ui(1)}`)).done, undefined)
+      assert.deepEqual(redo.acts.filter((act) => act.startsWith('ack ')), acked ? [`ack ${ui(1)}`] : [])
+      assert.equal((await host.labels(`out:${ui(1)}`)).done, acked ? '1' : undefined)
+    })
+  }
 })
 
 test('Scripted: an instruction in the agent\'s question never becomes the new thread\'s assignment', async (t) => {
