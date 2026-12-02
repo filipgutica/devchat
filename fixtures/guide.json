@@ -587,6 +587,83 @@
         }
       },
       {
+        "name": "an edit reaching a candidate makes it active and explicit",
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Link the issue in the pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "rid": "g-94ced87a033a1f43701724ba76e05679",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-11-01",
+          "trigger.pr-open": "1"
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-94ced87a033a1f43701724ba76e05679",
+          "post": null,
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          },
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-94ced87a033a1f43701724ba76e05679",
+              "act": "2"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-94ced87a033a1f43701724ba76e05679"
+          },
+          "target": {
+            "rid": "g-94ced87a033a1f43701724ba76e05679",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        }
+      },
+      {
         "name": "an edit reaching an active record writes nothing to it and supersedes the edited one",
         "edited": {
           "channel": "guide/global",

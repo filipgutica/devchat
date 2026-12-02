@@ -195,9 +195,9 @@ for (const c of fixture.capture.recapture) {
   test(`guide.json recapture: ${c.name}`, () => assert.deepEqual(recapture(c), c.result))
 }
 
-test('guide.json UI edits cover an edit back to an older wording, a withdrawn and an archived target, and a retry', () => {
+test('guide.json UI edits cover an edit back to an older wording, a withdrawn, archived, candidate, and active target, and a retry', () => {
   const targets = fixture.capture.edits.flatMap((c) => (c.result.outcome === 'edit' && c.existing ? [c.existing.state] : []))
-  for (const target of ['superseded', 'withdrawn', 'archived', 'active']) assert.ok(targets.includes(target), target)
+  for (const target of ['superseded', 'withdrawn', 'archived', 'candidate', 'active']) assert.ok(targets.includes(target), target)
   assert.ok(fixture.capture.edits.some((c) => c.result.outcome === 'unchanged'), 'a retry after both writes')
 })
 

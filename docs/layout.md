@@ -117,7 +117,7 @@ From release 3 a client posts and labels in `guide/*` itself, as the tailnet log
 
 | Label | Value |
 | --- | --- |
-| `rid` | `g-` and the first 32 hex characters of the fingerprint: for a capture; for a UI edit, of the edited text, with `origin=explicit`; for a migrated record's `rid` as `migrate apply` gives it, by the same rule from its planned text |
+| `rid` | `g-` and the first 32 hex characters of the fingerprint of a learning: a capture's text; a UI edit's edited text, with `origin=explicit`; a migrated record's planned text |
 | `state` | `candidate`, `active`, `superseded`, `withdrawn`, or `archived` |
 | `act` | A positive integer; unset reads as 0. A new active record has `act=1`; a candidate has none. |
 | `subject` | A lowercase slug, `[a-z0-9]+(-[a-z0-9]+)*`, at most 128 characters |
@@ -146,7 +146,7 @@ Board 0.56.1 bounds every label, and these limits come from it: a key is 1 to 64
 
 **Explicit activation.** When the user acts on an existing record that is not active, one write makes it active: `set` `state=active`, `origin=explicit`, `act=<act+1>`; `unset` `superseded-by` when set; `if` the `state` and `act` read. An active record gets no write.
 
-**UI edit** (`uiEdit`). Board does not change a root's text, so an edit makes the edited text a record of its own, in the same channel and subject. Its `rid` is the one a capture of the edited text gets; `ui-<uuid>` stays only the request ID of the write that carries it. The edit is explicit. In order, each write with `if` on the labels read:
+**UI edit** (`uiEdit`). An edit does not rewrite the edited record: the edited text becomes a record of its own, in the same channel and subject. Its `rid` is the one a capture of the edited text gets; `ui-<uuid>` stays only the request ID of the write that carries it. The edit is explicit. In order, each write with `if` on the labels read:
 
 1. When no record has that `rid`, post one: `state=active`, `act=1`, `origin=explicit`, `created` the day of the edit, and the edited record's `subject`, `generic`, `linked`, and triggers. When one has it, post nothing and make its explicit activation, also when it is `withdrawn` or `superseded`, which an agent's capture refuses: the user is acting. So an edit back to an older wording reactivates the record the earlier edit superseded.
 2. Supersede the edited record by that `rid`.
