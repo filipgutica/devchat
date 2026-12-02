@@ -484,3 +484,21 @@ test('A send whose answer was lost is held: never resent by a later run, a resta
   assert.equal(host.fake.accepted.send, 1)
   assert.equal(await host.bridge().resend(ui(1)), 'sent')
 })
+
+test('Send again for a lost send that T3 shows by now marks it and sends no second copy, also after a re-approval', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.submit(...askedWork)
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Lost in flight.' })
+  // T3 records the send and the answer is lost; the user sends it again before the next run.
+  host.fake.failNext({ kind: 'lost' })
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+  assert.equal(await host.bridge().resend(ui(1)), 'resend')
+  host.fake.changeNamespace()
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(to), [ui(1)])
+  assert.equal(host.fake.accepted.send, 1)
+  assert.equal((await host.posted(ui(1))).labels.fwd, to)
+})

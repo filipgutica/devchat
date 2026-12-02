@@ -2,7 +2,7 @@ import { board, type Board, type MessageView } from '@vercel/board'
 import { randomBytes } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
-import { attemptKey, attemptLine, deliveryRecord, envelopeLine } from '../shared/delivery.ts'
+import { attemptKey, attemptLine, deliveryRecord, envelopeLine, type DeliveryState } from '../shared/delivery.ts'
 import { boardMarker, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { T3Error, type T3Port, type T3Status } from './t3-port.ts'
@@ -80,12 +80,6 @@ export function envelope({ id, key, message, root, replies }: { id: string; key:
   ].join('\n')
 }
 
-/**
- * Where a delivery the bridge took up stands, beyond `fwd` on the message: `recorded` (its record is
- * written, not yet sent), `uncertain` (held: a send's fate is unknown), `sending` (the user asked to
- * send it again), or `undeliverable` (its `to` thread is gone).
- */
-export type DeliveryState = 'recorded' | 'uncertain' | 'sending' | 'undeliverable'
 
 type BridgeOptions = {
   t3: T3Port
@@ -237,8 +231,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     // An earlier attempt whose fate is unknown: a lost answer, or a run that died after recording it.
     // Only its key in the `to` thread marks it; otherwise it is held and never sent again on its
     // own, since T3 may still show it later. Each run reads again; the user may send it again.
+    // A resend reads for the earlier key first too, so a send T3 shows by now is marked, not sent twice.
     const attempt = state.attempts[id]
-    if (attempt && !attempt.resend) {
+    if (attempt) {
       let found: boolean
       try {
         found = await sentSince(to, attempt)
@@ -247,7 +242,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
         if (!(error instanceof T3Error) || error.state) throw error
         return hold()
       }
-      return found ? mark() : hold()
+      if (found) return mark()
+      if (!attempt.resend) return hold()
     }
     const key = randomBytes(16).toString('hex')
     state.attempts[id] = { at: now().toISOString(), key }

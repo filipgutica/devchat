@@ -71,3 +71,10 @@ export function deliveryRecord({ id, ...labels }: DeliveryInput) {
   const defined = Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => entry[1] !== undefined))
   return { id: `out:${id}`, channel: channels.out, text: deliveryText(id, parsed.kind), labels: defined }
 }
+
+/**
+ * Where a delivery the bridge took up stands, beyond `fwd` on the message: `recorded` (its record is
+ * written, not yet sent), `uncertain` (held: a send's fate is unknown), `sending` (the user asked to
+ * send it again), or `undeliverable` (its `to` thread is gone).
+ */
+export type DeliveryState = 'recorded' | 'uncertain' | 'sending' | 'undeliverable'
