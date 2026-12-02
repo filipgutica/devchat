@@ -150,11 +150,13 @@ const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => (
  * labels, and a post without `digest` was not written as `post`, so neither is.
  */
 function isWrittenAs(written: MessageView, post: PlannedPost) {
-  // Labels the app sets on a post after writing it: a root's state and `env`, and the `react` the
-  // fold sets on a post the user reacted to, a root or a reply the user did not write. The user's
-  // replies take no reaction, so a reaction's `react` is the one it was written with.
+  // Labels the app sets on a post after writing it: a root's state and `env`, the `react` the fold
+  // sets on a post the user reacted to, a root or a reply the user did not write, and the `fwd` the
+  // bridge sets on a message it forwarded. The user's replies take no reaction, so a reaction's
+  // `react` is the one it was written with.
   const later = (key: string) => (written.re === null && (isStateLabel(key) || key === 'env'))
     || (key === 'react' && (written.re === null || written.labels.by !== 'user'))
+    || key === 'fwd'
   const fixed = (labels: Labels) => Object.fromEntries(Object.entries(labels).filter(([key]) => !later(key)))
   return !written.deleted && written.channel === post.channel && written.re === post.parent
     && isDeepStrictEqual(fixed(written.labels), fixed(post.labels))

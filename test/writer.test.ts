@@ -884,3 +884,14 @@ test('After a crash between a reaction and its react label, the retry replays an
   assert.equal((await host.canonical(ui(11)))?.labels.kind, 'answer')
   assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
 })
+
+test('A UI write and an accepted reaction still replay after the bridge marks them with fwd', async (t) => {
+  const host = await askedHost(t)
+  const writer = host.writer()
+  const message = { kind: 'msg', rid: ui(10), text: 'Rerun the import.' } as const
+  const tap = { kind: 'react', rid: ui(11), root: 'work-1', re: 'ask-1', react: 'up' } as const
+  const first = [await writer.writeUser(message), await writer.writeUser(tap)]
+  for (const rid of [ui(10), ui(11)]) await host.owner.label((await host.owner.posted(`app:${rid}`)).id, { set: { fwd: 'thread-1' } })
+  assert.deepEqual(await writer.writeUser(message), { ...first[0], replayed: true })
+  assert.deepEqual(await writer.writeUser(tap), { ...first[1], replayed: true })
+})

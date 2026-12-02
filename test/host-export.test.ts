@@ -44,3 +44,18 @@ test('exportBoard writes every post keyed by rid, private to the service account
   assert.equal(Object.getPrototypeOf(written.records), Object.prototype)
   assert.deepEqual(written.duplicates, [{ rid: 'work-1', id: second }])
 })
+
+test('exportBoard keys a delivery record as out:<delivery id>, beside the message it delivers', async (t) => {
+  const { handle, close } = createMemoryBoard()
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-export-'))
+  t.after(async () => {
+    close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  await handle.post('msg', { text: 'Rerun the import.', labels: { rid: 'msg-1' } })
+  await handle.post('out', { id: 'out:msg-1', text: 'devchat delivery.', labels: { rid: 'msg-1' } })
+  await handle.post('out', { id: 'out:summary@2026-12-02', text: 'Post the morning summary.', labels: { rid: 'summary@2026-12-02' } })
+  const { file, duplicates } = await exportBoard(handle, dir)
+  assert.equal(duplicates, 0)
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(file, 'utf8')).records).sort(), ['msg-1', 'out:msg-1', 'out:summary@2026-12-02'])
+})
