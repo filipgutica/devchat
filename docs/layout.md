@@ -113,7 +113,7 @@ From release 3 a client posts and labels in `guide/*` itself, as the tailnet log
 
 **Channels.** `guide/global`, and `guide/gh/<owner>/<repo>` for an allowlisted repo. A project channel's name is the repo lowercased, so the case of a remote URL never splits a scope.
 
-**Record.** A root whose client ID is its `rid` and whose text is the learning, at most 400 characters (code points). Labels:
+**Record.** A root whose client ID is its `rid` and whose text is the learning, at most 400 UTF-16 code units (JavaScript's `text.length`, the unit of Board's own text limit; `fitsGuideText` in the package root). Labels:
 
 | Label | Value |
 | --- | --- |
@@ -133,7 +133,16 @@ From release 3 a client posts and labels in `guide/*` itself, as the tailnet log
 
 **Fingerprint.** Field Guide's formula: the SHA-256, in hex, of `JSON.stringify([1, <scope string>, <subject>, <normalized learning>])`. The scope string is `shared` for `guide/global`, and `project:remote:github.com/<owner>/<repo>`, lowercased, for a project channel. Normalizing applies NFC, lowercases, collapses whitespace to one space, trims, and strips trailing `.`, `!`, and `?`. Migration hashes an old record with the same scope string, its repo lowercased, so a migrated record and a fresh capture of the same learning get the same fingerprint.
 
-**Capture.** A capture is refused when its text is over 400 characters, holds the literal `[confirmed]`, is empty once normalized, or fails the strict `general` guard (`fixtures/guard.json`). When no record has its `rid`, it posts the root, then its first observation. When one does, it adds an observation and changes `state` only as promotion says. A record that is `withdrawn`, `superseded`, or `archived` stays so: the capture is refused, and the refusal names `devchat guide undo <rid>`.
+**Capture.** A capture is refused when its text is over 400 UTF-16 code units, holds the literal `[confirmed]`, is empty once normalized, or fails the strict `general` guard (`fixtures/guard.json`). When no record has its `rid`, it posts the root, then its first observation. When one does, it acts by that record's `state`, as Field Guide does:
+
+| Existing `state` | Capture |
+| --- | --- |
+| `candidate`, `active` | Adds an observation; promotion decides `state` |
+| `withdrawn` | Refused; the refusal names `devchat guide undo <rid>` |
+| `superseded` | Refused; the refusal names the `superseded-by` record |
+| `archived` | Refused, unless the capture is explicit: then the undo write below makes it active and raises `act` |
+
+A promotion write at flush carries `if` on the `state` and `act` the client read, so a capture that races a retire answers 409 and changes nothing; the record stays withdrawn.
 
 **Promotion,** in Field Guide's order: an active record stays active; an explicit capture is active at once, also when it refines or contradicts another; any other refine or contradict stays a candidate. An inferred project record turns active with 2 counted observations from distinct `src`; an inferred global record needs `generic` and counted observations from 2 distinct `ctx`. A counted observation is a `support` with `counts=1`.
 

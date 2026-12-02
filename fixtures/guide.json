@@ -1,4 +1,8 @@
 {
+  "limits": {
+    "text": 400,
+    "unit": "UTF-16 code units"
+  },
   "contract": {
     "minimum": 3,
     "note": "A client posts or writes a label in guide/*, and queues a work-lane todo, only when /devchat.json reports contract 3 or more."
@@ -114,13 +118,23 @@
         "refused": null
       },
       {
-        "name": "400 characters, one of them outside the BMP",
-        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
+        "name": "400 UTF-16 code units",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "refused": null
       },
       {
-        "name": "401 characters",
+        "name": "401 UTF-16 code units",
         "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "refused": "over 400 characters"
+      },
+      {
+        "name": "400 code units with an emoji, which counts as 2",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
+        "refused": null
+      },
+      {
+        "name": "399 code points but 401 code units: refused, since the unit is the code unit",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
         "refused": "over 400 characters"
       },
       {
@@ -146,44 +160,89 @@
     ],
     "recapture": [
       {
-        "name": "recapture of a candidate record",
-        "existing": {
+        "name": "a candidate gains an observation",
+        "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
           "state": "candidate"
         },
-        "refused": null
+        "explicit": false,
+        "result": {
+          "outcome": "observe"
+        }
       },
       {
-        "name": "recapture of a active record",
-        "existing": {
+        "name": "an active record gains an observation",
+        "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active"
+          "state": "active",
+          "act": "1"
         },
-        "refused": null
+        "explicit": false,
+        "result": {
+          "outcome": "observe"
+        }
       },
       {
-        "name": "recapture of a withdrawn record",
-        "existing": {
+        "name": "a withdrawn record is refused, and the refusal names guide undo",
+        "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "withdrawn"
+          "state": "withdrawn",
+          "act": "2"
         },
-        "refused": "g-505de6d1b61f42bf7571e0ab1465a99c is withdrawn, and a capture does not restore it. To restore it: devchat guide undo g-505de6d1b61f42bf7571e0ab1465a99c"
+        "explicit": true,
+        "result": {
+          "outcome": "refused",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c is withdrawn, and a capture does not restore it. To restore it: devchat guide undo g-505de6d1b61f42bf7571e0ab1465a99c"
+        }
       },
       {
-        "name": "recapture of a superseded record",
-        "existing": {
+        "name": "a superseded record is refused, and the refusal names its replacement",
+        "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "superseded"
+          "state": "superseded",
+          "act": "2",
+          "superseded-by": "ui-00000000-0000-4000-8000-000000000001"
         },
-        "refused": "g-505de6d1b61f42bf7571e0ab1465a99c is superseded, and a capture does not restore it. To restore it: devchat guide undo g-505de6d1b61f42bf7571e0ab1465a99c"
+        "explicit": true,
+        "result": {
+          "outcome": "refused",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c is superseded by ui-00000000-0000-4000-8000-000000000001, and a capture does not restore it"
+        }
       },
       {
-        "name": "recapture of a archived record",
-        "existing": {
+        "name": "an archived record is refused for an inferred capture",
+        "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "archived"
+          "state": "archived",
+          "act": "2"
         },
-        "refused": "g-505de6d1b61f42bf7571e0ab1465a99c is archived, and a capture does not restore it. To restore it: devchat guide undo g-505de6d1b61f42bf7571e0ab1465a99c"
+        "explicit": false,
+        "result": {
+          "outcome": "refused",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c is archived, and only an explicit capture restores it"
+        }
+      },
+      {
+        "name": "an explicit capture reactivates an archived record: active, act raised",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "archived",
+          "act": "2"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "reactivate",
+          "change": {
+            "set": {
+              "state": "active",
+              "act": "3"
+            },
+            "if": {
+              "state": "archived",
+              "act": "2"
+            }
+          }
+        }
       }
     ]
   },
@@ -744,6 +803,59 @@
           "created": "2026-12-01",
           "trigger.pre-commit": "1",
           "act": "6"
+        }
+      }
+    ],
+    "races": [
+      {
+        "name": "a promote that read a candidate, after a retire landed first: 409, the record stays withdrawn",
+        "record": {
+          "channel": "guide/global",
+          "id": "g-fc7c766b40407f634e798fa840c4359f",
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-fc7c766b40407f634e798fa840c4359f",
+            "state": "candidate",
+            "subject": "ci",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-12-01"
+          }
+        },
+        "first": {
+          "transition": "retire",
+          "change": {
+            "set": {
+              "state": "withdrawn",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          }
+        },
+        "stale": {
+          "transition": "promote",
+          "change": {
+            "set": {
+              "state": "active",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          }
+        },
+        "after": {
+          "rid": "g-fc7c766b40407f634e798fa840c4359f",
+          "state": "withdrawn",
+          "subject": "ci",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "act": "1"
         }
       }
     ],

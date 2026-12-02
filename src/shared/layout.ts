@@ -197,8 +197,10 @@ export type Intent = z.infer<typeof intentSchema>
 /** A guidance record's lifecycle states, Field Guide's five (§2). */
 export const guideStates = ['candidate', 'active', 'superseded', 'withdrawn', 'archived'] as const
 export type GuideState = typeof guideStates[number]
-/** The longest learning a guidance record holds (§2). */
+/** The longest learning a guidance record holds (§2), in UTF-16 code units: `text.length`, the unit of Board's own text limit. */
 export const guideTextMax = 400
+/** Whether a learning fits a guidance record: the one length check for a capture and a UI edit. */
+export const fitsGuideText = (text: string) => text.length <= guideTextMax
 /** A Field Guide guidance ID: `mig.<n>` labels and the migration source list name records by it (§9). */
 export const fieldGuideId = z.string().regex(/^guidance:v1:[0-9a-f]{64}$/, 'A Field Guide ID is guidance:v1:<64 hex>')
 /** A subject key, Field Guide's portable slug. The hook renders it, so it holds no markup (§6). */

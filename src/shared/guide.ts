@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { guideTextMax, type GuideRecordLabels, type GuideState, type ObservationLabels } from './layout.ts'
+import { fitsGuideText, guideTextMax, type GuideRecordLabels, type GuideState, type ObservationLabels } from './layout.ts'
 
 /**
  * The guidance contract of release 3 (§2, §4, §6, §9) as code: how a capture names its record, when
@@ -91,11 +91,11 @@ export function promotedState({ current, explicit, relationship, channel, generi
 }
 
 /**
- * Why a capture's text is refused, or null: over 400 characters (code points), the reserved
- * marker `[confirmed]` (§6), nothing left after normalization, or the strict `general` guard.
+ * Why a capture's text is refused, or null: over 400 UTF-16 code units, the reserved marker
+ * `[confirmed]` (§6), nothing left after normalization, or the strict `general` guard.
  */
 export function captureTextRefusal(text: string, guard: (text: string) => string | null): string | null {
-  if ([...text].length > guideTextMax) return `over ${guideTextMax} characters`
+  if (!fitsGuideText(text)) return `over ${guideTextMax} characters`
   if (text.includes('[confirmed]')) return 'holds the reserved marker [confirmed]'
   if (normalizeLearning(text) === '') return 'no learning in the text'
   return guard(text)
@@ -104,13 +104,24 @@ export function captureTextRefusal(text: string, guard: (text: string) => string
 const retiredStates: ReadonlySet<GuideState> = new Set(['superseded', 'withdrawn', 'archived'])
 
 /**
- * Why a capture whose `rid` names an existing record is refused, or null when it adds an
- * observation instead. A retired record stays retired: a capture never undoes a user's or the
- * nightly pass's retirement (§6), and the message names the command that does.
+ * What a capture does when a record already has its `rid`, as Field Guide does today. A candidate
+ * or active record gains an observation (`promotedState` then decides its state). A retired record
+ * stays retired (§6): a withdrawn one names `guide undo`, a superseded one names its replacement,
+ * and an archived one returns to active only for an explicit capture, by the label write of an undo.
  */
-export function recaptureRefusal({ rid, state }: { rid: string; state: GuideState }): string | null {
-  if (!retiredStates.has(state)) return null
-  return `${rid} is ${state}, and a capture does not restore it. To restore it: devchat guide undo ${rid}`
+export function recapture({ labels, explicit }: { labels: LifecycleLabels & { rid: string }; explicit: boolean }):
+  | { outcome: 'observe' }
+  | { outcome: 'reactivate'; change: GuideLabelChange }
+  | { outcome: 'refused'; message: string } {
+  const { rid, state } = labels
+  if (state === 'candidate' || state === 'active') return { outcome: 'observe' }
+  if (state === 'withdrawn') return { outcome: 'refused', message: `${rid} is withdrawn, and a capture does not restore it. To restore it: devchat guide undo ${rid}` }
+  if (state === 'superseded') {
+    return { outcome: 'refused', message: `${rid} is superseded by ${labels['superseded-by'] ?? 'another record'}, and a capture does not restore it` }
+  }
+  const change = guideLifecycle.undo(labels)
+  if (explicit && change) return { outcome: 'reactivate', change }
+  return { outcome: 'refused', message: `${rid} is archived, and only an explicit capture restores it` }
 }
 
 /** The root a capture posts, with client ID equal to its `rid`. `state` comes from `promotedState`. */

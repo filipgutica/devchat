@@ -7,10 +7,10 @@ import { setupBoard } from '../src/host/grants.ts'
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
-  observationId, observationPost, observationSource, pinChange, promotedState, recaptureRefusal, type ObservationSource,
+  observationId, observationPost, observationSource, pinChange, promotedState, recapture, type ObservationSource,
 } from '../src/shared/guide.ts'
 import {
-  guideChannel, guideRecordLabels, guideStates, intentSchema, migrationBundle, observationLabels, rid as ridSchema,
+  fitsGuideText, guideChannel, guideRecordLabels, guideStates, guideTextMax, intentSchema, migrationBundle, observationLabels, rid as ridSchema,
 } from '../src/shared/layout.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
@@ -24,9 +24,12 @@ const source: z.ZodType<ObservationSource> = z.union([
 const post = z.strictObject({ channel: z.string().optional(), id: z.string(), text: z.string(), labels })
 const state = z.enum(guideStates)
 const lifecycleName = z.enum(['promote', 'retire', 'undo', 'supersede'])
+/** The steps that need nothing but the record's labels. */
+const oneRecordStep = z.enum(['promote', 'retire', 'undo'])
 
 /** `fixtures/guide.json`, the guidance contract shared with filip-stack (docs/layout.md). */
 const fixture = z.strictObject({
+  limits: z.strictObject({ text: z.number(), unit: z.literal('UTF-16 code units') }),
   contract: z.strictObject({ minimum: z.number(), note: z.string() }),
   fingerprints: z.array(z.strictObject({
     name: z.string(), repo: z.string().nullable(), subject: z.string(), text: z.string(),
@@ -45,7 +48,16 @@ const fixture = z.strictObject({
       }),
     }),
     text: z.array(z.strictObject({ name: z.string(), text: z.string(), refused: z.string().nullable() })),
-    recapture: z.array(z.strictObject({ name: z.string(), existing: z.strictObject({ rid: z.string(), state }), refused: z.string().nullable() })),
+    recapture: z.array(z.strictObject({
+      name: z.string(),
+      labels: z.strictObject({ rid: z.string(), state, act: z.string().optional(), 'superseded-by': z.string().optional() }),
+      explicit: z.boolean(),
+      result: z.discriminatedUnion('outcome', [
+        z.strictObject({ outcome: z.literal('observe') }),
+        z.strictObject({ outcome: z.literal('reactivate'), change }),
+        z.strictObject({ outcome: z.literal('refused'), message: z.string() }),
+      ]),
+    })),
   }),
   promotion: z.array(z.strictObject({
     name: z.string(), current: z.enum(['candidate', 'active']).nullable(), explicit: z.boolean(),
@@ -58,6 +70,10 @@ const fixture = z.strictObject({
     steps: z.array(z.strictObject({
       name: z.string(), transition: z.union([lifecycleName, z.enum(['pin', 'unpin'])]), replacement: z.string().optional(),
       before: labels, change, after: labels,
+    })),
+    races: z.array(z.strictObject({
+      name: z.string(), record: post,
+      first: z.strictObject({ transition: oneRecordStep, change }), stale: z.strictObject({ transition: oneRecordStep, change }), after: labels,
     })),
     refused: z.array(z.strictObject({ name: z.string(), transition: lifecycleName, labels: z.strictObject({ state, act: z.string().optional() }) })),
   }),
@@ -102,15 +118,18 @@ test('guide.json capture: the record root and its first observation', () => {
   assert.deepEqual(observationLabels.parse(observation.post.labels), observation.post.labels)
 })
 
+test('guide.json limits: 400 UTF-16 code units, the shared length check', () => {
+  assert.equal(fixture.limits.text, guideTextMax)
+  assert.equal(fitsGuideText('😀'.repeat(200)), true)
+  assert.equal(fitsGuideText(`${'😀'.repeat(200)}a`), false)
+})
+
 for (const c of fixture.capture.text) {
   test(`guide.json capture text: ${c.name}`, () => assert.equal(captureTextRefusal(c.text, guardReason), c.refused))
 }
 
 for (const c of fixture.capture.recapture) {
-  test(`guide.json: ${c.name}`, () => {
-    assert.equal(recaptureRefusal(c.existing), c.refused)
-    if (c.refused !== null) assert.match(c.refused, new RegExp(`devchat guide undo ${c.existing.rid}$`))
-  })
+  test(`guide.json recapture: ${c.name}`, () => assert.deepEqual(recapture(c), c.result))
 }
 
 for (const c of fixture.promotion) {
@@ -135,6 +154,12 @@ test('guide.json lifecycle: each label write is the one the code gives, and a re
     assert.deepEqual(step.change, expected, step.name)
     assert.deepEqual(applyChange(step.before, step.change), step.after, step.name)
     assert.deepEqual(guideRecordLabels.parse(step.after), step.after, step.name)
+  }
+  for (const race of fixture.lifecycle.races) {
+    const before = guideRecordLabels.parse(race.record.labels)
+    assert.deepEqual(race.first.change, guideLifecycle[race.first.transition](before), race.name)
+    assert.deepEqual(race.stale.change, guideLifecycle[race.stale.transition](before), `${race.name}: built from the same read`)
+    assert.deepEqual(applyChange(race.record.labels, race.first.change), race.after, race.name)
   }
   for (const { name, transition, labels: current } of fixture.lifecycle.refused) {
     const result = transition === 'supersede' ? guideLifecycle.supersede(current, 'g-0') : guideLifecycle[transition](current)
@@ -178,6 +203,19 @@ test('guide.json lifecycle on a real board, as the tailnet login: promote, retir
     assert.equal(stale.status, 409, `${step.name}: ${stale.body}`)
     assert.match(stale.body, /label_conflict/)
     assert.deepEqual(await labelsNow(), step.after, step.name)
+  }
+
+  // Two writers read the same record: the first write lands, the stale one answers 409 and changes nothing.
+  for (const race of fixture.lifecycle.races) {
+    const { record: raced } = race
+    const posted = await request('/messages', { method: 'POST', body: { channel: raced.channel, id: raced.id, text: raced.text, labels: raced.labels } })
+    assert.equal(posted.status, 201, posted.body)
+    const racedId = message.parse(JSON.parse(posted.body)).message.id
+    assert.equal((await request(`/messages/${racedId}/labels`, { method: 'POST', body: race.first.change })).status, 200, race.name)
+    const stale = await request(`/messages/${racedId}/labels`, { method: 'POST', body: race.stale.change })
+    assert.equal(stale.status, 409, `${race.name}: ${stale.body}`)
+    assert.match(stale.body, /label_conflict/)
+    assert.deepEqual((await board().thread(racedId)).message.labels, race.after, race.name)
   }
 
   // A project channel takes the same writes; its name is the lowercase repo.
