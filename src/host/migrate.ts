@@ -89,9 +89,9 @@ const isDuplicateId = isBoardError('duplicate_id')
 
 /**
  * Posts under the stable client ID `id`, and returns the post only if `expected` accepts it as
- * `what`. Board replays a post under an ID this account already holds when its channel and text
- * match, whatever its labels, and answers 409 `duplicate_id` otherwise; either way the post that
- * holds the ID is checked. One an earlier writer posted is used; any other post is never adopted,
+ * `what`. On Board 0.56.1 a post under an ID this profile already holds replays the first post
+ * unchanged, whatever its text or labels, and another profile's post answers 409 `duplicate_id`;
+ * either way the post that holds the ID is checked. One an earlier writer posted is used; any other post is never adopted,
  * and the write is refused, naming the ID.
  */
 async function postOnce(handle: Board, id: string, what: string, write: () => Promise<MessageView>, expected: (message: MessageView) => boolean) {
