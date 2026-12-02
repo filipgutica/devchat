@@ -11,7 +11,6 @@ import { serviceAccount } from './grants.ts'
  */
 
 export const migrateActions = ['claim', 'sources', 'release'] as const
-export type MigrateAction = typeof migrateActions[number]
 
 /** A plan's hash, as `migrate plan` prints it: SHA-256 in lowercase hex. */
 export const planHash = z.string().regex(/^[0-9a-f]{64}$/, 'A plan is its SHA-256 in lowercase hex')

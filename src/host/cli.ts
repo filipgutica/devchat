@@ -189,6 +189,39 @@ async function status(appPort: number, waitSeconds: number) {
   }
 }
 
+/** `devchat-host migrate <action>`: checks its input as the user, then runs the write with one sudo prompt. */
+function migrate(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    plan: { type: 'string' }, file: { type: 'string' }, 'dry-run': { type: 'boolean' },
+  } })
+  if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, or release')
+  const action = z.enum(migrateActions).parse(positionals[0])
+  const plan = planHash.parse(values.plan)
+  if ((action === 'sources') !== (values.file !== undefined)) throw new Error('--file goes with sources, and only with it')
+  // Checked here, before sudo, and again by the service account, which writes sys.
+  const input = values.file === undefined ? undefined : readFileSync(values.file, 'utf8')
+  if (input !== undefined) console.log(`${parseSourceIds(input).length} source ID(s) in ${values.file}`)
+  return runAsRoot(migrateSteps({ action, plan }), values['dry-run'] ?? false, input)
+}
+
+/** The service account's side of `migrate`: the `sys` write itself. `sources` reads its IDs on stdin. */
+async function migrateBoard(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    config: { type: 'string' }, plan: { type: 'string' },
+  } })
+  const action = z.enum(migrateActions).parse(positionals[0])
+  const plan = planHash.parse(values.plan)
+  // Parsed before the board is opened, so a bad file writes nothing.
+  const sources = action === 'sources' ? parseSourceIds(readFileSync(0, 'utf8')) : []
+  process.env.BOARD_URL ??= boardUrl(await readSettings(values.config))
+  const handle = await openBoardWhenReady(10)
+  const log = (line: string) => console.log(line)
+  if (action === 'claim') await claimMigration(handle, plan, log)
+  else if (action === 'release') await releaseMigration(handle, plan, log)
+  else await postSources(handle, plan, sources, log)
+  return 0
+}
+
 async function main(argv: string[]) {
   const [command, ...rest] = argv
   switch (command) {
@@ -244,36 +277,9 @@ async function main(argv: string[]) {
       console.log(`exported ${records} records (${duplicates} with a repeated rid) to ${file}; removed ${pruned.length} old exports`)
       return 0
     }
-    case 'migrate': {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
-        plan: { type: 'string' }, file: { type: 'string' }, 'dry-run': { type: 'boolean' },
-      } })
-      const action = z.enum(migrateActions).parse(positionals[0])
-      if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, or release')
-      const plan = planHash.parse(values.plan)
-      if ((action === 'sources') !== (values.file !== undefined)) throw new Error('--file goes with sources, and only with it')
-      // Checked here, before sudo, and again by the service account, which writes sys.
-      const input = values.file === undefined ? undefined : readFileSync(values.file, 'utf8')
-      if (input !== undefined) console.log(`${parseSourceIds(input).length} source ID(s) in ${values.file}`)
-      return runAsRoot(migrateSteps({ action, plan }), values['dry-run'] ?? false, input)
-    }
-    // Internal: the install script runs these as the service account, through loopback.
-    case 'migrate-board': {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
-        config: { type: 'string' }, plan: { type: 'string' },
-      } })
-      const action = z.enum(migrateActions).parse(positionals[0])
-      const plan = planHash.parse(values.plan)
-      // Parsed before the board is opened, so a bad file writes nothing.
-      const sources = action === 'sources' ? parseSourceIds(readFileSync(0, 'utf8')) : []
-      process.env.BOARD_URL ??= boardUrl(await readSettings(values.config))
-      const handle = await openBoardWhenReady(10)
-      const log = (line: string) => console.log(line)
-      if (action === 'claim') await claimMigration(handle, plan, log)
-      else if (action === 'release') await releaseMigration(handle, plan, log)
-      else await postSources(handle, plan, sources, log)
-      return 0
-    }
+    case 'migrate': return migrate(rest)
+    // Internal: the root script of `migrate` runs this as the service account, through loopback.
+    case 'migrate-board': return migrateBoard(rest)
     // Internal: the install script runs these as the service account, through loopback.
     case 'board-setup': {
       const { values } = parseArgs({ args: rest, options: {

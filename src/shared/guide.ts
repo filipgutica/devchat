@@ -10,7 +10,7 @@ import { fitsGuideText, guideTextMax, type GuideRecordLabels, type GuideState, t
 const sha256 = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 /** Field Guide's normalization of a learning before it is hashed. */
-export const normalizeLearning = (text: string) => text
+const normalizeLearning = (text: string) => text
   .normalize('NFC')
   .toLowerCase()
   .replace(/\s+/gu, ' ')
