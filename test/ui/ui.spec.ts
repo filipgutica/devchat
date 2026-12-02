@@ -1093,7 +1093,7 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
     '',
     '<script>window.__xss = 1</script><img src=https://example.com/raw.png onerror="window.__xss = 2"><a href="javascript:window.__xss = 3">Raw link</a><svg onload="window.__xss = 4"></svg><iframe src="https://example.com/frame"></iframe>',
     '',
-    '[VB link](vbscript:msgbox%281%29), [Tab link](java&#x09;script:alert%281%29), [Empty link](), []() and a note[^1].',
+    '[VB link](vbscript:msgbox%281%29), [Tab link](java&#x09;script:alert%281%29), [Empty link](), [Space link](< >), []() and a [Protocol link](//example.com/x) and a note[^1].',
     '',
     '[^1]: The footnote.',
   ].join('\n')
@@ -1125,8 +1125,11 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   await expect(body.getByText('Empty link', { exact: true })).toBeVisible()
   await expect(body.locator('a:not([href]), a[href=""]')).toHaveCount(0)
   await expect(body.getByRole('link', { name: 'Empty link' })).toHaveCount(0)
+  await expect(body.getByText('Space link', { exact: true })).toBeVisible()
+  await expect(body.getByRole('link', { name: 'Space link' })).toHaveCount(0)
   // A link leaves the app without telling the site where it came from or a handle on this window.
-  for (const link of await body.locator('a[href^="http"], a[href^="mailto:"]').all()) await expect(link).toHaveAttribute('rel', 'noreferrer noopener')
+  for (const link of await body.locator('a[href^="http"], a[href^="mailto:"], a[href^="//"]').all()) await expect(link).toHaveAttribute('rel', 'noreferrer noopener')
+  await expect(body.getByRole('link', { name: 'Protocol link' })).toHaveAttribute('rel', 'noreferrer noopener')
   await expect(body.getByRole('link', { name: 'Relative link' })).not.toHaveAttribute('rel')
   await expect(body.locator('script, svg, iframe, img, b')).toHaveCount(0)
   // Two messages on one page must not repeat an id, so Markdown adds none (footnotes and headings would).

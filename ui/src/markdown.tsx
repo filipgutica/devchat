@@ -14,7 +14,7 @@ const allowedProtocols = new Set(['http:', 'https:', 'mailto:'])
  */
 function linkUrl(given: string) {
   const url = defaultUrlTransform(given)
-  if (!url.trim() || (url.startsWith('#') && !url.startsWith('#/'))) return undefined
+  if (isBlank(url) || (url.startsWith('#') && !url.startsWith('#/'))) return undefined
   try {
     const parsed = new URL(url, 'https://example.com')
     return allowedProtocols.has(parsed.protocol) ? url : undefined
@@ -22,6 +22,18 @@ function linkUrl(given: string) {
     return undefined
   }
 }
+
+/** Markdown percent-encodes a URL's spaces, so `< >` arrives as `%20`. */
+function isBlank(url: string) {
+  try {
+    return !decodeURI(url).trim()
+  } catch {
+    return !url.trim()
+  }
+}
+
+/** A link to another origin: a scheme, or protocol-relative `//host`. */
+const leavesApp = (href: string) => /^((https?|mailto):|\/\/)/i.test(href)
 
 const hasAlt = (node: Element) => node.children.some((child) => child.type === 'element' && child.tagName === 'img' && Boolean(child.properties.alt))
 
@@ -81,7 +93,7 @@ const components = {
   // A link that leaves the app sends no referrer and gets no handle on this window.
   a: ({ node, href, children, ...props }) => !href
     ? <span>{children}</span>
-    : <a href={href} rel={/^(https?|mailto):/i.test(href) ? 'noreferrer noopener' : undefined} {...props}>{node && node.children.map(itemText).join('').trim() === '' && !hasAlt(node) ? href : children}</a>,
+    : <a href={href} rel={leavesApp(href) ? 'noreferrer noopener' : undefined} {...props}>{node && node.children.map(itemText).join('').trim() === '' && !hasAlt(node) ? href : children}</a>,
   // No images: a picture's alt text stands in for it, so a linked badge still names its link.
   img: ({ alt }) => alt || null,
   h1: ({ node: _node, ...props }) => <h2 {...props} />,
