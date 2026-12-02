@@ -1341,7 +1341,6 @@ test('A retry whose receipt names an activated root that is gone is stale: it po
   const candidate = await host.postRecord(channel, c.existing!.text, c.existing!.labels)
   const body = { kind: 'guide-edit', rid: uiRid(), channel, target: a, act: c.request.act, text: c.text }
   assert.equal((await host.write(body)).status, 500)
-  assert.equal((await host.owner.posted(`app:${body.rid}`)).text, `Edited to ${b} by activating ${candidate.id} at act 1.`)
   // The client deletes the candidate it posted, which the edit had activated; the browser retries.
   assert.equal((await host.asClient(`/messages/${candidate.id}/delete`, { method: 'POST', body: {} })).status, 200)
   const retry = await host.write(body)
@@ -1350,6 +1349,8 @@ test('A retry whose receipt names an activated root that is gone is stale: it po
   assert.equal(retry.json<GuideWriteBody>().record?.labels.rid, a)
   assert.deepEqual(await host.roots(channel, b), [])
   assert.deepEqual(await host.labelsOf(channel, a), c.edited.labels)
+  // The receipt named the root the edit activated.
+  assert.equal((await host.owner.posted(`app:${body.rid}`)).text, `Edited to ${b} by activating ${candidate.id} at act 1.`)
 })
 
 test('An edit that a client capture races during its receipt answers stale with both records, never 201', async (t) => {
