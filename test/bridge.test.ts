@@ -1010,6 +1010,31 @@ test('A read page whose earlierPosition is not its oldest message proves nothing
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
 })
 
+test('A read over pages with gaps in their positions, as T3 numbers a messages view among hidden activity items, finds an older try', async (t) => {
+  const host = await startHost(t, { pageSize: 2 })
+  await host.bridge().run()
+  const threadId = await host.coordinatorThread('2026-12-02')
+  // Another thread's items take positions in between, as activity items do in T3's visible index.
+  const other = await host.coordinatorThread('2026-12-01')
+  const activity = () => host.fake.post(other, 'assistant', 'tool call')
+  activity()
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its answer is lost.' })
+  host.fake.failNext({ kind: 'lost' })
+  const bridge = host.bridge()
+  await bridge.run()
+  for (const text of ['On it.', 'Still on it.', 'Done.']) {
+    activity()
+    host.fake.post(threadId, 'assistant', text)
+  }
+  const positions = host.fake.messages(threadId).map(({ position }) => position)
+  assert.ok(positions.some((position, index) => index > 0 && position - (positions[index - 1] ?? 0) > 1), `gaps: ${positions.join(',')}`)
+  host.fake.changeNamespace()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  await bridge.run()
+  assert.equal(host.fake.accepted.send, 1, 'found on an older page, not sent again')
+  assert.ok((await host.posted(ui(1))).labels.fwd)
+})
+
 test('A crash after Stop trying updates the Board, before the state file saves, reads given-up, asked for or not', async (t) => {
   let crash = false
   const host = await startHost(t, {
