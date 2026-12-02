@@ -184,5 +184,23 @@
         "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000007", "dest": "example/other" }
       }
     ]
+  },
+  {
+    "name": "a queue on a message the coordinator dropped reopens it",
+    "channel": "msg",
+    "steps": [
+      {
+        "post": { "text": "Archive last year's logs.", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "Dropped.", "labels": { "rid": "drop-6", "by": "coordinator", "kind": "drop" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project", "status": "dropped" }
+      },
+      {
+        "post": { "text": "Queued.", "labels": { "rid": "queue-5", "by": "coordinator", "kind": "queue" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000008" }
+      }
+    ]
   }
 ]

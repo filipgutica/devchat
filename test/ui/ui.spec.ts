@@ -670,7 +670,9 @@ test('Without the Clipboard API, as on the tailnet plain-http origin, Copy ID co
 })
 
 test('A repo name with % links and opens its channel; a malformed link shows not found', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Percent repo.', repo: 'example/100%done' })
+  // Ingest now refuses a repo name GitHub would not allow, but a release 1 board may hold one, so
+  // the owner writes the work item as the release 1 app did.
+  await host.owner.post('work', { id: 'app:work-1', text: 'Percent repo.', labels: { rid: 'work-1', by: 'laptop-claude', repo: 'example/100%done' } })
   await host.pass()
   await open(page, host)
   await page.getByRole('navigation', { name: 'Channels' }).getByRole('link', { name: '#100%done' }).click()

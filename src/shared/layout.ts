@@ -112,8 +112,9 @@ const reply = {
   root: rid,
   re: rid.optional(),
 }
-// The app refuses a `repo` off the allowlist, and a profile other than `coordinator` where only it
-// may write, at ingest (refused `repo`, `profile`); the schema checks the shape only.
+// At ingest the app refuses a `repo` that is no GitHub `<owner>/<repo>` name or whose owner is off
+// the allowlist (refused `repo`), and a profile other than `coordinator` where only it may write
+// (refused `profile`); the schema checks only that each field fits a label value.
 
 // Work-lane todos (`work: 1`) arrive in release 3; release 1 refuses the field.
 const todoIntent = z.strictObject({
