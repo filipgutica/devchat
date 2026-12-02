@@ -206,6 +206,8 @@ export const guideTextMax = 400
 export const fitsGuideText = (text: string) => text.length <= guideTextMax
 /** A Field Guide guidance ID: `mig.<n>` labels and the migration source list name records by it (§9). */
 export const fieldGuideId = z.string().regex(/^guidance:v1:[0-9a-f]{64}$/, 'A Field Guide ID is guidance:v1:<64 hex>')
+/** A guidance record's `rid`: `g-` and 32 lowercase hex characters, a captured and a migrated record alike (`guideRid` in `guide.ts`). */
+const guideRecordRid = z.string().regex(/^g-[0-9a-f]{32}$/, 'A guidance record rid is g-<32 hex>')
 /** A subject key, Field Guide's portable slug. The hook renders it, so it holds no markup (§6). */
 export const subjectKey = z.string().max(128).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'A subject is a lowercase slug')
 const day = z.string().refine(isCalendarDate, 'A date is YYYY-MM-DD')
@@ -238,7 +240,7 @@ const guidePrefixedLabels = [
   { prefix: 'mig.', key: z.string().regex(/^[1-9][0-9]{0,3}$/), value: fieldGuideId },
 ] as const
 const guideRecordFixedLabels = {
-  rid,
+  rid: guideRecordRid,
   state: z.enum(guideStates),
   // Unset reads as 0; every write that sets `state=active`, and every later lifecycle write, raises it by one (§2, §6).
   act: counter.optional(),
@@ -251,7 +253,7 @@ const guideRecordFixedLabels = {
     const subjects = value.split(',')
     return subjects.length <= 16 && new Set(subjects).size === subjects.length && subjects.every((subject) => subjectKey.safeParse(subject).success)
   }, 'linked is up to 16 distinct subject keys, comma-separated').optional(),
-  'superseded-by': rid.optional(),
+  'superseded-by': guideRecordRid.optional(),
   pin: z.literal('1').optional(),
   // The UI edit request that last wrote the record, so a retry of that request does not write it again.
   edit: uiRid.optional(),

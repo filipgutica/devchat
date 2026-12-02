@@ -2067,7 +2067,7 @@
       {
         "name": "a migrated, used, pinned record",
         "labels": {
-          "rid": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "rid": "g-f13244604b3ca5fb8e235ea96e8082f6",
           "state": "active",
           "act": "2",
           "subject": "release-notes",
@@ -2289,6 +2289,29 @@
           "created": "2026-12-01",
           "trigger.pre-commit": "1",
           "used.Laptop": "2026-12-01"
+        }
+      },
+      {
+        "name": "a rid that is a Field Guide ID: every record rid is g-<32 hex>, migrated records included",
+        "labels": {
+          "rid": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "state": "active",
+          "act": "1",
+          "subject": "release-notes",
+          "origin": "explicit",
+          "created": "2026-12-01"
+        }
+      },
+      {
+        "name": "a superseded-by that is not a record rid",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "superseded",
+          "act": "1",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "created": "2026-12-01",
+          "superseded-by": "todo-work-1"
         }
       }
     ]
