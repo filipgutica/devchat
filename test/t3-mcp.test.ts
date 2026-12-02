@@ -781,7 +781,7 @@ async function startApp(t: TestContext) {
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, bridge, every: 60_000 })
   t.after(() => loop.stop())
   const app = createApp({ version: '0.0.0', openBoard: () => handle, t3Status: bridge.status, ui: {
-    settings: { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443 }, guard: () => null, writer,
+    settings: { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443, allowlist: ['example'] }, guard: () => null, writer,
     t3: { status: bridge.status, access: connection.client.access, connect: connection.client.connect },
   } })
   app.listen(0, '127.0.0.1')

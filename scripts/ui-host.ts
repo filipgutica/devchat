@@ -173,7 +173,7 @@ export async function startUiHost({
   const app = createApp({
     version: 'dev', shell, writerStats: writer.stats, push, ...(bridge ? { t3Status: bridge.status } : {}),
     ui: {
-      settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake, loopbackAliases,
+      settings: { login, host, httpsPort: frontPort, allowlist }, guard: guard ? guardReason : undefined, writer, onWrite: wake, loopbackAliases,
       ...(bridge ? { bridge, t3: { status: bridge.status, access: 'auto' as const, connect } } : {}),
     },
   })

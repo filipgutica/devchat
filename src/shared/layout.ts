@@ -334,6 +334,11 @@ export const userWriteSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('resend'), rid: uiRid, delivery: uiRid }),
   // "Stop trying" for a delivery T3 refuses: no post; the record gets `undeliverable=given-up` and its thread goes on.
   z.strictObject({ kind: z.literal('stop'), rid: uiRid, delivery: uiRid }),
+  // The Guidance tab (D3.2): the user's writes on a guidance record, named by its channel and `rid`
+  // (`target`). `act` is the record's `act` as the UI showed it, null while unset; a pin carries none (§6).
+  z.strictObject({ kind: z.literal('guide-edit'), rid: uiRid, channel: guideChannel, target: guideRecordRid, act: counter.nullable(), text }),
+  z.strictObject({ kind: z.enum(['guide-retire', 'guide-undo']), rid: uiRid, channel: guideChannel, target: guideRecordRid, act: counter.nullable() }),
+  z.strictObject({ kind: z.literal('guide-pin'), rid: uiRid, channel: guideChannel, target: guideRecordRid, pin: z.union([z.literal(0), z.literal(1)]) }),
 ])
 
 /**
@@ -346,5 +351,7 @@ export function reactionText(react: Reaction, onAsk: boolean) {
 }
 
 export type UserWrite = z.infer<typeof userWriteSchema>
-/** A UI write the state writer makes as a post: every kind but `resend` and `stop`, which go to the bridge. */
-export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' | 'stop' }>
+/** A UI write on a guidance record: the app writes it in `guide/*`, as `fixtures/guide.json` gives. */
+export type GuideWrite = Extract<UserWrite, { kind: 'guide-edit' | 'guide-retire' | 'guide-undo' | 'guide-pin' }>
+/** A UI write the state writer makes as a post: every kind but `resend` and `stop`, which go to the bridge, and the guidance writes. */
+export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' | 'stop' } | GuideWrite>
