@@ -8,5 +8,8 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? 'github' : 'list',
   timeout: 60_000,
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'webkit-phone', grep: /@composer/, use: { ...devices['iPhone 15'], browserName: 'webkit' } },
+  ],
 })
