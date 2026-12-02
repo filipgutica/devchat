@@ -15,6 +15,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
   const requests = new Map<string, string>()
   const calls = { launch: 0, send: 0, read: 0, status: 0 }
   const accepted = { launch: 0, send: 0 }
+  /** Each launch T3 performed, as it was asked for: the project, the title, and the first message. */
+  const launched: { threadId: string; projectId: string; title: string; message: string }[] = []
   let namespace = 1
   /** Thread IDs count launches, so a deleted thread's ID is never used again. */
   let launches = 0
@@ -53,7 +55,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
   }
 
   const port: T3Port = {
-    async launch({ title, message, clientRequestId }) {
+    async launch({ title, projectId, message, clientRequestId }) {
       calls.launch += 1
       const failed = failure()
       if (failed && failed.kind !== 'lost') throw thrown(failed)
@@ -63,6 +65,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
         const id = `thread-${launches}`
         threads.set(id, [])
         add(id, 'user', `${title}\n${message}`)
+        launched.push({ threadId: id, projectId, title, message })
         return id
       })
       if (failed) throw thrown(failed)
@@ -100,6 +103,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     port,
     calls,
     accepted,
+    launched,
     /** Every message of a thread, oldest first. */
     messages: (threadId: string) => [...(threads.get(threadId) ?? [])],
     /** A message from the thread's agent, or another sender, in a thread. */

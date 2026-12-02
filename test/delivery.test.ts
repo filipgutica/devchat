@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { board, type Board, type MessageView } from '@vercel/board'
+import { board, type Board } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
 import { attemptLine, deliveryLabelsSchema, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
 import { parseDeliveryId } from '../src/shared/layout.ts'
 import { startBoardServer } from '../src/testing/index.ts'
+import { referenceVerify } from './reference-verify.ts'
 
 const labels = z.record(z.string(), z.string())
 const post = z.object({ channel: z.string().optional(), parent: z.string().optional(), id: z.string(), text: z.string(), labels })
@@ -59,64 +60,6 @@ test('delivery.json: delivery IDs parse as the fixture says, and one parser serv
 })
 
 type Case = typeof fixture.verify[number]
-type Request = (path: string) => Promise<{ status?: number | undefined; body: string }>
-
-/**
- * `devchat msg verify` as `docs/layout.md` specifies it, read as the tailnet login: the reference
- * the fixture's expectations are checked against. filip-stack's client implements it.
- */
-async function referenceVerify(request: Request, { delivery, thread, outbox, claimed, resume }: Case) {
-  const get = async <T>(path: string) => {
-    const response = await request(path)
-    assert.equal(response.status, 200, `${path}: ${response.body}`)
-    return JSON.parse(response.body) as T
-  }
-  type Threads = { threads: { message: MessageView }[] }
-  const roots = async (channel: string, rid: string) => (await get<Threads>(`/threads?channel=${encodeURIComponent(channel)}&label=${encodeURIComponent(`rid=${rid}`)}`))
-    .threads.map(({ message }) => message).filter((message) => message.re === null && !message.deleted && message.labels.rid === rid)
-  const fail = (reason: string) => ({ exit: 1, reason })
-
-  if (thread === null) return fail('no-thread')
-  const records = await roots('out', delivery)
-  const [record] = records
-  if (records.length !== 1 || !record || record.channel !== 'out') return fail('unknown')
-  if (record.labels.to !== thread) return fail('other-thread')
-  if (record.labels.done === '1') return fail('done')
-  if (outbox === 'queued' || outbox === 'sent') return fail('ack-pending')
-  if (claimed && !resume) return fail('claimed')
-  const { kind, nonce } = record.labels
-  if (kind === 'summary') return { exit: 0, prints: { delivery, kind, nonce: nonce ?? '', line: record.text } }
-
-  const root = [...await roots('work', record.labels.root ?? ''), ...await roots('msg', record.labels.root ?? '')][0]
-  if (!root) return fail('src')
-  // Every reply, a small page at a time: a label query finds a thread by its root and latest reply only.
-  const replies: MessageView[] = []
-  for (let after = root.id; ;) {
-    const page = await get<{ replies: MessageView[] }>(`/messages/${root.id}?after=${after}&limit=2`)
-    if (page.replies.length === 0) break
-    replies.push(...page.replies)
-    after = page.replies.at(-1)?.id ?? after
-  }
-  const live = [root, ...replies].filter(({ deleted }) => !deleted)
-  const src = live.find(({ labels }) => labels.rid === record.labels.src)
-  const srcOk = src !== undefined && src.labels.by === 'user'
-    && (kind === 'order' ? src === root && root.channel === 'msg' && src.labels.kind === undefined : src !== root && src.labels.kind === 'answer')
-  if (!srcOk) return fail('src')
-  const ask = record.labels.re === undefined ? undefined : replies.find(({ labels }) => labels.rid === record.labels.re)
-  if (record.labels.re !== undefined && ask?.labels.kind !== 'ask') return fail('src')
-  const routing = Object.fromEntries(['repo', 'machine', 'env', 'thread', 'dest'].flatMap((key) => {
-    const value = record.labels[key]
-    return value === undefined ? [] : [[key, value]]
-  }))
-  return {
-    exit: 0,
-    prints: {
-      delivery, kind: kind ?? '', nonce: nonce ?? '', root: root.labels.rid ?? '', ...routing,
-      ...(ask ? { re: ask.labels.rid ?? '', ask: ask.text } : {}),
-      user: src.text,
-    },
-  }
-}
 
 /** Writes `posts` as the owner, a reply under the post whose client ID `parent` names. */
 async function seed(handle: Board, posts: Case['posts']) {
