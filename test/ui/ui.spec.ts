@@ -1,11 +1,16 @@
 import type { MessageView } from '@vercel/board'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import type { UiHost } from '../../scripts/ui-host.ts'
 import { agent, expect, open, test } from './fixtures.ts'
 
 /** Thread or message rows, excluding day dividers. */
 const rows = (page: Page, list: string) => page.getByRole('list', { name: list, exact: true }).locator(':scope > li:not(.day)')
 const composer = (page: Page, label: string) => page.getByRole('textbox', { name: label, exact: true })
+
+async function expectDraft(field: Locator, text: string) {
+  if (text === '') await expect(field.locator('.cm-placeholder')).toBeVisible()
+  else await expect.poll(() => field.locator('.cm-line').evaluateAll((lines) => lines.map((line) => line.textContent).join('\n'))).toBe(text)
+}
 
 /** Every live post the app wrote in a board channel. */
 async function posts(host: UiHost, channel: 'todos' | 'work') {
@@ -91,7 +96,7 @@ test('The composer adds a todo or a work item to the channel in view, saved by t
   await composer(page, 'New todo in #one').fill('Check the release notes.')
   await composer(page, 'New todo in #one').press('Enter')
   await expect(rows(page, 'Open todos in #one').filter({ hasText: 'Check the release notes.' })).toHaveCount(1)
-  await expect(composer(page, 'New todo in #one')).toHaveValue('')
+  await expectDraft(composer(page, 'New todo in #one'), '')
   await expect(composer(page, 'New todo in #one')).toBeFocused()
   await expect(page.getByRole('status').filter({ hasText: 'Saved to the board' })).toBeAttached()
   await expect(saved).toBeVisible()
@@ -116,6 +121,165 @@ test('The composer adds a todo or a work item to the channel in view, saved by t
   const work = await posts(host, 'work')
   expect(work.find((post) => post.text === 'Cut release 0.2.')?.labels).toMatchObject({ by: 'user', repo: 'example/one' })
   expect(work.find((post) => post.text === 'Global item.')?.labels.repo).toBeUndefined()
+})
+
+test('The composer sends literal Markdown and lets Shift+Enter and IME finish editing', { tag: '@composer' }, async ({ page, host }) => {
+  await open(page, host, '#/global')
+  const field = composer(page, 'New todo in #global')
+  await field.fill('  ')
+  await field.press('Enter')
+  expect(host.writes).toHaveLength(0)
+
+  await field.fill('_ ~ * [brackets] <b>')
+  await field.press('End')
+  await field.press('Shift+Enter')
+  await page.keyboard.insertText('```text\n  raw * code\n```')
+  const original = '_ ~ * [brackets] <b>\n```text\n  raw * code\n```'
+  await expect(field.locator('.md-fence')).toHaveCount(3)
+
+  // An Enter used to confirm IME text must leave the draft available for a subsequent Enter.
+  const imeCanHandleEnter = await field.evaluate((element) => element.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', isComposing: true, bubbles: true, cancelable: true,
+  })))
+  expect(imeCanHandleEnter).toBe(true)
+  expect(host.writes).toHaveLength(0)
+  await field.press('Enter')
+  await expect(page.getByText('Saved to the board.')).toBeVisible()
+  expect(JSON.parse(host.writes[0]!)).toMatchObject({ text: original })
+  expect((await posts(host, 'todos')).map((post) => post.text)).toEqual([original])
+  await expect(field).toBeFocused()
+  await expect(field.locator('.cm-placeholder')).toBeVisible()
+})
+
+test('Formatting follows focus and draft text, and a phone waits for Aa', { tag: '@composer' }, async ({ page, host, isMobile }) => {
+  await open(page, host, '#/global')
+  const field = composer(page, 'New todo in #global')
+  const row = page.getByRole('group', { name: 'Formatting' })
+  const toggle = page.getByRole('button', { name: 'Formatting', exact: true })
+  const outside = page.getByRole('tab', { name: 'Todos' })
+
+  await expect(row).toBeHidden()
+  await expect(toggle).toBeHidden()
+  await field.focus()
+  if (isMobile) {
+    await expect(row).toBeHidden()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.tap()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(row).toHaveAttribute('id', (await toggle.getAttribute('aria-controls'))!)
+  }
+  await expect(row).toBeVisible()
+  await row.getByRole('button', { name: 'Bold' }).focus()
+  await expect(row).toBeVisible()
+  await outside.focus()
+  await expect(row).toBeHidden()
+  await field.focus()
+  if (isMobile) {
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.tap()
+  }
+  await field.fill('Keep formatting available')
+  await outside.focus()
+  await expect(row).toBeVisible()
+})
+
+test('The composer formats the selection and cursor, and locks formatting until the send settles', { tag: '@composer' }, async ({ page, host, isMobile }) => {
+  await open(page, host, '#/global')
+  const field = composer(page, 'New todo in #global')
+  const row = page.getByRole('group', { name: 'Formatting' })
+  await field.focus()
+  if (isMobile) await page.getByRole('button', { name: 'Formatting', exact: true }).tap()
+  const bold = row.getByRole('button', { name: 'Bold' })
+  const italic = row.getByRole('button', { name: 'Italic' })
+  const boldShortcut = (await bold.getAttribute('aria-keyshortcuts'))!
+  const italicShortcut = (await italic.getAttribute('aria-keyshortcuts'))!
+  expect(boldShortcut).toMatch(/^(Control|Meta)\+B$/)
+  expect(italicShortcut).toMatch(/^(Control|Meta)\+I$/)
+  const selectAll = boldShortcut.replace('+B', '+A')
+  async function clearDraft() {
+    await field.press(selectAll)
+    await field.press('Delete')
+    await expectDraft(field, '')
+  }
+
+  for (const [label, wrapped, empty] of [
+    ['Bold', '**word**', '****'],
+    ['Italic', '*word*', '**'],
+    ['Code', '`word`', '``'],
+    ['Code block', '```\nword\n```', '```\n\n```'],
+    ['List', '- word', '- '],
+    ['Link', '[word]()', '[]()'],
+  ] as const) {
+    const button = row.getByRole('button', { name: label, exact: true })
+    await field.fill('word')
+    await field.press('Home')
+    await field.press('Shift+End')
+    if (isMobile) await button.tap()
+    else await button.click()
+    await expectDraft(field, wrapped)
+    await expect(field).toBeFocused()
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('word')
+
+    await clearDraft()
+    await button.focus()
+    await button.press('Enter')
+    await expectDraft(field, empty)
+    await expect(field).toBeFocused()
+    await field.pressSequentially('word')
+    await expectDraft(field, wrapped)
+    await clearDraft()
+  }
+
+  await field.fill('sample')
+  await field.press('Home')
+  await field.press('Shift+End')
+  await field.press(boldShortcut)
+  await expectDraft(field, '**sample**')
+  await expect(field.locator('.md-strong:not(.mk)')).toHaveText('sample')
+  await clearDraft()
+  await field.press(italicShortcut)
+  await expectDraft(field, '**')
+  await page.keyboard.insertText('sample')
+  await expectDraft(field, '*sample*')
+  await expect(field.locator('.md-em:not(.mk)')).toHaveText('sample')
+
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/ui/posts', async (route) => {
+    await held
+    await route.continue()
+  })
+  await field.press('Enter')
+  try {
+    await expect(field).toHaveAttribute('aria-readonly', 'true')
+    await expect(field).toBeFocused()
+    await expect(row.getByRole('button')).toHaveCount(6)
+    for (const button of await row.getByRole('button').all()) await expect(button).toBeDisabled()
+    await field.press(boldShortcut)
+    await field.press(italicShortcut)
+    await field.press('Shift+Enter')
+    await field.press('Enter')
+    await expectDraft(field, '*sample*')
+  } finally {
+    release()
+  }
+  await expect(field.locator('.cm-placeholder')).toBeVisible()
+  await expect(bold).toBeEnabled()
+  await expect(field).toBeFocused()
+  expect(host.writes).toHaveLength(1)
+})
+
+test('The composer cancels a dropped file without editing the draft', { tag: '@composer' }, async ({ page, host }) => {
+  await open(page, host, '#/global')
+  const field = composer(page, 'New todo in #global')
+  await field.fill('Keep this')
+  const dropCanceled = await field.evaluate((element) => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['file text'], 'note.txt', { type: 'text/plain' }))
+    return !element.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
+  })
+  expect(dropCanceled).toBe(true)
+  await expectDraft(field, 'Keep this')
 })
 
 test('An answer goes under the work item with re set to the question the pane showed', async ({ page, host }) => {
@@ -196,14 +360,14 @@ test('A retry after a dropped answer resends the same rid and body, and the boar
   await composer(page, 'New todo in #global').fill('Back up the photos.')
   await composer(page, 'New todo in #global').press('Enter')
   await expect(page.getByText("Not sent: devchat can't be reached. Your text is kept; retry when it's back.")).toBeVisible()
-  await expect(composer(page, 'New todo in #global')).toHaveValue('Back up the photos.')
+  await expectDraft(composer(page, 'New todo in #global'), 'Back up the photos.')
   await expect(composer(page, 'New todo in #global')).toHaveAttribute('aria-invalid', 'true')
 
   // Retry resends what was sent; a note typed meanwhile stays in the field.
   await composer(page, 'New todo in #global').fill('Back up the photos, and the videos.')
   await page.getByRole('button', { name: 'Retry' }).click()
   await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
-  await expect(composer(page, 'New todo in #global')).toHaveValue('Back up the photos, and the videos.')
+  await expectDraft(composer(page, 'New todo in #global'), 'Back up the photos, and the videos.')
   expect((await posts(host, 'todos')).filter((post) => post.text === 'Back up the photos.')).toHaveLength(1)
   expect(host.writes).toHaveLength(2)
   expect(host.writes[1]).toBe(host.writes[0])
@@ -230,7 +394,7 @@ test('An edited draft never takes the rid of an unconfirmed write: it waits unti
   expect((await posts(host, 'todos')).map((post) => post.text).sort()).toEqual(['First text.', 'Second text.'])
 })
 
-test('A 409 says an earlier send may be on the board, keeps the text, and the next send takes a new rid', async ({ page, host }) => {
+test('A 409 says an earlier send may be on the board, keeps the text, and the next send takes a new rid', { tag: '@composer' }, async ({ page, host }) => {
   await open(page, host, '#/global')
   let conflict = true
   await page.route('**/api/ui/posts', async (route) => {
@@ -241,7 +405,7 @@ test('A 409 says an earlier send may be on the board, keeps the text, and the ne
   await composer(page, 'New todo in #global').fill('Only once.')
   await composer(page, 'New todo in #global').press('Enter')
   await expect(page.getByText('Not saved: an earlier send of this message may already be on the board. Check the thread, then send again.')).toBeVisible()
-  await expect(composer(page, 'New todo in #global')).toHaveValue('Only once.')
+  await expectDraft(composer(page, 'New todo in #global'), 'Only once.')
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
 
   await composer(page, 'New todo in #global').press('Enter')
@@ -264,7 +428,7 @@ test('Each tab keeps its own unconfirmed write: a work item sent meanwhile takes
   await expect(page.locator('.field-error')).toHaveCount(0)
 
   await page.getByRole('tab', { name: 'Todos' }).click()
-  await expect(composer(page, 'New todo in #global')).toHaveValue('Todo text.')
+  await expectDraft(composer(page, 'New todo in #global'), 'Todo text.')
   await page.getByRole('button', { name: 'Retry' }).click()
   await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
   const sent = host.writes.map((body) => JSON.parse(body) as { rid: string; kind: string; text: string })
@@ -286,7 +450,7 @@ test('Leaving a channel keeps its unconfirmed write: back there, Retry resends t
   await nav.getByRole('link', { name: /Needs you/ }).click()
   await expect(page.getByRole('heading', { name: 'Needs you', level: 1 })).toBeVisible()
   await page.getByRole('navigation', { name: 'Channels' }).getByRole('link', { name: '#global' }).click()
-  await expect(composer(page, 'New todo in #global')).toHaveValue('Keep me.')
+  await expectDraft(composer(page, 'New todo in #global'), 'Keep me.')
   await page.getByRole('button', { name: 'Retry' }).click()
   await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
   expect(host.writes).toHaveLength(2)
@@ -311,19 +475,19 @@ test('Closing a thread keeps its unconfirmed answer: reopened, Retry resends it,
   // The board kept the answer even though its response was lost, so reopen it from the disclosure.
   await page.locator('.answered summary').click()
   await page.getByRole('list', { name: 'You answered' }).getByRole('link', { name: 'Ship the exporter.' }).click()
-  await expect(field).toHaveValue('Use 8443.')
+  await expectDraft(field, 'Use 8443.')
   // The draft changes before the retry: it stays, bound to the question it was written for.
   await field.fill('Use 8443, or 9443.')
   await pane.getByRole('button', { name: 'Retry' }).click()
   await expect(pane.getByText('The question you were answering is no longer open. Your reply is kept.')).toBeVisible()
-  await expect(field).toHaveValue('Use 8443, or 9443.')
+  await expectDraft(field, 'Use 8443, or 9443.')
   await field.press('Enter')
   expect(host.writes).toHaveLength(2)
   expect(host.writes[1]).toBe(host.writes[0])
   expect((await posts(host, 'work')).filter((post) => post.labels.kind === 'answer').map((post) => post.text)).toEqual(['Use 8443.'])
 })
 
-test('After a failed answer, a new question offers only Retry or Discard; answering it takes a new write', async ({ page, host }) => {
+test('After a failed answer, a new question offers only Retry or Discard; answering it takes a new write', { tag: '@composer' }, async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
@@ -529,7 +693,7 @@ test('A thread read from an older refresh that lands after a newer one is not ap
   await expect(pane.getByText('Later note.')).toBeVisible()
 })
 
-test('Retrying an answer to an earlier question keeps a newer draft, even one with the same text', async ({ page, host }) => {
+test('Retrying an answer to an earlier question keeps a newer draft, even one with the same text', { tag: '@composer' }, async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Ship today?' })
   await host.pass()
@@ -552,12 +716,12 @@ test('Retrying an answer to an earlier question keeps a newer draft, even one wi
   await pane.getByRole('button', { name: 'Retry' }).click()
   await expect(pane.getByRole('button', { name: 'Retry' })).toHaveCount(0)
   await expect(pane.locator('.composer-hint')).toContainText('Saved to the board.')
-  await expect(field).toHaveValue('Yes.')
+  await expectDraft(field, 'Yes.')
   expect(host.writes).toHaveLength(1)
   expect(JSON.parse(host.writes[0]!)).toMatchObject({ re: 'ask-1', text: 'Yes.' })
 })
 
-test('Send stays locked until the confirmed draft is cleared, even while the read after it is held', async ({ page, host }) => {
+test('Send stays locked until the confirmed draft is cleared, even while the read after it is held', { tag: '@composer' }, async ({ page, host }) => {
   await open(page, host, '#/global')
   let release = () => {}
   const held = new Promise<void>((resolve) => { release = resolve })
@@ -570,7 +734,7 @@ test('Send stays locked until the confirmed draft is cleared, even while the rea
   hold = true
   await composer(page, 'New todo in #global').press('Enter')
   await expect.poll(() => host.writes.length).toBe(1)
-  await expect(composer(page, 'New todo in #global')).toHaveValue('')
+  await expectDraft(composer(page, 'New todo in #global'), '')
   await composer(page, 'New todo in #global').press('Enter')
   await page.getByRole('button', { name: 'Send' }).click()
   hold = false
@@ -580,7 +744,7 @@ test('Send stays locked until the confirmed draft is cleared, even while the rea
   expect((await posts(host, 'todos')).map((post) => post.text)).toEqual(['Save me once.'])
 })
 
-test('A reply stays bound to the question it started under: a new question blocks sending until the user answers it', async ({ page, host }) => {
+test('A reply stays bound to the question it started under: a new question blocks sending until the user answers it', { tag: '@composer' }, async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
@@ -597,13 +761,13 @@ test('A reply stays bound to the question it started under: a new question block
   await expect(page.getByText('A new question arrived: “Which host?” Your reply is kept.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
   await field.press('Enter')
-  await expect(field).toHaveValue('Use 8443.')
+  await expectDraft(field, 'Use 8443.')
   expect(host.writes).toHaveLength(0)
 
   await page.getByRole('button', { name: 'Answer this question' }).click()
   await field.fill('Use 8443 on the edge host.')
   await field.press('Enter')
-  await expect(field).toHaveValue('')
+  await expectDraft(field, '')
   expect(host.writes).toHaveLength(1)
   const answer = (await posts(host, 'work')).find((post) => post.labels.kind === 'answer')
   expect(answer?.labels).toMatchObject({ re: 'ask-2', by: 'user' })
@@ -707,13 +871,16 @@ test('A repo name with % links and opens its channel; a malformed link shows not
   }
 })
 
-test('Guarded text is refused with the guard\'s reason and never echoed, and nothing is saved', async ({ page, host }) => {
+test('Guarded text is refused with the guard\'s reason and never echoed, and nothing is saved', { tag: '@composer' }, async ({ page, host }) => {
   await open(page, host, '#/global')
   await composer(page, 'New todo in #global').fill('Set api_key=hunter2secret on the box.')
   await composer(page, 'New todo in #global').press('Enter')
   const error = page.locator('.field-error')
-  await expect(error).toHaveText('Not saved: the text guard refused this text (credential assignment). Remove that part and send again.')
-  await expect(composer(page, 'New todo in #global')).toHaveValue('Set api_key=hunter2secret on the box.')
+  const refusal = 'Not saved: the text guard refused this text (credential assignment). Remove that part and send again.'
+  await expect(error).toHaveText(refusal)
+  const field = composer(page, 'New todo in #global')
+  await expect(field).toHaveAccessibleErrorMessage(refusal)
+  await expectDraft(field, 'Set api_key=hunter2secret on the box.')
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
   expect(await posts(host, 'todos')).toEqual([])
 })
@@ -725,7 +892,7 @@ test.describe('without a guard', () => {
     await composer(page, 'New todo in #global').fill('Check the logs.')
     await composer(page, 'New todo in #global').press('Enter')
     await expect(page.locator('.field-error')).toHaveText("Not sent: devchat's text guard isn't loaded, so it refuses every write until the host is fixed. Your text is kept; retry then.")
-    await expect(composer(page, 'New todo in #global')).toHaveValue('Check the logs.')
+    await expectDraft(composer(page, 'New todo in #global'), 'Check the logs.')
     // A 503 proves nothing about the rid, so the write waits for Retry or Discard.
     await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Discard' })).toBeVisible()
@@ -733,7 +900,7 @@ test.describe('without a guard', () => {
   })
 })
 
-test('The page polls every 15 s; offline it says so, keeps what it shows, and disables sending', async ({ page, host }) => {
+test('The page polls every 15 s; offline it says so, keeps what it shows, and disables sending', { tag: '@composer' }, async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Already here.' })
   await host.pass()
   await page.clock.install()
@@ -752,8 +919,14 @@ test('The page polls every 15 s; offline it says so, keeps what it shows, and di
   await page.clock.runFor(15_000)
   await expect(page.getByRole('status').filter({ hasText: "Offline: devchat can't be reached." })).toBeVisible()
   await expect(rows(page, 'Open todos in #global')).toHaveCount(2)
-  await expect(composer(page, 'New todo in #global')).toBeDisabled()
-  await expect(composer(page, 'New todo in #global')).toHaveValue('Draft while offline.')
+  const field = composer(page, 'New todo in #global')
+  await expect(field).toBeDisabled()
+  await expect(field).toHaveAttribute('contenteditable', 'false')
+  await expectDraft(field, 'Draft while offline.')
+  await expect(page.getByRole('button', { name: 'Formatting', exact: true, includeHidden: true })).toBeDisabled()
+  const formatButtons = page.getByRole('group', { name: 'Formatting', includeHidden: true }).getByRole('button', { includeHidden: true })
+  await expect(formatButtons).toHaveCount(6)
+  for (const button of await formatButtons.all()) await expect(button).toBeDisabled()
   await expect(page.getByText("Offline: devchat can't be reached. Sending comes back when it can.")).toBeVisible()
 
   host.setReachable(true)

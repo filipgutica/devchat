@@ -28,6 +28,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
           if (await collapsed.isVisible()) await collapsed.click()
           await expect(page.getByRole('list', { name: 'You answered' })).toBeVisible()
         }
+        if (screen.name === 'the thread pane with Markdown') {
+          const pane = page.locator('.thread-pane')
+          // A long draft scrolls inside the editor and must still be reachable by keyboard.
+          await pane.getByRole('textbox').fill('A **formatted** draft.\n'.repeat(14))
+          if (width <= 800) await pane.getByRole('button', { name: 'Formatting', exact: true }).click()
+        }
         if (screen.name === 'navigation drawer') {
           await page.getByRole('button', { name: 'Menu', exact: true }).click()
           await expect(page.getByRole('dialog', { name: 'devchat' })).toBeVisible()
@@ -51,15 +57,18 @@ test('The keyboard reaches every control in order, each with a visible focus rin
   await expect(avatar('desktop-codex')).toHaveText('CO')
   await page.locator('body').focus()
   const reached: string[] = []
-  for (let step = 0; step < 40; step++) {
+  for (let step = 0; step < 52; step++) {
     await page.keyboard.press('Tab')
+    // CodeMirror reflects focus on its editor wrapper after handling the native event.
+    const activeEditor = page.locator('.cm-editor:has(.cm-content:focus)')
+    if (await activeEditor.count()) await expect(activeEditor).toHaveClass(/\bcm-focused\b/)
     const focused = await page.evaluate(() => {
       const element = document.activeElement as HTMLElement | null
       if (!element || element === document.body) return null
       const style = getComputedStyle(element)
       // Fields show focus by their accent edge and inset line (components.md); the composer draws it on
       // its box. Light fields have no shadow at rest, so a shadow there is the focus line.
-      const field = element.matches('input, textarea') ? element.closest('.composer-box') ?? element : null
+      const field = element.matches('input, .cm-content') ? element.closest('.composer-box') ?? element : null
       // A stretched row link draws its ring on the row, so it outlines the whole target.
       const outlined = element.matches('.row-text') && element.parentElement ? getComputedStyle(element.parentElement) : style
       const ring = outlined.outlineStyle !== 'none' && parseFloat(outlined.outlineWidth) > 0
@@ -73,7 +82,7 @@ test('The keyboard reaches every control in order, each with a visible focus rin
     reached.push(focused.name)
   }
   for (const control of ['a:Skip to content', 'input:Search todos and work', 'a:Needs you2', 'a:#global', 'a:#devchat', 'tab:Work', 'a:Show resolved',
-    'textarea:New work item in #devchat', 'button:Send', 'separator:Resize thread panel', 'button:Resolve', 'button:Close thread', 'textarea:Answer desktop-claude', 'region:Table', 'a:release notes']) {
+    'textbox:New work item in #devchat', 'button:Send', 'button:Bold', 'button:Italic', 'button:Code', 'button:Code block', 'button:List', 'button:Link', 'separator:Resize thread panel', 'button:Resolve', 'button:Close thread', 'textbox:Answer desktop-claude', 'region:Table', 'a:release notes']) {
     expect(reached.some((name) => name.startsWith(control)), `${control} in ${reached.join(' | ')}`).toBe(true)
   }
 })

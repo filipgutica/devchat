@@ -21,8 +21,8 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
-      # The UI tests drive the built shell (pnpm verify builds it) in Chromium against a real local board.
-      - run: pnpm exec playwright install --with-deps chromium
+      # UI tests use the built shell and a local board. WebKit runs the phone composer cases.
+      - run: pnpm exec playwright install --with-deps chromium webkit
       - run: pnpm test:ui
 
   # Installs the packed package the way a host does, then runs the release 1 trust checks.

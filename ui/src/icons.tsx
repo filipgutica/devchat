@@ -8,10 +8,16 @@ export function IconSprite() {
       <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" /></symbol>
       <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></symbol>
       <symbol id="i-alert" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.5M8 10.8v.2" /></symbol>
+      <symbol id="i-bold" viewBox="0 0 16 16"><path d="M4.5 2.5h4a2.75 2.75 0 0 1 0 5.5h-4zM4.5 8h4.75a2.75 2.75 0 0 1 0 5.5H4.5z" /></symbol>
+      <symbol id="i-italic" viewBox="0 0 16 16"><path d="M7 2.5h5.5M3.5 13.5H9M9.75 2.5l-3.5 11" /></symbol>
+      <symbol id="i-code" viewBox="0 0 16 16"><path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5" /></symbol>
+      <symbol id="i-codeblock" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /><path d="M6.5 6l-2 2 2 2M9.5 6l2 2-2 2" /></symbol>
+      <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4.5h8M5.5 8h8M5.5 11.5h8M2.5 4.5h.01M2.5 8h.01M2.5 11.5h.01" /></symbol>
+      <symbol id="i-link" viewBox="0 0 16 16"><path d="M6.8 9.2a2.5 2.5 0 0 0 3.5 0l2.2-2.2a2.5 2.5 0 0 0-3.5-3.5l-.8.8M9.2 6.8a2.5 2.5 0 0 0-3.5 0L3.5 9a2.5 2.5 0 0 0 3.5 3.5l.8-.8" /></symbol>
     </svg>
   )
 }
 
-export const Icon = ({ name }: { name: 'send' | 'check' | 'close' | 'search' | 'menu' | 'alert' }) => (
+export const Icon = ({ name }: { name: 'send' | 'check' | 'close' | 'search' | 'menu' | 'alert' | 'bold' | 'italic' | 'code' | 'codeblock' | 'list' | 'link' }) => (
   <svg className="icon" aria-hidden="true"><use href={`#i-${name}`} /></svg>
 )

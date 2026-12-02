@@ -1,8 +1,9 @@
 import { Button } from '@ui-sdk/react/button'
-import { useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { UserWrite } from '../../src/shared/layout.ts'
 import { newRid, type Draft } from './api.ts'
 import { attemptWrite, readComposer, updateComposer, useComposerState, type ComposerState, type PendingWrite } from './composer-store.ts'
+import { formats, useComposerEditor } from './editor.ts'
 import { Icon } from './icons.tsx'
 
 /** The question a reply answers now: the post `turn` names while `ask=open`. */
@@ -26,6 +27,9 @@ type ComposerProps = {
 
 const offlineHint = "Offline: devchat can't be reached. Sending comes back when it can."
 const blockedByPending = 'Not sent: the earlier text may already be on the board. Retry it, or discard it to send this text.'
+const shortcutModifier = /Mac|iPhone|iPad|iPod/.test(navigator.platform) || /iPhone|iPad|iPod/.test(navigator.userAgent)
+  ? 'Meta'
+  : 'Control'
 
 /**
  * One auto-growing field with an inline send button and a hint (components.md, Composer). Enter
@@ -40,7 +44,8 @@ export function Composer({ storeKey, label, hint, offline, toDraft, question, on
   const { text, bound, status, pending } = useComposerState(storeKey)
   /** Set after the board confirms this composer's write, and cleared once the user types again (§12). */
   const [saved, setSaved] = useState(false)
-  const field = useRef<HTMLTextAreaElement>(null)
+  const [focused, setFocused] = useState(false)
+  const [formatsOpen, setFormatsOpen] = useState(false)
   const update = (change: (state: ComposerState) => Partial<ComposerState>) => updateComposer(storeKey, change)
 
   const busy = status.status === 'busy'
@@ -50,6 +55,30 @@ export function Composer({ storeKey, label, hint, offline, toDraft, question, on
   // Not while this draft is in flight: a read can show its own answer before the board confirms it.
   const moved = !busy && hasDraft && bound !== null && bound.rid !== question?.rid
   const shownHint = offline ? offlineHint : [saved && 'Saved to the board.', hint].filter(Boolean).join(' ')
+  const active = focused || text !== ''
+  const formatRowId = `${id}-formatting`
+  const { mount, editor } = useComposerEditor({
+    text,
+    label,
+    busy,
+    offline,
+    describedBy: [moved && `${id}-moved`, shownHint && `${id}-hint`].filter(Boolean).join(' '),
+    errorId: error ? `${id}-error` : '',
+    onChange(next) {
+      setSaved(false)
+      // A new draft binds to the question in view; an emptied one lets go.
+      update((current) => ({
+        text: next,
+        revision: current.revision + 1,
+        bound: next.trim() === '' ? null : current.bound ?? { rid: question?.rid },
+      }))
+    },
+    onSend: send,
+  })
+
+  useEffect(() => {
+    if (!active) setFormatsOpen(false)
+  }, [active])
 
   async function attempt(write: PendingWrite) {
     // One change clears the confirmed draft and ends the busy state, so Send can't resend it. A draft
@@ -57,21 +86,21 @@ export function Composer({ storeKey, label, hint, offline, toDraft, question, on
     const confirmed = await attemptWrite(storeKey, write, (current) => (current.revision === write.revision ? { text: '', bound: null } : {}))
     if (!confirmed) return
     setSaved(true)
-    field.current?.focus()
+    editor.current?.focus()
     void onSaved()
   }
 
   function send() {
     const current = readComposer(storeKey)
-    if (current.status.status === 'busy' || offline || !hasDraft) return
+    if (current.status.status === 'busy' || offline || current.text.trim() === '') return
     // Nothing new is sent past an unconfirmed write: the user retries or discards it first.
     if (current.pending) {
-      if (current.pending.text !== text) update(() => ({ status: { status: 'error', message: blockedByPending, retry: true } }))
+      if (current.pending.text !== current.text) update(() => ({ status: { status: 'error', message: blockedByPending, retry: true } }))
       return
     }
-    if (moved) return
-    const re = bound ? bound.rid : question?.rid
-    const write: PendingWrite = Object.freeze({ text, revision: readComposer(storeKey).revision, body: Object.freeze({ ...toDraft(text, re), rid: newRid() } as UserWrite) })
+    if (current.bound && current.bound.rid !== question?.rid) return
+    const re = current.bound ? current.bound.rid : question?.rid
+    const write: PendingWrite = Object.freeze({ text: current.text, revision: current.revision, body: Object.freeze({ ...toDraft(current.text, re), rid: newRid() } as UserWrite) })
     update(() => ({ pending: write }))
     void attempt(write)
   }
@@ -83,45 +112,51 @@ export function Composer({ storeKey, label, hint, offline, toDraft, question, on
 
   function discard() {
     update(() => ({ pending: null, status: { status: 'idle' } }))
-    field.current?.focus()
-  }
-
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
-    event.preventDefault()
-    send()
+    editor.current?.focus()
   }
 
   return (
-    <div className="composer">
-      <label className="sr-only" htmlFor={`${id}-field`}>{label}</label>
+    <div
+      className={active ? 'composer is-active' : 'composer'}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocused(false)
+      }}
+    >
       <div className="composer-box">
-        <textarea
-          ref={field}
-          id={`${id}-field`}
-          rows={1}
-          placeholder={label}
-          value={text}
-          readOnly={busy}
+        <div className="md-field" ref={mount} />
+        <button
+          className="quiet-action format-toggle"
+          type="button"
+          aria-label="Formatting"
+          aria-expanded={active && formatsOpen}
+          aria-controls={formatRowId}
           disabled={offline}
-          aria-describedby={[moved && `${id}-moved`, shownHint && `${id}-hint`].filter(Boolean).join(' ') || undefined}
-          aria-invalid={error ? 'true' : undefined}
-          aria-errormessage={error ? `${id}-error` : undefined}
-          onChange={(event) => {
-            const next = event.target.value
-            setSaved(false)
-            // A new draft binds to the question in view; an emptied one lets go.
-            update((current) => ({
-              text: next,
-              revision: current.revision + 1,
-              bound: next.trim() === '' ? null : current.bound ?? { rid: question?.rid },
-            }))
-          }}
-          onKeyDown={onKeyDown}
-        />
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setFormatsOpen((open) => !open)}
+        >
+          <span aria-hidden="true">Aa</span>
+        </button>
         <Button data-size="sm" data-icon-only aria-label="Send" aria-busy={busy ? 'true' : undefined} disabled={offline || busy || moved} onClick={send}>
           <Icon name="send" />
         </Button>
+      </div>
+      <div className="format-row" id={formatRowId} role="group" aria-label="Formatting">
+        {formats.map((format) => (
+          <button
+            key={format.icon}
+            className="quiet-action"
+            type="button"
+            aria-label={format.label}
+            aria-keyshortcuts={'shortcut' in format ? `${shortcutModifier}+${format.shortcut.toUpperCase()}` : undefined}
+            disabled={offline || busy}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => editor.current?.format(format)}
+          >
+            <Icon name={format.icon} />
+          </button>
+        ))}
+        <span className="format-hint">Markdown</span>
       </div>
       {moved && (
         <div className="composer-note" id={`${id}-moved`}>
