@@ -63,6 +63,11 @@ async function startStub(t: TestContext) {
     archived: new Set<string>(),
     /** The next MCP request in a session gets this HTTP status and nothing else. */
     httpFail: 0,
+    /**
+     * The next send is performed, then T3 drops every session and the token, and answers 404, as its
+     * pre-response hook can after the call ran: the client's new session then meets a 401.
+     */
+    goneAfterSend: false,
     /** An event stream's line ends: LF, CR alone, or CRLF with the CR and LF in separate writes. */
     lineEnd: 'lf' as 'lf' | 'cr' | 'crlf-split',
     /** Pads the next MCP answer with this many bytes, or the token endpoint's answer with `oauthPad`. */
@@ -162,6 +167,12 @@ async function startStub(t: TestContext) {
     if (message.method === 'ping') result = {}
     else if (message.method === 'tools/call') {
       const outcome = await tool(message.params?.name ?? '', message.params?.arguments ?? {})
+      if (stub.goneAfterSend && message.params?.name === t3Tools.send) {
+        stub.goneAfterSend = false
+        sessions.clear()
+        tokens.delete(token)
+        return send(response, 404, { error: 'unknown session' })
+      }
       if ('rpcError' in outcome) return send(response, 200, { jsonrpc: '2.0', id: message.id, error: { code: outcome.rpcError, message: 'Internal error' } })
       result = 'error' in outcome
         ? { isError: true, content: [{ type: 'text', text: outcome.error }] }
@@ -666,6 +677,27 @@ for (const failure of ['rpc-internal', 'tool-unknown'] as const) {
     assert.ok(logged.mock.calls.length > 0)
   })
 }
+
+test('A send T3 took before it dropped the session, whose new session then meets a 401, stays held: after a re-approval it arrives once', async (t) => {
+  const app = await startApp(t)
+  t.mock.method(console, 'error', () => {})
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })).status, 200)
+  await app.loop.wake()
+  await app.write(ui(1), 'Starts the thread.')
+  await app.loop.wake()
+  await app.write(ui(2), 'Taken, then the session went.')
+  app.stub.goneAfterSend = true
+  await app.loop.wake()
+  assert.equal(await app.fwd(ui(2)), undefined)
+  assert.equal(await app.t3State(), 'not-connected')
+  // A re-approval starts a new namespace for clientRequestId: a resend now would be a second message.
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-SECOND000002' })).status, 200)
+  await app.loop.wake()
+  await app.loop.wake()
+  assert.ok(await app.fwd(ui(2)))
+  assert.deepEqual(app.delivered(), [ui(1), ui(2)])
+  assert.equal(app.stub.log.filter(({ tool }) => tool === t3Tools.send).length, 2)
+})
 
 test('A reconciliation read that answers an empty page with a numeric earlierPosition reads on from it: before a Send again, the send is found, not made again', async (t) => {
   const app = await startApp(t)

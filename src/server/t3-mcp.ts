@@ -36,6 +36,18 @@ export class T3ConnectError extends Error {
 /** The MCP session T3 dropped, as after a restart: the client starts a new one (P4 Q5). */
 class SessionGone extends Error {}
 
+/**
+ * A failure after T3 dropped the session in the middle of a call. T3 can answer 404 after the call
+ * ran (its pre-response hook), so nothing that follows proves it did not act: a refusal of the new
+ * session or of the call again, even a 401, is `uncertain`. It keeps its `state`, so a lost token
+ * still stops the run.
+ */
+function afterLostSession(error: unknown) {
+  if (error instanceof SessionGone) return new T3Error('T3 dropped the MCP session again', { kind: 'uncertain' })
+  if (!(error instanceof T3Error) || error.kind === 'uncertain') return error
+  return new T3Error(error.message, { kind: 'uncertain', ...(error.state ? { state: error.state } : {}) })
+}
+
 const definite = (message: string, state?: T3Status['state']) => new T3Error(message, { kind: 'definite', ...(state ? { state } : {}) })
 const uncertain = (message: string) => new T3Error(message, { kind: 'uncertain' })
 
@@ -322,7 +334,10 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     return sessionId
   }
 
-  /** A call in the current session, in a new one when T3 dropped it; only that once. */
+  /**
+   * A call in the current session, in a new one when T3 dropped it; only that once. T3 may have run
+   * the call it dropped, so whatever the second go meets is uncertain (`afterLostSession`).
+   */
   async function rpc(token: TokenFile, method: string, params: object) {
     for (let retry = false; ; retry = true) {
       const current = session ??= initialize(token).catch((error: unknown) => {
@@ -332,9 +347,9 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       try {
         return (await request(token, await current, method, params)).result
       } catch (error) {
+        if (retry) throw afterLostSession(error)
         if (!(error instanceof SessionGone)) throw error
         if (session === current) session = null
-        if (retry) throw definite('T3 dropped the MCP session again')
       }
     }
   }
