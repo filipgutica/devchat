@@ -19,5 +19,5 @@ The devchat app, its host installer (`devchat-host`), and the board contract tha
 - **`by=user` means the user.** Only the UI route writes it. No intent may yield `by=user`, `kind=answer`, `kind=react`, a state label, or a post in `out`.
 - **Fixtures are the cross-repo contract.** `fixtures/*.json` ship in the package, and filip-stack's tests read them. Change a shape there and in `docs/layout.md` together, with a test here that runs the fixture through the real code, and treat a change as a release the client must follow.
 - **Fold version.** `foldVersion` in `src/server/fold.ts` is recorded in the app's state file. Raise it with any change that gives an already folded thread other root labels, so the first pass of the release folds every thread again; otherwise existing roots keep the old labels until a new post reaches them.
-- **Contract version.** `/devchat.json` reports `contract`; the client gates its writes on it. Raise it only with a release that adds intent kinds.
+- **Contract version.** `/devchat.json` reports `contract`; the client gates its writes on it. Raise it only with a release that adds intent kinds or fields, or a contract clients write to directly, such as `guide/*` in release 3.
 - **Public repo.** Use `example/project`, `user@example.com`, and `laptop` in tests and docs, never a real machine, host, or login.

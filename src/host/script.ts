@@ -405,6 +405,28 @@ if [ -e ${stateDir} ]; then run rm -rf ${stateDir}; applied '${stateDir} removed
   return steps
 }
 
+/**
+ * The root script `devchat-host migrate <action>` runs: one `sys` write as the service account, from
+ * the root-owned install, through loopback. `sources` reads its source IDs on stdin.
+ */
+export function migrateSteps({ action, plan }: { action: 'claim' | 'sources' | 'release'; plan: string }): Step[] {
+  if (!/^[0-9a-f]{64}$/.test(plan)) throw new Error('A plan is its SHA-256 in lowercase hex')
+  const titles = {
+    claim: `Claim the board marker for plan ${plan} (migrating, as ${account})`,
+    sources: `Post plan ${plan}'s source list in sys (as ${account})`,
+    release: `Release the board marker from plan ${plan} (migrating, as ${account})`,
+  }
+  return [{
+    title: titles[action],
+    bash: `command -v flock >/dev/null || fail 'missing flock'
+[ -f ${node} ] && [ -f ${hostCli} ] && [ -f ${configFile} ] || fail 'devchat is not installed here: run devchat-host install first'
+${[node, hostCli, configFile].map((path) => `safe_path ${path}`).join('\n')}
+out=$(${hostCliRun} migrate-board ${action} --config ${configFile} --plan ${plan}) || { [ -z "$out" ] || printf '%s\\n' "$out" | sed 's/^/  /'; exit 1; }
+printf '%s\\n' "$out" | sed 's/^/  /'
+APPLIED=$((APPLIED + $(printf '%s\\n' "$out" | grep -c '^applied:' || true)))`,
+  }]
+}
+
 /** The numbered plan printed before the script runs. */
 export const renderPlan = (steps: readonly Step[]) =>
   steps.map(({ title }, index) => `${index + 1}. ${title}`).join('\n')

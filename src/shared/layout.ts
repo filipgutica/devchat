@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isGithubRepo } from './github.ts'
 
 export const channels = {
   inbox: 'inbox',
@@ -28,7 +29,7 @@ export const labelKeys = [
   'root', 're', 'date', 'to', 'done', 'refused', 'applied', 'state', 'act',
   'subject', 'origin', 'generic', 'created', 'linked', 'superseded-by', 'pin',
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
-  'private', 'block', 'react', 'digest', 'nonce',
+  'private', 'block', 'react', 'digest', 'nonce', 'plan', 'sources', 'listed', 'edit',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
@@ -93,9 +94,11 @@ export const labelValue = z.string().min(1).max(256)
   .refine((value) => !loneSurrogate.test(value), 'A label value has no lone surrogates')
 // Board 0.56.1 stores a message text of at most 10,000 characters, not blank, with no NUL and no
 // lone surrogate: anything else it refuses after the intent was accepted.
+/** Whether Board 0.56.1 stores `value` in a text or label: no NUL and no lone surrogate. */
+export const isStorable = (value: string) => !value.includes('\0') && !loneSurrogate.test(value)
 const text = z.string().max(10_000)
   .refine((value) => value.trim().length > 0, 'Post text is required')
-  .refine((value) => !value.includes('\0') && !loneSurrogate.test(value), 'Post text has no NUL and no lone surrogates')
+  .refine(isStorable, 'Post text has no NUL and no lone surrogates')
 const base = {
   v: z.literal(1),
   rid,
@@ -115,14 +118,18 @@ const reply = {
 // the allowlist (refused `repo`), and a profile other than `coordinator` where only it may write
 // (refused `profile`); the schema checks only that each field fits a label value.
 
-// Work-lane todos (`work: 1`) arrive in release 3; release 1 refuses the field.
+// A work-lane todo (`work: 1`, release 3) comes from a repo the router keeps off the board (§5):
+// it names no `repo`, `thread`, or `machine` (so the app derives no `env`), so nothing of that repo,
+// its session, or the work machine reaches the board.
 const todoIntent = z.strictObject({
   ...base,
   ...provenance,
   kind: z.literal('todo'),
   channel: z.literal(channels.todos),
   text,
-})
+  work: z.literal(1).optional(),
+}).refine((todo) => todo.work === undefined || (todo.repo === undefined && todo.thread === undefined && todo.machine === undefined),
+  'A work-lane todo has no repo, thread, or machine')
 
 export const intentSchema = z.discriminatedUnion('kind', [
   todoIntent,
@@ -186,6 +193,124 @@ export const intentSchema = z.discriminatedUnion('kind', [
 ])
 
 export type Intent = z.infer<typeof intentSchema>
+
+// Release 3: guidance on the board (§2, §6, §9). Clients post and label in `guide/*` themselves,
+// only under `contract` 3; `fixtures/guide.json` pins every shape below with examples.
+
+/** A guidance record's lifecycle states, Field Guide's five (§2). */
+export const guideStates = ['candidate', 'active', 'superseded', 'withdrawn', 'archived'] as const
+export type GuideState = typeof guideStates[number]
+/** The longest learning a guidance record holds (§2), in UTF-16 code units: `text.length`, the unit of Board's own text limit. */
+export const guideTextMax = 400
+/** Whether a learning fits a guidance record: the one length check for a capture and a UI edit. */
+export const fitsGuideText = (text: string) => text.length <= guideTextMax
+/** A Field Guide guidance ID: `mig.<n>` labels and the migration source list name records by it (§9). */
+export const fieldGuideId = z.string().regex(/^guidance:v1:[0-9a-f]{64}$/, 'A Field Guide ID is guidance:v1:<64 hex>')
+/** A guidance record's `rid`: `g-` and 32 lowercase hex characters, a captured and a migrated record alike (`guideRid` in `guide.ts`). */
+const guideRecordRid = z.string().regex(/^g-[0-9a-f]{32}$/, 'A guidance record rid is g-<32 hex>')
+/** A subject key, Field Guide's portable slug. The hook renders it, so it holds no markup (§6). */
+export const subjectKey = z.string().max(128).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'A subject is a lowercase slug')
+const day = z.string().refine(isCalendarDate, 'A date is YYYY-MM-DD')
+const counter = z.string().regex(/^[1-9][0-9]{0,8}$/, 'act is a positive integer')
+/** An allowlisted repo as guidance names it: GitHub's `<owner>/<repo>`, lowercased, so its case never splits a scope. */
+const guideRepo = z.string().refine((repo) => isGithubRepo(repo) && repo === repo.toLowerCase(), 'A guidance repo is a lowercase <owner>/<repo>')
+/** A Board 0.56.1 channel segment: `a-z`, `0-9`, `_`, and `-`, starting with a letter or digit. No `.`. */
+const boardChannelSegment = /^[a-z0-9][a-z0-9_-]*$/
+/** Whether a lowercase repo maps to a project guidance channel: each half must be a Board channel segment. */
+export const isGuideChannelRepo = (repo: string) => guideRepo.safeParse(repo).success && repo.split('/').every((part) => boardChannelSegment.test(part))
+/** `guide/global`, or `guide/gh/<owner>/<repo>` with the repo lowercased and a valid Board channel. */
+export const guideChannel = z.union([
+  z.literal('guide/global'),
+  z.string().refine((channel) => channel.startsWith('guide/gh/') && isGuideChannelRepo(channel.slice('guide/gh/'.length)),
+    'A project guidance channel is guide/gh/<owner>/<repo>, lowercased, with no `.`'),
+])
+
+/**
+ * A label key as Board 0.56.1 takes it: 1 to 64 lowercase letters, digits, `.`, `_`, and `-`,
+ * starting with a letter or digit, outside Board's own `board.` namespace. So a `trigger.<event>`
+ * event is at most 56 characters, and a `used.<machine>` machine at most 59, in that alphabet.
+ */
+export const boardLabelKey = z.string().max(64).regex(/^[a-z0-9][a-z0-9_.-]*$/, 'A label key is 1 to 64 of a-z, 0-9, ., _, and -')
+  .refine((key) => !key.startsWith('board.') && !Object.hasOwn(Object.prototype, key) && key !== 'prototype', 'A label key Board reserves')
+
+/** The labels with a key prefix, and the value each takes; `boardLabelKey` bounds the whole key. */
+const guidePrefixedLabels = [
+  { prefix: 'trigger.', key: subjectKey, value: z.literal('1') },
+  { prefix: 'used.', key: z.string().min(1), value: day },
+  { prefix: 'mig.', key: z.string().regex(/^[1-9][0-9]{0,3}$/), value: fieldGuideId },
+] as const
+const guideRecordFixedLabels = {
+  rid: guideRecordRid,
+  state: z.enum(guideStates),
+  // Unset reads as 0; every write that sets `state=active`, and every later lifecycle write, raises it by one (§2, §6).
+  act: counter.optional(),
+  subject: subjectKey,
+  origin: z.enum(['explicit', 'inferred']),
+  generic: z.literal('1').optional(),
+  created: day,
+  // Linked subject keys, comma-separated, as Field Guide's linkedSubjects (at most 16), within Board's 256-character value.
+  linked: labelValue.refine((value) => {
+    const subjects = value.split(',')
+    return subjects.length <= 16 && new Set(subjects).size === subjects.length && subjects.every((subject) => subjectKey.safeParse(subject).success)
+  }, 'linked is up to 16 distinct subject keys, comma-separated').optional(),
+  'superseded-by': guideRecordRid.optional(),
+  pin: z.literal('1').optional(),
+  // The UI edit request that last wrote the record, so a retry of that request does not write it again.
+  edit: uiRid.optional(),
+}
+/** A guidance record root's labels (§2): the fixed keys above, plus `trigger.<event>`, `used.<machine>`, and `mig.<n>`. */
+export const guideRecordLabels = z.looseObject(guideRecordFixedLabels).superRefine((labels, context) => {
+  for (const [key, value] of Object.entries(labels)) {
+    if (!boardLabelKey.safeParse(key).success || !labelValue.safeParse(value).success) {
+      context.addIssue({ code: 'custom', path: [key], message: `${key} is not a label Board 0.56.1 stores` })
+      continue
+    }
+    if (Object.hasOwn(guideRecordFixedLabels, key)) continue
+    const prefixed = guidePrefixedLabels.find(({ prefix }) => key.startsWith(prefix))
+    if (!prefixed || !prefixed.key.safeParse(key.slice(prefixed.prefix.length)).success || !prefixed.value.safeParse(value).success) {
+      context.addIssue({ code: 'custom', path: [key], message: `${key} is not a guidance label` })
+    }
+  }
+})
+export type GuideRecordLabels = z.infer<typeof guideRecordLabels>
+
+/**
+ * An observation's labels (§2, §4): `src`, the hash of its source key; `ctx`, the lowercase repo it
+ * came from or `work` from a work lane; `counts=1` when promotion counts it (a session key), else 0.
+ */
+export const observationLabels = z.strictObject({
+  signal: z.enum(['support', 'miss']),
+  src: z.string().regex(/^[0-9a-f]{32}$/, 'src is 32 lowercase hex characters'),
+  ctx: z.union([z.literal('work'), guideRepo]),
+  counts: z.enum(['0', '1']),
+})
+export type ObservationLabels = z.infer<typeof observationLabels>
+
+/**
+ * One machine's migration bundle (§9), a copy of its old Field Guide store, and nothing else. A
+ * record's `text` is the old learning, which may be over 400 characters: `migrate plan` rewrites or
+ * rejects those. `digest` hashes the ID, fingerprint, and state of every record in the old store,
+ * bundled or not; the client computes and compares it.
+ */
+export const migrationBundle = z.strictObject({
+  schema: z.literal(1),
+  machine: labelValue,
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+  records: z.array(z.strictObject({
+    id: fieldGuideId,
+    fingerprint: z.string().regex(/^fingerprint:v1:[0-9a-f]{64}$/),
+    scope: z.enum(['shared', 'project']),
+    subject: subjectKey,
+    text: z.string().min(1).max(4096),
+    state: z.enum(guideStates),
+    origin: z.enum(['explicit', 'inferred']),
+    created: day,
+    triggers: z.array(subjectKey),
+    repo: guideRepo.optional(),
+  }).refine((record) => (record.scope === 'project') === (record.repo !== undefined), 'A project record names its repo; a shared one does not')),
+  index: z.array(z.strictObject({ id: fieldGuideId, fingerprint: z.string().regex(/^fingerprint:v1:[0-9a-f]{64}$/) })),
+})
+export type MigrationBundle = z.infer<typeof migrationBundle>
 
 /**
  * A write the user makes in the web UI, as the UI route takes it (§12). The browser makes the
