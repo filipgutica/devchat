@@ -31,7 +31,8 @@ export async function withHostLock<T>(file: string, task: () => Promise<T>): Pro
   const fd = openSync(file, 'a', 0o600)
   try {
     const locker = spawn('flock', ['--exclusive', '--wait', '300', '3'], { stdio: ['ignore', 'ignore', 'inherit', fd] })
-    const [code] = await Promise.race([once(locker, 'exit'), once(locker, 'error').then(([error]) => { throw error })])
+    // `once` rejects on the emitter's 'error', so a missing flock throws here.
+    const [code] = await once(locker, 'exit')
     if (code !== 0) throw new Error(`could not take the migrate lock ${file} (flock exited ${code})`)
     return await task()
   } finally {
