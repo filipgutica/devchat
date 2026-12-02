@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEve
 import { newRid, type Message, type T3State, type Thread } from './api.ts'
 import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { Composer, type Question } from './composer.tsx'
-import { Delivery, deliveryText, messageHint } from './delivery.tsx'
+import { DeliveryLine, messageHint } from './delivery.tsx'
 import { byOf, channelName, replyCount } from './format.ts'
 import { Icon } from './icons.tsx'
 import { MessageMarkdown } from './markdown.tsx'
@@ -195,7 +195,7 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
             <ol className="stream" aria-label="Thread root">
               <MessageRow by={byOf(root)} at={root.createdAt}>
                 <MessageMarkdown text={root.text} /><ThreadRefs root={root} />
-                {deliveryText(root, t3) && <p className="msg-links"><Delivery message={root} t3={t3} /></p>}
+                <DeliveryLine message={root} />
               </MessageRow>
             </ol>
             <p className="reply-count">{replies.length === 0 ? 'No replies' : replyCount(replies.length)}</p>
@@ -208,7 +208,7 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
                   <MessageRow key={reply.id} by={byOf(reply)} at={reply.createdAt} cont={cont} status={status}>
                     {/* A resolution posted from a button has no body. */}
                     {!resolution && <MessageMarkdown text={reply.text} />}
-                    {deliveryText(reply, t3) && <p className="msg-links"><Delivery message={reply} t3={t3} /></p>}
+                    <DeliveryLine message={reply} />
                   </MessageRow>
                 ),
               }

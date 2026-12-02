@@ -1,3 +1,4 @@
+import type { DeliveryState } from '../../src/shared/delivery.ts'
 import type { T3State } from '../../src/server/t3-port.ts'
 import type { UserWrite } from '../../src/shared/layout.ts'
 
@@ -21,6 +22,8 @@ export type Tab = 'messages' | 'todos' | 'work'
 const tabChannel = { messages: 'msg', todos: 'todos', work: 'work' } as const satisfies Record<Tab, string>
 /** Whether the app's T3 token works, as `/devchat.json` says (§13): `off` while no coordinator is configured. */
 export type { T3State }
+/** Where a delivery the bridge took up stands (`GET /api/ui/deliveries`, docs/layout.md "UI route"). */
+export type { DeliveryState }
 
 /** The host can't be reached: the network failed, or `tailscale serve` found no app behind it. */
 export class Unreachable extends Error {
@@ -88,6 +91,16 @@ export async function readT3State(): Promise<T3State> {
   return state === 'connected' || state === 'not-connected' || state === 'mode-denied' ? state : 'off'
 }
 
+/** The most messages one deliveries read asks about, as the UI route allows. */
+export const maxDeliveries = 50
+
+/** Each delivery's state by message rid, for the messages the bridge took up; the others are absent. */
+export async function readDeliveries(rids: string[]): Promise<Record<string, DeliveryState>> {
+  if (rids.length === 0) return {}
+  const query = new URLSearchParams(rids.slice(0, maxDeliveries).map((rid) => ['rid', rid]))
+  return (await read<{ deliveries: Record<string, DeliveryState> }>(`deliveries?${query}`)).deliveries
+}
+
 /** Up to this many pages of a channel list, 50 threads each. */
 const maxPages = 10
 
@@ -150,6 +163,7 @@ const refusals: Record<string, string> = {
   re: 'Not saved: the question changed while you wrote. Read the new question, then send again.',
   root: 'Not saved: this thread is no longer on the board.',
   invalid: 'Not saved: the board refused this text.',
+  delivery: 'Not sent again: this message is no longer waiting to be sent again.',
 }
 
 /** Sends one UI write (§12, docs/layout.md "UI route"). The browser adds `Origin` and `Sec-Fetch-Site`. */

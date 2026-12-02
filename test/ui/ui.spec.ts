@@ -1320,3 +1320,74 @@ test.describe('with a coordinator', () => {
     await expect(page.locator('.thread-pane .delivery')).toHaveCount(0)
   })
 })
+
+test.describe('delivery lines with a coordinator', () => {
+  test.use({ hostOptions: { t3: 'connected' } })
+
+  test('A message from before the bridge was on never reads as not delivered, however old', async ({ page, host }) => {
+    await page.clock.install()
+    // Written before the bridge's first run: first enable leaves it unsent, and it has no record.
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Written before the bridge.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await page.clock.runFor(11 * 60_000)
+    await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText('Saved to the board')
+  })
+
+  test('A forwarded answer in a work thread reads Sent to the coordinator, and the thread still waits for the agent', async ({ page, host }) => {
+    await host.pass()
+    await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+    await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+    await host.pass()
+    await open(page, host, '#/global?tab=work&thread=work-1')
+    await composer(page, 'Answer laptop-claude').fill('Use port 4101.')
+    await composer(page, 'Answer laptop-claude').press('Enter')
+    await host.pass()
+    await page.reload()
+    const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' })
+    await expect(answer.locator('.delivery')).toHaveText('Sent to the coordinator')
+    await expect(page.locator('.composer-hint')).toHaveText('Waiting for the agent.')
+  })
+
+  test('A send whose answer was lost reads Delivery uncertain, and Send again sends it once', async ({ page, host }) => {
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    // The day's first message starts the coordinator thread; the next one is a send.
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Lost in flight.')
+    await composer(page, 'Message #global').press('Enter')
+    // Only the bridge's read of the thread passes; the send acts and its answer is lost.
+    host.t3?.failNext({ kind: 'lost' })
+    await host.pass()
+    await page.reload()
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
+    await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
+    await row.getByRole('button', { name: 'Send again' }).click()
+    await expect(row.locator('.delivery')).toHaveText('Sending again')
+    await expect(row.getByRole('button', { name: 'Send again' })).toHaveCount(0)
+    // A new token session, so T3's request dedupe can't hide a second send.
+    host.t3?.changeNamespace()
+    await host.pass()
+    await page.reload()
+    await expect(row.locator('.delivery')).toHaveText('Sent to the coordinator')
+    // The lost send had reached T3: the resend found its attempt key and sent no second copy.
+    expect(host.t3?.messages('thread-1').filter(({ text }) => text.includes('Lost in flight.'))).toHaveLength(1)
+  })
+
+  test('A message whose coordinator thread is gone reads Not delivered: thread is gone', async ({ page, host }) => {
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Goes to the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    host.t3?.removeThread('thread-1')
+    await composer(page, 'Message #global').fill('Its thread is gone.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await page.reload()
+    await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText(['Sent to the coordinator', 'Not delivered: thread is gone'])
+  })
+})

@@ -18,11 +18,11 @@ type Shared = {
 }
 
 /** The rows of a list of threads, each linking to its thread in this view. */
-function ThreadList({ label, threads, mode, route, repos, t3, actions }: Shared & { label: string; threads: ThreadSummary[]; mode: RowMode; actions?: (summary: ThreadSummary, href: string) => ReactNode }) {
+function ThreadList({ label, threads, mode, route, repos, actions }: Shared & { label: string; threads: ThreadSummary[]; mode: RowMode; actions?: (summary: ThreadSummary, href: string) => ReactNode }) {
   const items = threads.map((summary) => {
     const rid = summary.message.labels.rid ?? ''
     const href = routeHref({ view: route.view, thread: rid })
-    return threadItem({ summary, mode, repos, href, current: route.thread === rid, actions: actions?.(summary, href), t3 })
+    return threadItem({ summary, mode, repos, href, current: route.thread === rid, actions: actions?.(summary, href) })
   }).sort(byTime)
   return <MessageStream label={label} items={items} />
 }

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { Message, T3State, ThreadSummary } from './api.ts'
+import type { Message, ThreadSummary } from './api.ts'
 import { Delivery } from './delivery.tsx'
 import { authorName, byOf, channelName, replyCount, title, when } from './format.ts'
 import { MessageMarkdown } from './markdown.tsx'
@@ -16,8 +16,6 @@ type ThreadItemOptions = {
   href: string
   current: boolean
   actions?: ReactNode
-  /** In Messages, each message's delivery line follows the coordinator's state. */
-  t3?: T3State
 }
 
 const resolution = (last: Message | null) => (last && (last.labels.kind === 'done' || last.labels.kind === 'drop') ? last : null)
@@ -37,7 +35,7 @@ function rootStatus({ message, last }: ThreadSummary): RowStatus | undefined {
  * One thread as a message row in a list. In Needs you the row is the post `turn` names: the agent's
  * question, or under "You answered" the user's answer; elsewhere it is the root.
  */
-export function threadItem({ summary, mode, repos, href, current, actions, t3 = 'off' }: ThreadItemOptions): StreamItem {
+export function threadItem({ summary, mode, repos, href, current, actions }: ThreadItemOptions): StreamItem {
   const { message: root, last, replies } = summary
   const shown = mode === 'needs-you' || mode === 'answered' ? summary.turn ?? root : root
   const status = mode === 'answered' ? undefined : rootStatus(summary)
@@ -53,7 +51,7 @@ export function threadItem({ summary, mode, repos, href, current, actions, t3 = 
         <MessageMarkdown text={shown.text} />
         <p className="msg-links">
           {!actions && <a href={href}>{linkText}</a>}
-          {mode === 'messages' ? <Delivery message={root} t3={t3} /> : <span>{channelName(root.labels.repo, repos)}</span>}
+          {mode === 'messages' ? <Delivery message={root} /> : <span>{channelName(root.labels.repo, repos)}</span>}
           {root.labels.ask === 'answered' && !resolvedBy && <span>Waiting for the agent</span>}
           {resolvedBy && (
             <span>{resolvedBy.labels.kind === 'done' ? 'Resolved' : 'Dropped'} <time dateTime={resolvedBy.createdAt}>{when(resolvedBy.createdAt)}</time></span>

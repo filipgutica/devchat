@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { read, readChannel, readT3State, readThread, Unreachable, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, type DeliveryState, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
+import { DeliveriesInView, isUserMessage } from './delivery.tsx'
 import { authorName, byOf, clock } from './format.ts'
 import { AppNavigation } from './app-navigation.tsx'
 import { Icon, IconSprite } from './icons.tsx'
@@ -14,6 +15,16 @@ const pollMs = 15_000
 
 /** A view's list identity: a list read for one view never shows under another. */
 const viewKey = (view: View) => JSON.stringify(view)
+
+/**
+ * The rids of the shown messages the bridge may still be delivering: the user's messages and
+ * answers without `fwd`, the newest first, up to what one deliveries read takes.
+ */
+function undelivered(posts: (Message | null | undefined)[]) {
+  const waiting = posts.filter((post): post is Message => Boolean(post && isUserMessage(post) && !post.labels.fwd && post.labels.rid))
+  const rids = [...new Set(waiting.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((post) => post.labels.rid!))]
+  return rids.slice(0, maxDeliveries)
+}
 
 async function readList(view: View): Promise<ThreadSummary[] | null> {
   if (view.kind === 'needs-you' || view.kind === 'not-found') return null
@@ -32,6 +43,7 @@ export function App() {
   const [needsYou, setNeedsYou] = useState<NeedsYou>()
   const [repos, setRepos] = useState<string[]>([])
   const [t3, setT3] = useState<T3State>('off')
+  const [deliveryStates, setDeliveryStates] = useState<Record<string, DeliveryState>>({})
   const [list, setList] = useState<{ key: string; threads: ThreadSummary[] | null }>()
   /** The open thread as last read, and the stamp of that read's finish. */
   const [thread, setThread] = useState<{ rid: string; value: Thread | null; readAt: number }>()
@@ -58,16 +70,23 @@ export function App() {
       // can't drop it; a newer refresh still wins.
       const opened = rid ? readThread(rid).then((value) => {
         if (run === latest.current) setThread({ rid, value, readAt: stamp() })
+        return value
       }) : undefined
-      const [needs, channels, threads, coordinator] = await Promise.all([
+      const [needs, channels, threads, coordinator, open] = await Promise.all([
         read<NeedsYou>('needs-you'),
         read<{ repos: string[] }>('channels'),
         readList(asked.view),
         readT3State(),
         opened,
       ])
+      // Which delivery each shown message has, read after the lists that name the messages.
+      const states = await readDeliveries(undelivered([
+        ...[...needs.open, ...needs.answered, ...(threads ?? [])].flatMap(({ message, last, turn }) => [message, last, turn]),
+        open?.root, ...(open?.replies ?? []),
+      ]))
       // A newer read started meanwhile: its answer is the one to show.
       if (run !== latest.current) return
+      setDeliveryStates(states)
       setNeedsYou(needs)
       setRepos(channels.repos)
       setT3(coordinator)
@@ -153,12 +172,14 @@ export function App() {
   const summaries = [...(needsYou?.open ?? []), ...(needsYou?.answered ?? []), ...(threads ?? [])]
   const posts = [...summaries.flatMap(({ message, last, turn }) => [message, last, turn]), ...(thread ? [thread.value?.root, ...(thread.value?.replies ?? [])] : [])]
   const authors = [...new Set(posts.flatMap((post) => (post ? [authorName(byOf(post))] : [])))]
+  const deliveries = useMemo(() => ({ t3, states: deliveryStates, offline, onSaved }), [t3, deliveryStates, offline, onSaved])
 
   return (
     <>
       <IconSprite />
       <a className="skip" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById('main')?.focus() }}>Skip to content</a>
       <AuthorsInView.Provider value={authors}>
+      <DeliveriesInView.Provider value={deliveries}>
         <div className={route.thread ? 'shell has-thread' : 'shell'}>
           {/* Above every column, so the notice shows on a phone too, where the thread replaces the list. */}
           <div className="notices">
@@ -182,6 +203,7 @@ export function App() {
               thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
           )}
         </div>
+      </DeliveriesInView.Provider>
       </AuthorsInView.Provider>
       <p className="sr-only" role="status">{announcement}</p>
     </>
