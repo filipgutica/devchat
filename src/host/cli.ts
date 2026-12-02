@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { exportBoard } from './export.ts'
 import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
-import { abandonMigration, claimMigration, migrateActions, migrateLockFile, parseSourceIds, planHash, postSources, releaseMigration, withHostLock } from './migrate.ts'
+import { abandonMigration, claimMigration, migrateActions, migrateLockFile, parsePlannedRecords, parseSourceIds, planHash, postSources, releaseMigration, withHostLock } from './migrate.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
 import { installSteps, migrateSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
 import {
@@ -198,16 +198,18 @@ function migrate(args: string[]) {
   if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, release, or abandon')
   const action = z.enum(migrateActions).parse(positionals[0])
   const plan = planHash.parse(values.plan)
-  if ((action === 'sources') !== (values.file !== undefined)) throw new Error('--file goes with sources, and only with it')
+  // sources takes the plan's source IDs and release the plan's records, which devchat migrate apply writes.
+  if ((action === 'sources' || action === 'release') !== (values.file !== undefined)) throw new Error('--file goes with sources and release, and only with them: devchat migrate apply runs both; to let go of the board, run migrate abandon')
   // Checked here, before sudo, and again by the service account, which writes sys.
   const input = values.file === undefined ? undefined : readFileSync(values.file, 'utf8')
-  if (input !== undefined) console.log(`${parseSourceIds(input).length} source ID(s) in ${values.file}`)
+  if (input !== undefined && action === 'sources') console.log(`${parseSourceIds(input).length} source ID(s) in ${values.file}`)
+  if (input !== undefined && action === 'release') console.log(`${parsePlannedRecords(input).length} planned record(s) in ${values.file}`)
   return runAsRoot(migrateSteps({ action, plan }), values['dry-run'] ?? false, input)
 }
 
 /**
  * The service account's side of `migrate`: the `sys` write itself, under the host lock (`--lock`,
- * by default in the state directory). `sources` reads its IDs on stdin.
+ * by default in the state directory). `sources` reads its IDs on stdin, and `release` the plan's records.
  */
 async function migrateBoard(args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -216,13 +218,15 @@ async function migrateBoard(args: string[]) {
   const action = z.enum(migrateActions).parse(positionals[0])
   const plan = planHash.parse(values.plan)
   // Parsed before the board is opened, so a bad file writes nothing.
-  const sources = action === 'sources' ? parseSourceIds(readFileSync(0, 'utf8')) : []
+  const input = action === 'sources' || action === 'release' ? readFileSync(0, 'utf8') : ''
+  const sources = action === 'sources' ? parseSourceIds(input) : []
+  const records = action === 'release' ? parsePlannedRecords(input) : []
   process.env.BOARD_URL ??= boardUrl(await readSettings(values.config))
   const handle = await openBoardWhenReady(10)
   const log = (line: string) => console.log(line)
   await withHostLock(values.lock ?? migrateLockFile, async () => {
     if (action === 'claim') await claimMigration(handle, plan, log)
-    else if (action === 'release') await releaseMigration(handle, plan, log)
+    else if (action === 'release') await releaseMigration(handle, plan, records, log)
     else if (action === 'abandon') await abandonMigration(handle, plan, log)
     else await postSources(handle, plan, sources, log)
   })

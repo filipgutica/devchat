@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { board, type Board } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { abandonMigration, claimMigration, parseSourceIds, postSources, releaseMigration, withHostLock } from '../src/host/migrate.ts'
+import { abandonMigration, claimMigration, parsePlannedRecords, parseSourceIds, postSources, releaseMigration, withHostLock } from '../src/host/migrate.ts'
 import { migrateSteps, renderScript } from '../src/host/script.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
@@ -95,7 +95,7 @@ test('migrate against vb serve: claim, sources, and release as the service accou
 
   await t.test('sources refuses another plan; release refuses a plan with no sources yet', async () => {
     await assert.rejects(postSources(owner, planB, sources, silent), new RegExp(`does not hold this plan: migrating=${planA}`))
-    await assert.rejects(releaseMigration(owner, planA, silent), new RegExp(`plan ${planA} has no complete source list yet: run migrate sources first`))
+    await assert.rejects(releaseMigration(owner, planA, [], silent), new RegExp(`plan ${planA} has no complete source list yet: run migrate sources first`))
     assert.deepEqual(await listed(), [])
     assert.deepEqual(await marker(), { epoch: '1', migrating: planA })
   })
@@ -105,7 +105,7 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     assert.deepEqual(await listed(), sources.slice(0, 2))
     // The receipt came first and binds the plan to its list; it is not listed until every source is.
     assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5', digest: digestOf(sources) }])
-    await assert.rejects(releaseMigration(owner, planA, silent), /has no complete source list yet/)
+    await assert.rejects(releaseMigration(owner, planA, [], silent), /has no complete source list yet/)
     for (const other of [sources.slice(0, 3), [...sources, source(6)]]) {
       await assert.rejects(postSources(owner, planA, other, silent), new RegExp(`plan ${planA}'s source list changed: its receipt holds digest ${digestOf(sources)}, this list ${digestOf(other)}`))
     }
@@ -144,25 +144,25 @@ test('migrate against vb serve: claim, sources, and release as the service accou
   })
 
   await t.test('release with another hash fails; with this one it completes the receipt and unsets migrating; a rerun changes nothing', async () => {
-    await assert.rejects(releaseMigration(owner, planB, silent), new RegExp(`another plan holds the board: migrating=${planA}`))
+    await assert.rejects(releaseMigration(owner, planB, [], silent), new RegExp(`another plan holds the board: migrating=${planA}`))
     const released: string[] = []
-    await releaseMigration(owner, planA, (line) => released.push(line))
-    await releaseMigration(owner, planA, (line) => released.push(line))
+    await releaseMigration(owner, planA, [], (line) => released.push(line))
+    await releaseMigration(owner, planA, [], (line) => released.push(line))
     assert.deepEqual(released, [
-      `applied: receipt for plan ${planA} complete`, 'applied: migrating unset on the board marker',
+      'unchanged: 0 planned record(s) stand on the board', `applied: receipt for plan ${planA} complete`, 'applied: migrating unset on the board marker',
       `unchanged: plan ${planA} is complete and migrating is unset`,
     ])
     assert.deepEqual(await marker(), { epoch: '1' })
     assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5', digest: digestOf(sources), listed: '1', done: '1' }])
     await assert.rejects(postSources(owner, planA, sources, silent), /does not hold this plan: migrating is unset/)
-    await assert.rejects(releaseMigration(owner, planB, silent), new RegExp(`plan ${planB} is not complete: it holds no receipt`))
+    await assert.rejects(releaseMigration(owner, planB, [], silent), new RegExp(`plan ${planB} is not complete: it holds no receipt`))
   })
 
   await t.test('two plans with the same list, and two with an empty one, each get their own receipt', async () => {
     for (const [plan, list] of [[planB, sources], [planC, []], [planD, []]] as const) {
       await claimMigration(owner, plan, silent)
       await postSources(owner, plan, list, silent)
-      await releaseMigration(owner, plan, silent)
+      await releaseMigration(owner, plan, [], silent)
     }
     const complete = { kind: 'migration-receipt', listed: '1', done: '1' }
     assert.deepEqual(await receipts(planB), [{ ...complete, plan: planB, sources: '5', digest: digestOf(sources) }])
@@ -176,7 +176,7 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     await claimMigration(owner, planH, silent)
     await postSources(owner, planH, [source(20)], silent)
     await assert.rejects(postSources(owner, planH, [source(20), source(21)], silent), /source list changed/)
-    await releaseMigration(owner, planH, silent)
+    await releaseMigration(owner, planH, [], silent)
     assert.ok(!(await listed()).includes(source(21)), 'the second list appended nothing')
     assert.deepEqual(await receipts(planH), [{ kind: 'migration-receipt', plan: planH, sources: '1', digest: digestOf([source(20)]), listed: '1', done: '1' }])
   })
@@ -187,13 +187,13 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     const winner = (await marker()).migrating
     assert.ok(winner === planE || winner === planF)
     await postSources(owner, winner, [], silent)
-    await releaseMigration(owner, winner, silent)
+    await releaseMigration(owner, winner, [], silent)
   })
 
   await t.test('a migrate write refuses any principal but the loopback owner, before it writes', async () => {
     const asLogin: Board = { ...owner, me: async () => ({ ...await owner.me(), principal: `tailscale:user:${login}` }) }
     // Each write starts only once its rejection is awaited: one started early would reject unhandled.
-    for (const write of [() => claimMigration(asLogin, planA, silent), () => releaseMigration(asLogin, planA, silent), () => postSources(asLogin, planA, sources, silent)]) {
+    for (const write of [() => claimMigration(asLogin, planA, silent), () => releaseMigration(asLogin, planA, [], silent), () => postSources(asLogin, planA, sources, silent)]) {
       await assert.rejects(write, /devchat-host migrate needs the loopback owner \(the service account\), not tailscale:user:/)
     }
     assert.equal((await marker()).migrating, undefined)
@@ -276,7 +276,7 @@ test('an old plan cannot append sources after a new plan takes the board (Critic
   } }
   const sourcesA = locked(() => postSources(pausing, planA, sources.slice(0, 1), silent)).then(() => events.push('A sources done'), (error: Error) => events.push(`A sources refused: ${error.message}`))
   await reachedReply
-  const takeover = locked(() => releaseMigration(owner, planA, silent)).then(() => locked(() => claimMigration(owner, planB, silent))).then(() => events.push('B claimed'))
+  const takeover = locked(() => releaseMigration(owner, planA, [], silent)).then(() => locked(() => claimMigration(owner, planB, silent))).then(() => events.push('B claimed'))
   await new Promise((resolve) => setTimeout(resolve, 200))
   resume()
   await Promise.all([sourcesA, takeover])
@@ -338,7 +338,7 @@ test('sources finds the source list by its root labels across every page, never 
   await claimMigration(owner, planA, silent)
   const many = Array.from({ length: 120 }, (_, n) => source(1000 + n))
   await postSources(owner, planA, many.slice(0, 60), silent)
-  await releaseMigration(owner, planA, silent)
+  await releaseMigration(owner, planA, [], silent)
   const [list] = (await owner.threads({ channel: 'sys', label: { kind: 'migration-sources' } })).threads
     .map(({ message }) => message).filter(({ labels }) => labels.kind === 'migration-sources')
   assert.ok(list)
@@ -458,7 +458,7 @@ test("the tailnet login cannot post first under a plan's client IDs: Board keys 
     assert.equal(squat.status, 201, `${id}: ${squat.body}`)
   }
   await postSources(owner, planA, sources, silent)
-  await releaseMigration(owner, planA, silent)
+  await releaseMigration(owner, planA, [], silent)
   assert.equal((await owner.posted('board')).labels.migrating, undefined)
   // Each post lands under key:<service account>:…, which Board refuses from any other principal.
   const roots = await Promise.all([{ kind: 'migration-receipt', plan: planA }, { kind: 'migration-sources' }].map(async (label) =>
@@ -477,7 +477,7 @@ test("the tailnet login cannot post first under a plan's client IDs: Board keys 
 test('release with migrating unset requires a receipt with listed=1 as well as done=1 (Critic round 3)', async (t) => {
   const owner = await migrateBoard(t)
   await owner.post('sys', { text: 'devchat migration receipt', labels: { kind: 'migration-receipt', plan: planA, sources: '0', digest: digestOf([]), done: '1' } })
-  await assert.rejects(releaseMigration(owner, planA, silent), new RegExp(`plan ${planA} is not complete`))
+  await assert.rejects(releaseMigration(owner, planA, [], silent), new RegExp(`plan ${planA} is not complete`))
 })
 
 test('claim does not claim a plan whose receipt is complete, and abandon lets go without completing it (M2 Critic round 1)', async (t) => {
@@ -493,7 +493,7 @@ test('claim does not claim a plan whose receipt is complete, and abandon lets go
   assert.equal((await receipt())?.done, undefined, 'abandon leaves the receipt incomplete')
   await claimMigration(owner, planA, silent)
   assert.equal(await migrating(), planA, 'an abandoned plan can claim the board again')
-  await releaseMigration(owner, planA, silent)
+  await releaseMigration(owner, planA, [], silent)
   assert.equal((await receipt())?.done, '1')
   const claimed: string[] = []
   await claimMigration(owner, planA, (line) => claimed.push(line))
@@ -505,4 +505,59 @@ test('claim does not claim a plan whose receipt is complete, and abandon lets go
   const again: string[] = []
   await abandonMigration(owner, planB, (line) => again.push(line))
   assert.deepEqual(again, ['unchanged: migrating is unset'])
+})
+
+test('release sets done only once each planned record stands as planned; without them it stays claimed (M2 Critic round 1b)', async (t) => {
+  const owner = await migrateBoard(t)
+  const rid = `g-${'7'.repeat(32)}`
+  const planned = [{ channel: 'guide/global', rid, state: 'active' as const }]
+  const receipt = async () => (await sysThreads(owner)).find(({ labels }) => labels.kind === 'migration-receipt' && labels.plan === planA)?.labels
+  await claimMigration(owner, planA, silent)
+  await postSources(owner, planA, [sources[0]!], silent)
+  await assert.rejects(releaseMigration(owner, planA, planned, silent),
+    new RegExp(`plan ${planA} is not complete: 1 of its 1 record\\(s\\) do not stand on the board in their planned state, such as ${rid} \\(active\\) in guide/global\\. migrating stays set`))
+  assert.equal((await owner.posted('board')).labels.migrating, planA, 'the board stays claimed')
+  assert.equal((await receipt())?.done, undefined)
+  const labels = { rid, state: 'candidate', subject: 'pr-review', origin: 'inferred', created: '2026-11-01' }
+  const posted = await owner.post('guide/global', { id: rid, text: 'Run the tests before you open a pull request.', labels })
+  await assert.rejects(releaseMigration(owner, planA, planned, silent), /do not stand on the board in their planned state/, 'another state is not the planned one')
+  await owner.label(posted.id, { set: { state: 'active', act: '1' } })
+  const lines: string[] = []
+  await releaseMigration(owner, planA, planned, (line) => lines.push(line))
+  assert.deepEqual(lines.slice(0, 2), ['unchanged: 1 planned record(s) stand on the board', `applied: receipt for plan ${planA} complete`])
+  assert.equal((await receipt())?.done, '1')
+  assert.equal((await owner.posted('board')).labels.migrating, undefined)
+})
+
+test('parsePlannedRecords takes one <guide channel> <g-rid> <active|candidate> per line and refuses the whole file on any other line', () => {
+  const rid = `g-${'7'.repeat(32)}`
+  assert.deepEqual(parsePlannedRecords(`guide/global ${rid} active\nguide/gh/example-owner/tools ${rid} candidate\n`), [
+    { channel: 'guide/global', rid, state: 'active' }, { channel: 'guide/gh/example-owner/tools', rid, state: 'candidate' },
+  ])
+  assert.deepEqual(parsePlannedRecords(''), [])
+  for (const bad of [`guide/global ${rid} retired`, `todos ${rid} active`, `guide/global g-1 active`, `guide/global ${rid} active extra`, `guide/global  ${rid} active`]) {
+    assert.throws(() => parsePlannedRecords(`guide/global ${rid} active\n${bad}\n`), (error: Error) => error.message.startsWith('line 2 of the record file'))
+  }
+})
+
+test('devchat-host migrate release refuses, before sudo, without the plan\'s records, and abandon takes none', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-release-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const cli = fileURLToPath(new URL('../src/host/cli.ts', import.meta.url))
+  const run = (args: string[]) => spawnSync(process.execPath, [cli, 'migrate', ...args, '--dry-run'], { encoding: 'utf8' })
+  const bare = run(['release', '--plan', planA])
+  assert.equal(bare.status, 1)
+  assert.match(bare.stderr, /--file goes with sources and release, and only with them: devchat migrate apply runs both; to let go of the board, run migrate abandon/)
+  assert.doesNotMatch(bare.stdout, /will run these steps as root/, 'nothing reaches sudo')
+  const file = join(dir, 'records')
+  await writeFile(file, `guide/global g-${'7'.repeat(32)} active\n`)
+  const withFile = run(['release', '--plan', planA, '--file', file])
+  assert.equal(withFile.status, 0, withFile.stderr)
+  assert.match(withFile.stdout, /^1 planned record\(s\) in /m)
+  await writeFile(file, 'not a record\n')
+  const bad = run(['release', '--plan', planA, '--file', file])
+  assert.equal(bad.status, 1)
+  assert.match(bad.stderr, /line 1 of the record file is not/)
+  assert.equal(run(['abandon', '--plan', planA, '--file', file]).status, 1, 'abandon takes no file')
+  assert.equal(run(['abandon', '--plan', planA]).status, 0)
 })

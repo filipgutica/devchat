@@ -6,16 +6,17 @@ import { closeSync, openSync } from 'node:fs'
 import { z } from 'zod'
 import { createBoardPort } from '../server/board-port.ts'
 import { readWholeThread } from '../server/writer.ts'
-import { boardMarker, channels, fieldGuideId } from '../shared/layout.ts'
+import { boardMarker, channels, fieldGuideId, guideChannel, guideRecordRid } from '../shared/layout.ts'
 import { serviceAccount } from './grants.ts'
 import { hostPaths } from './settings.ts'
 
 /**
  * The `sys` writes of a guidance migration (§9), which the tailnet login cannot make:
  * `devchat-host migrate` runs them as the service account through loopback, as board setup does.
- * `claim`, `sources`, and `release` are the steps of `devchat migrate apply`, which runs
- * `release` only after its guidance posts landed. `abandon` is the recovery a person runs: it
- * lets go of the board without completing the plan.
+ * `claim`, `sources`, and `release` are the steps of `devchat migrate apply`. `release` takes the
+ * plan's records and sets `done=1` only when each stands on the board as planned, so `done=1` is a
+ * fact the host checked. `abandon` is the recovery a person runs: it lets go of the board without
+ * completing the plan.
  */
 
 export const migrateActions = ['claim', 'sources', 'release', 'abandon'] as const
@@ -88,6 +89,26 @@ export function parseSourceIds(text: string) {
   return lines
 }
 
+/** One guidance record a plan posts, as `release` checks it: its channel, rid, and planned state. */
+export type PlannedRecord = { channel: string; rid: string; state: 'active' | 'candidate' }
+
+/**
+ * The records of a `release --file`: one `<channel> <rid> <active|candidate>` per line, a final
+ * newline allowed, an empty file for a plan that posts none. Any other line refuses the whole file,
+ * by line number only, so nothing of it is echoed.
+ */
+export function parsePlannedRecords(text: string): PlannedRecord[] {
+  const lines = text.split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  return lines.map((line, index) => {
+    const [channel, rid, state, ...rest] = line.split(' ')
+    if (rest.length > 0 || !guideChannel.safeParse(channel).success || !guideRecordRid.safeParse(rid).success || (state !== 'active' && state !== 'candidate')) {
+      throw new Error(`line ${index + 1} of the record file is not <guide channel> <g-rid> <active|candidate>`)
+    }
+    return { channel: channel!, rid: rid!, state }
+  })
+}
+
 type Log = (line: string) => void
 
 const isBoardError = (code: string) => (error: unknown) => error instanceof BoardError && error.code === code
@@ -150,6 +171,17 @@ async function findSysRoot(handle: Board, labels: Record<string, string>) {
 }
 
 const findReceipt = (handle: Board, plan: string) => findSysRoot(handle, { kind: migrationReceipt.kind, plan })
+
+/** Whether a guidance root with the record's rid stands in its channel, in its planned state, read as the service account. */
+async function standsAsPlanned(handle: Board, record: PlannedRecord) {
+  for (let before: string | undefined; ;) {
+    const page = await handle.threads({ channel: record.channel, label: { rid: record.rid }, limit: 100, ...(before === undefined ? {} : { before }) })
+    const roots = page.threads.map(({ message }) => message)
+    if (roots.some((message) => message.re === null && !message.deleted && message.channel === record.channel && message.labels.rid === record.rid && message.labels.state === record.state)) return true
+    if (!page.older) return false
+    before = page.older
+  }
+}
 
 /**
  * Sets `migrating=<plan>` while it is unset. Holding it already is success, so an interrupted apply
@@ -217,11 +249,14 @@ export async function postSources(handle: Board, plan: string, sources: readonly
 }
 
 /**
- * Completes the plan's receipt and unsets `migrating`, while the marker holds `plan`. A plan with
- * no receipt (no `sources` yet) is refused. Once released, a rerun with a complete receipt is a
- * no-op; another plan's hash, or a plan that never completed, is refused.
+ * Completes the plan's receipt and unsets `migrating`, while the marker holds `plan`. `done=1` is
+ * set only when each of `records`, the plan's records as `apply` resolved them, stands on the board
+ * in its planned state; otherwise the release is refused and `migrating` stays set, so the apply
+ * can resume or a person can `abandon` it. A plan with no receipt (no `sources` yet) is refused.
+ * Once released, a rerun with a complete receipt is a no-op; another plan's hash, or a plan that
+ * never completed, is refused.
  */
-export async function releaseMigration(handle: Board, plan: string, log: Log) {
+export async function releaseMigration(handle: Board, plan: string, records: readonly PlannedRecord[], log: Log) {
   const marker = await readMarker(handle)
   const { migrating } = marker.labels
   const receipt = await findReceipt(handle, plan)
@@ -235,6 +270,13 @@ export async function releaseMigration(handle: Board, plan: string, log: Log) {
   if (migrating !== plan) throw new Error(`another plan holds the board: ${holder(migrating)}`)
   if (receipt?.labels.listed !== '1') throw new Error(`plan ${plan} has no complete source list yet: run migrate sources first`)
   if (receipt.labels.done !== '1') {
+    const missing: PlannedRecord[] = []
+    for (const record of records) if (!(await standsAsPlanned(handle, record))) missing.push(record)
+    if (missing.length > 0) {
+      const [first] = missing
+      throw new Error(`plan ${plan} is not complete: ${missing.length} of its ${records.length} record(s) do not stand on the board in their planned state, such as ${first!.rid} (${first!.state}) in ${first!.channel}. migrating stays set: run devchat migrate apply again to resume, or let go with devchat-host migrate abandon --plan ${plan}`)
+    }
+    log(`unchanged: ${records.length} planned record(s) stand on the board`)
     await handle.label(receipt.id, { set: { done: '1' } })
     log(`applied: receipt for plan ${plan} complete`)
   }

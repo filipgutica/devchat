@@ -407,7 +407,7 @@ if [ -e ${stateDir} ]; then run rm -rf ${stateDir}; applied '${stateDir} removed
 
 /**
  * The root script `devchat-host migrate <action>` runs: one `sys` write as the service account, from
- * the root-owned install, through loopback. `sources` reads its source IDs on stdin.
+ * the root-owned install, through loopback. `sources` reads its source IDs on stdin, and `release` the plan's records.
  */
 export function migrateSteps({ action, plan }: { action: 'claim' | 'sources' | 'release' | 'abandon'; plan: string }): Step[] {
   if (!/^[0-9a-f]{64}$/.test(plan)) throw new Error('A plan is its SHA-256 in lowercase hex')

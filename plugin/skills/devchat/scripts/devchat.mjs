@@ -4171,8 +4171,27 @@ const readFrozenPlan = ({ env, hash, allowlist }) => {
   return frozen
 }
 
+// A version's release numbers, `[major, minor, patch]`, or null when it names none.
+const releaseOf = (version) => /^(\d+)\.(\d+)\.(\d+)/u.exec(version ?? '')?.slice(1).map(Number) ?? null
+// Whether release numbers `have` are at least `need`: the first part that differs decides.
+const atLeast = (have, need) => {
+  const first = have.findIndex((part, index) => part !== need[index])
+  return first === -1 || have[first] > need[first]
+}
+
+// The host's devchat-host must take this plugin's migrate steps (`abandon`, `release --file`). It
+// reports no version, but the app beside the board runs from the same install, and one release
+// stamps the package and this plugin: the app must be at least this plugin's release.
+const hostProblem = (app) => {
+  const need = pluginVersion(pluginRoot)
+  if (releaseOf(need) === null) return null
+  const have = releaseOf(app?.version)
+  if (have !== null && atLeast(have, releaseOf(need))) return null
+  return `the board's devchat app is ${app?.version ?? 'an unknown version'}, and migrate apply in this plugin (${need}) needs devchat-host ${need} or later on the host: update devchat-host first, then run devchat-host install`
+}
+
 // The checks of the board before any write: this machine writes, the board is the one its last sync
-// read (same epoch), and its app takes guidance (contract 3).
+// read (same epoch), its app takes guidance (contract 3), and the host is at least this release.
 const applyClient = async ({ config, env }) => {
   if (config.mode !== 'readwrite') throw new UsageError(`apply runs only in mode readwrite; this machine is in mode ${config.mode}. Nothing was applied.`)
   const snapshot = currentSnapshot({ config, env })
@@ -4180,8 +4199,11 @@ const applyClient = async ({ config, env }) => {
   const client = boardClient({ boardUrl: config.boardUrl })
   const epoch = await readBoardEpoch(client)
   if (epoch !== snapshot.epoch) throw new UsageError(`the board epoch is ${epoch} and the snapshot's is ${snapshot.epoch}: run devchat sync, then apply again. Nothing was applied.`)
-  const problem = contractProblem(await readAppInfo(client), guidanceWrites)
+  const app = await readAppInfo(client)
+  const problem = contractProblem(app, guidanceWrites)
   if (problem) throw new UsageError(`${problem}: deploy ${guidanceWrites.deploy} on the host. Nothing was applied.`)
+  const host = hostProblem(app)
+  if (host) throw new UsageError(`${host}. Nothing was applied.`)
   return client
 }
 
@@ -4208,17 +4230,13 @@ const capRefusal = ({ resolved, board, config, outcome }) => {
   if (over) throw new UsageError(`${over.channel} would hold ${over.count} ${over.state} record(s), over its cap of ${over.cap}: retire records there, or reject lines of the plan. ${outcome}`)
 }
 
-// The receipt says this plan's board was released, and no plan holds the board. A normal plan's list
-// is frozen, so its digest must match; a late plan resolves its list from the board as it is now,
-// and a later plan may have mapped a source it listed, so it checks only the digest's form.
+// The receipt says this plan's apply finished, and no plan holds the board: `devchat-host migrate
+// release` sets `done=1` only once each record the apply resolved stood on the board as planned. A
+// normal plan's list is frozen, so its digest must match; a late plan resolves its list from the
+// board as it is now, and a later plan may have mapped a source it listed, so it checks only the
+// digest's form.
 const isComplete = ({ frozen, board, list }) => board.receipt?.listed === '1' && board.receipt.done === '1' && board.migrating === null
   && (frozen.kind === 'late' ? /^[0-9a-f]{64}$/u.test(board.receipt.digest ?? '') : board.receipt.digest === sourceListDigest(list))
-
-// This machine's record that an apply of the plan posted every record it resolved, under the claim,
-// before it ran `release`: the records and the list as posted. A late plan resolves against the
-// board as it is, so once later plans change the board only this record says its posts landed; a
-// release by hand completes the receipt without them.
-const appliedPath = (env, hash) => join(plansDir(env), `${hash}.applied.json`)
 
 const abandonLine = (hash) => `devchat-host migrate abandon --plan ${hash}`
 
@@ -4336,12 +4354,10 @@ const outcomeLines = (outcomes) => {
   ]
 }
 
-// A plan whose receipt is complete: a normal plan's records must stand with their sources, and a
-// late plan needs this machine's record that its posts landed (`appliedPath`).
-const alreadyApplied = ({ frozen, hash, board, config, env, out }) => {
-  if (frozen.kind === 'late' && !existsSync(appliedPath(env, hash))) {
-    throw new UsageError(`plan ${hash}'s receipt is complete, but this machine holds no record that apply posted its records: the board was released by hand before apply finished. Write the bundle's records that the board lacks to a new bundle file, and run devchat migrate plan --late on it: a file that differs from this plan's in any byte plans under a new hash. Nothing was applied.`)
-  }
+// A plan whose receipt is complete: a normal plan's records must still stand with their sources. A
+// late plan resolves against the board as it is now, so its receipt, which the host completed only
+// once its records stood, says it finished.
+const alreadyApplied = ({ frozen, hash, board, config, out }) => {
   const { records } = resolveApply({ frozen, board, config })
   const missing = frozen.kind === 'late' ? [] : records.filter((record) => !standsOn(board)(record))
   if (missing.length > 0) throw new UsageError(`plan ${hash} is complete on the board, but ${missing.length} of its record(s) no longer stand there, such as ${missing[0].rid}. Nothing was applied.`)
@@ -4358,14 +4374,14 @@ const applySteps = async ({ hash, hostBin, env, out }) => {
   const channels = planChannels(frozen)
   const before = await readApplyBoard({ client, config, hash, channels })
   const first = resolveApply({ frozen, board: before, config })
-  if (isComplete({ frozen, board: before, list: first.list })) return alreadyApplied({ frozen, hash, board: before, config, env, out })
+  if (isComplete({ frozen, board: before, list: first.list })) return alreadyApplied({ frozen, hash, board: before, config, out })
   boardRefusal({ resolved: first, board: before, config, outcome: 'Nothing was applied.' })
   runHost({ hostBin, action: 'claim', hash })
   const board = await readApplyBoard({ client, config, hash, channels })
   if (board.migrating !== hash) {
     // Another apply of this plan finished between the read above and the claim: devchat-host does
     // not claim a plan whose receipt is complete.
-    if (isComplete({ frozen, board, list: resolveApply({ frozen, board, config }).list })) return alreadyApplied({ frozen, hash, board, config, env, out })
+    if (isComplete({ frozen, board, list: resolveApply({ frozen, board, config }).list })) return alreadyApplied({ frozen, hash, board, config, out })
     // devchat-host writes the host's own board: this machine's board must now hold this plan's claim.
     throw new UsageError(`devchat-host claimed a board, but ${config.boardUrl} does not show this plan's claim: point this machine at the host's board. Run apply again once it does.`)
   }
@@ -4377,8 +4393,11 @@ const applySteps = async ({ hash, hostBin, env, out }) => {
   runHost({ hostBin, action: 'sources', hash, file: idsFile })
   const posted = await postRecords({ client, records: resolved.records, caps: config.caps, hash })
   await capAfterPosts({ client, records: resolved.records, caps: config.caps, hash })
-  writeJsonAtomic(appliedPath(env, hash), { schema: 1, plan: hash, records: resolved.records.map(({ channel, rid }) => ({ channel, rid })), list: resolved.list })
-  runHost({ hostBin, action: 'release', hash })
+  // `release` completes the receipt only once each of these stands on the board as planned.
+  const recordsFile = join(plansDir(env), `${hash}.records`)
+  writeAtomic(recordsFile, resolved.records.map(({ channel, rid, labels }) => `${channel} ${rid} ${labels.state}
+`).join(''))
+  runHost({ hostBin, action: 'release', hash, file: recordsFile })
   out(`plan ${hash} applied: ${posted} record(s) posted, ${resolved.records.length - posted} already on the board, ${resolved.list.length} source(s) listed`)
   for (const line of outcomeLines(resolved.outcomes)) out(line)
   out('Then run devchat migrate local on every machine.')
