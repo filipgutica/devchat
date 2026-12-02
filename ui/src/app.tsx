@@ -18,12 +18,15 @@ const viewKey = (view: View) => JSON.stringify(view)
 
 /**
  * The rids of the shown messages the bridge may still be delivering: the user's messages and
- * answers without `fwd`, the newest first, up to what one deliveries read takes.
+ * answers without `fwd`, the open thread's first, then the newest, up to what one deliveries read
+ * takes. The read adds every held and undeliverable delivery, so an older one beyond the cap shows too.
  */
-function undelivered(posts: (Message | null | undefined)[]) {
-  const waiting = posts.filter((post): post is Message => Boolean(post && isUserMessage(post) && !post.labels.fwd && post.labels.rid))
-  const rids = [...new Set(waiting.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((post) => post.labels.rid!))]
-  return rids.slice(0, maxDeliveries)
+function undelivered(open: (Message | null | undefined)[], listed: (Message | null | undefined)[]) {
+  const waiting = (posts: (Message | null | undefined)[]) => posts
+    .filter((post): post is Message => Boolean(post && isUserMessage(post) && !post.labels.fwd && post.labels.rid))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((post) => post.labels.rid!)
+  return [...new Set([...waiting(open), ...waiting(listed)])].slice(0, maxDeliveries)
 }
 
 async function readList(view: View): Promise<ThreadSummary[] | null> {
@@ -81,10 +84,10 @@ export function App() {
       ])
       // Which delivery each shown message has, read after the lists that name the messages. A failed
       // read keeps the states shown before, so the rest of the page still updates.
-      const states = await readDeliveries(undelivered([
-        ...[...needs.open, ...needs.answered, ...(threads ?? [])].flatMap(({ message, last, turn }) => [message, last, turn]),
-        open?.root, ...(open?.replies ?? []),
-      ])).catch(() => undefined)
+      const states = await readDeliveries(undelivered(
+        [open?.root, ...(open?.replies ?? [])],
+        [...needs.open, ...needs.answered, ...(threads ?? [])].flatMap(({ message, last, turn }) => [message, last, turn]),
+      )).catch(() => undefined)
       // A newer read started meanwhile: its answer is the one to show.
       if (run !== latest.current) return
       if (states) setDeliveryStates(states)

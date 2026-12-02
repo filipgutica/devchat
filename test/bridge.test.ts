@@ -29,9 +29,11 @@ type HostOptions = {
   wrap?: (port: T3Port) => T3Port
   /** Runs before each thread read the bridge makes, as a change landing mid-run would. */
   beforeThreadRead?: () => Promise<void>
+  /** Posts per channel one deliveries read scans past the cursor. */
+  scanLimit?: number
 }
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead }: HostOptions = {}) {
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -58,7 +60,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     return handle.thread(...args)
   }
   const bridgeBoard = { ...handle, thread }
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize })
+  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}) })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -411,7 +413,8 @@ test('A record whose to thread is gone, as a read confirms, is marked undelivera
   assert.equal(gone?.rid, ui(2))
   assert.equal(gone?.to, yesterday, 'the record keeps its to')
   assert.equal(gone?.undeliverable, 'to-missing')
-  assert.deepEqual(await host.bridge().deliveries([ui(2)]), { [ui(2)]: 'undeliverable' })
+  // The held answer's try was never confirmed before its thread went; the new message's never went.
+  assert.deepEqual(await host.bridge().deliveries([ui(2)]), { [ui(1)]: 'unconfirmed', [ui(2)]: 'undeliverable' })
   assert.equal(await host.bridge().resend(ui(2), ui(900)), 'refused', 'a gone thread is not sent again')
   assert.equal((await host.posted(ui(2))).labels.fwd, undefined)
 
@@ -634,7 +637,7 @@ test('A restart retires the attempts of deliveries that ended: forwarded before 
   const bridge = host.bridge()
   await bridge.run()
   assert.deepEqual(JSON.parse(await readFile(host.stateFile, 'utf8')).attempts, {})
-  assert.deepEqual(await bridge.deliveries([ui(1)]), {}, 'a forwarded message has no delivery state')
+  assert.equal((await bridge.deliveries([ui(1)]))[ui(1)], undefined, 'a forwarded message has no delivery state')
 })
 
 test('A thread confirmed gone while a try is unresolved reads unconfirmed, not undeliverable; the record keeps its to', async (t) => {
@@ -674,4 +677,32 @@ test('A queued Send again whose check of the earlier try fails stays queued and 
   await bridge.run()
   assert.equal((await host.posted(ui(1))).labels.fwd, to)
   assert.deepEqual(host.delivered(to), [ui(1)])
+})
+
+test('The deliveries read adds every held and undeliverable delivery, asked for or not', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  // Yesterday's thread is gone before its send.
+  host.fake.removeThread(await host.coordinatorThread('2026-12-02'))
+  await host.write({ kind: 'msg', rid: ui(2), text: 'Its thread is gone.' })
+  await host.bridge().run()
+  host.clock.now = new Date(host.clock.now.getTime() + day)
+  await host.coordinatorThread('2026-12-03')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out.' })
+  host.fake.failNext({ kind: 'timeout' })
+  await host.bridge().run()
+  await host.write({ kind: 'msg', rid: ui(3), text: 'Sent.' })
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(3)]), { [ui(1)]: 'uncertain', [ui(2)]: 'undeliverable' })
+})
+
+test('The deliveries read scans a bounded number of posts past the cursor, and a message beyond it gets no state', async (t) => {
+  const host = await startHost(t, { scanLimit: 2 })
+  const bridge = host.bridge()
+  await bridge.run()
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its day has no thread yet.' })
+  host.fake.failNext({ kind: 'definite' })
+  await bridge.run()
+  await host.write({ kind: 'msg', rid: ui(2), text: 'Second.' }, { kind: 'msg', rid: ui(3), text: 'Third, past the bound.' })
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(3)]), { [ui(1)]: 'waiting' })
 })

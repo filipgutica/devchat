@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { MessageView } from '@vercel/board'
 import type { Locator, Page } from '@playwright/test'
 import type { UiHost } from '../../scripts/ui-host.ts'
@@ -1434,6 +1435,28 @@ test.describe('delivery lines with a coordinator', () => {
     await host.pass()
     await page.clock.runFor(15_000)
     await expect(row.locator('.delivery')).toHaveText('Sent to the coordinator')
+  })
+
+  test('A held message older than 50 waiting ones still reads Delivery uncertain, with Send again', async ({ page, host }) => {
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Held, older than the rest.')
+    await composer(page, 'Message #global').press('Enter')
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    // 51 newer messages that no pass has taken up yet, written through the UI route.
+    const rids = Array.from({ length: 51 }, () => `ui-${randomUUID()}`)
+    const statuses = await page.evaluate(async (all) => Promise.all(all.map(async (rid, n) => (await fetch('/api/ui/posts', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'msg', rid, text: `Waiting message ${n + 1}.` }),
+    })).status)), rids)
+    expect(new Set(statuses)).toEqual(new Set([201]))
+    await page.reload()
+    const held = rows(page, 'Open messages in #global').filter({ hasText: 'Held, older than the rest.' })
+    await expect(held.locator('.delivery')).toHaveText('Delivery uncertain')
+    await expect(held.getByRole('button', { name: 'Send again' })).toBeVisible()
   })
 
   test('A failed deliveries read keeps the last delivery lines and the rest of the page', async ({ page, host }) => {

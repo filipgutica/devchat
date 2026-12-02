@@ -110,7 +110,12 @@ type BridgeOptions = {
   now?: () => Date
   /** Messages per reconciliation read; T3 answers at most 100. */
   readLimit?: number
+  /** Posts per channel one deliveries read scans past the cursor for messages a run has not reached. */
+  scanLimit?: number
 }
+
+/** The newest undeliverable records one deliveries read adds, asked for or not. */
+const standingLimit = 100
 
 /**
  * The bridge (§13): one loop in the app, after the state writer's pass, that forwards the user's
@@ -125,7 +130,7 @@ type BridgeOptions = {
  * resend the bridge reads the record's `to` thread back to the attempt's time for the envelope's
  * line 1. Found: it marks and sends nothing. A definite failure clears the attempt and is retried.
  */
-export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () => board(), now = () => new Date(), readLimit = 100 }: BridgeOptions) {
+export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () => board(), now = () => new Date(), readLimit = 100, scanLimit = 500 }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
 
   /**
@@ -445,43 +450,76 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     return 'resend'
   }
 
-  /**
-   * Where each delivery stands, for the UI: see `DeliveryState`. Without a record a message waits
-   * when a retry of it is pending or it is past the cursor, where a run that stopped early left it.
-   * A message from before first enable is behind the cursor with no record, so it is left out. While
-   * T3 is not connected the UI shows no state, and runs leave the cursor behind, so no scan runs then.
-   */
-  async function deliveries(rids: string[]) {
-    const port = createBoardPort(openBoard())
-    const state = await readBridgeState(stateFile)
-    if (!state) return {}
-    const found: Record<string, DeliveryState> = {}
+  /** A recorded delivery's state, from its record's labels and the bridge's attempt. */
+  function recordedState(id: string, labels: Record<string, string>, state: BridgeState): DeliveryState {
+    if (labels.undeliverable !== undefined) return state.unconfirmed.includes(id) ? 'unconfirmed' : 'undeliverable'
+    const attempt = state.attempts[id]
+    if (attempt?.resend) return attempt.unchecked ? 'checking' : 'sending'
+    return attempt?.held ? 'uncertain' : 'waiting'
+  }
+
+  /** The asked messages' states from their records; answers the ones that have none. */
+  async function askedStates(port: BoardPort, state: BridgeState, rids: string[], found: Record<string, DeliveryState>) {
     const unrecorded: string[] = []
     for (const id of rids) {
       // A message forwarded or deleted has no delivery state, whatever the state file still says.
       const message = await findOwn(port, `app:${id}`)
       if (!message || message.deleted || message.labels.fwd !== undefined) continue
       const record = await findOwn(port, `out:${id}`)
-      if (!record || record.deleted || record.channel !== channels.out || record.re !== null) {
-        unrecorded.push(id)
-        continue
-      }
-      const attempt = state.attempts[id]
-      const ended = state.unconfirmed.includes(id) ? 'unconfirmed' : 'undeliverable'
-      const resending = attempt?.unchecked ? 'checking' : 'sending'
-      found[id] = record.labels.undeliverable ? ended : attempt?.resend ? resending : attempt?.held ? 'uncertain' : 'waiting'
+      if (record && !record.deleted && record.channel === channels.out && record.re === null) found[id] = recordedState(id, record.labels, state)
+      else unrecorded.push(id)
     }
-    const waiting = new Set(state.pending.map(({ rid }) => rid))
-    if (unrecorded.every((id) => waiting.has(id)) || status.state !== 'connected') {
-      for (const id of unrecorded) if (waiting.has(id)) found[id] = 'waiting'
-      return found
-    }
+    return unrecorded
+  }
+
+  /**
+   * Which unrecorded messages wait: a retry of it is pending, or it is past the cursor, where a run
+   * that stopped early left it. The scan reads at most `scanLimit` posts per channel and stops once
+   * every message is found; a message beyond it gets no state, never `waiting`. While T3 is not
+   * connected the UI shows no state, and runs leave the cursor behind, so no scan runs then.
+   */
+  async function waitingStates(port: BoardPort, state: BridgeState, unrecorded: string[], found: Record<string, DeliveryState>) {
+    const pending = new Set(state.pending.map(({ rid }) => rid))
+    const left = new Set(unrecorded.filter((id) => !pending.has(id)))
+    for (const id of unrecorded) if (pending.has(id)) found[id] = 'waiting'
+    if (left.size === 0 || status.state !== 'connected') return
     for (const channel of messageChannels) {
-      for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
-        for (const message of page.messages) if (isCandidate(message)) waiting.add(message.labels.rid ?? '')
+      let seen = 0
+      scan: for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
+        for (const message of page.messages) {
+          if (left.size === 0 || ++seen > scanLimit) break scan
+          const id = message.labels.rid ?? ''
+          if (isCandidate(message) && left.delete(id)) found[id] = 'waiting'
+        }
       }
     }
-    for (const id of unrecorded) if (waiting.has(id)) found[id] = 'waiting'
+  }
+
+  /**
+   * Every held, resent, or undeliverable delivery, asked for or not: the UI asks about a bounded
+   * number of messages, and these must show however old they are. Undeliverable ones are the
+   * newest `standingLimit` records with that label.
+   */
+  async function standingStates(port: BoardPort, state: BridgeState, found: Record<string, DeliveryState>) {
+    for (const [id, attempt] of Object.entries(state.attempts)) {
+      if (attempt.held || attempt.resend) found[id] ??= recordedState(id, {}, state)
+    }
+    const { threads } = await port.threads({ channel: channels.out, label: ['undeliverable=to-missing'], limit: standingLimit })
+    for (const { message } of threads) {
+      const id = message.labels.rid
+      if (id !== undefined && !message.deleted) found[id] ??= recordedState(id, message.labels, state)
+    }
+  }
+
+  /** Where each delivery stands, for the UI: see `DeliveryState`. A message the bridge never took up is left out. */
+  async function deliveries(rids: string[]) {
+    const port = createBoardPort(openBoard())
+    const state = await readBridgeState(stateFile)
+    if (!state) return {}
+    const found: Record<string, DeliveryState> = {}
+    const unrecorded = await askedStates(port, state, rids, found)
+    await waitingStates(port, state, unrecorded, found)
+    await standingStates(port, state, found)
     return found
   }
 
