@@ -1497,7 +1497,10 @@ test.describe('delivery lines with a coordinator', () => {
   })
 
   test('A lost Send again that the bridge sent and lost again between two polls is not replayed: the next click is a new request', async ({ page, host }) => {
-    await page.clock.install()
+    // A paused clock: only the test's runFor polls, so no poll lands between the click and the bridge pass.
+    const now = Date.now()
+    await page.clock.install({ time: now - 60_000 })
+    await page.clock.pauseAt(now)
     await host.pass()
     await open(page, host, '#/global?tab=messages')
     await composer(page, 'Message #global').fill('Starts the thread.')
@@ -1520,8 +1523,13 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(row.getByRole('alert')).toBeVisible()
     // Before the next poll the bridge sends that request, and its answer is lost too.
     host.t3?.failNext({ kind: 'ok' }, { kind: 'timeout' })
+    // The same pass folds an agent's question. The row already reads Delivery uncertain, so it can't
+    // show the poll landed; the Needs you count can, and the app applies it with the resend count.
+    await host.submit({ ...agent, rid: 'work-poll', kind: 'work', channel: 'work', text: 'Marks the poll.' })
+    await host.submit({ ...agent, rid: 'ask-poll', root: 'work-poll', kind: 'ask', text: 'Did the poll land?' })
     await host.pass()
     await page.clock.runFor(15_000)
+    await expect(page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Needs you 1' })).toBeVisible()
     await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
     await row.getByRole('button', { name: 'Send again' }).click()
     await expect(row.locator('.delivery')).toHaveText('Sending again')
