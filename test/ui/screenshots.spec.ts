@@ -100,4 +100,3 @@ for (const state of pushStates) {
     }
   })
 }
-

@@ -1708,4 +1708,3 @@ test.describe('with push on', () => {
     await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeDisabled()
   })
 })
-
