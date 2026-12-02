@@ -267,12 +267,10 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
       // The summary comes from the state verify printed below its data line, at most 2 KB.
       await host.submit({ v: 1, rid: forRid(id, 'msg'), kind: 'msg', channel: 'msg', text: (printed.state ?? '').slice(0, 2000), by: 'coordinator', summary: 1 })
     } else if (kind === 'order') {
-      if (mayLaunch) {
-        if (!await launch(id, printed)) await reply(id, root, 'No thread was started: no T3 project matches the repo.')
-      } else {
+      if (!mayLaunch) {
         acts.push(`queue ${root}`)
         await host.submit({ v: 1, rid: forRid(id, 'queue'), kind: 'queue', root, text: '', by: 'coordinator' })
-      }
+      } else if (!await launch(id, printed)) await reply(id, root, 'No thread was started: no T3 project matches the repo.')
     } else if (to !== undefined) {
       // A thread with no `env` is out of reach: only the ack. A gone thread too, unless the user asks for a new one.
       if (env !== undefined && !await send(to, id, user) && mayLaunch) await launch(id, printed)

@@ -107,6 +107,13 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     return { waiting: [...waiting.values()].sort((a, b) => byAge(a.item, b.item)), quiet: quiet.sort(byAge) }
   }
 
+  /** Whether an `out` record still waits for an ack: a delivery over a day old, not a summary, with no `done` or `undeliverable`, on the allowlist. */
+  const awaitsAck = (record: MessageView) => {
+    const { rid, kind, done, undeliverable } = record.labels
+    if (rid === undefined || kind === 'summary' || done !== undefined || undeliverable !== undefined) return false
+    return now().getTime() - Date.parse(record.createdAt) > day && !offList(record)
+  }
+
   /**
    * The deliveries of the user's posts that T3 took (`fwd` on the post) and that have no ack, from
    * more than a day ago and the last `noAckDays` days by the record's `date`: a record with no
@@ -120,9 +127,8 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     const dates = Array.from({ length: noAckDays + 1 }, (_, back) => localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - back)))
     const found: MessageView[] = []
     for (const { message: record } of await allThreads(port, { channel: channels.out, label: [`date=${dates.join('|')}`] })) {
-      const { rid, kind, done, undeliverable, src, root } = record.labels
-      if (rid === undefined || kind === 'summary' || done !== undefined || undeliverable !== undefined) continue
-      if (now().getTime() - Date.parse(record.createdAt) <= day || offList(record)) continue
+      if (!awaitsAck(record)) continue
+      const { src, root } = record.labels
       const [post, rootPost] = await Promise.all([findOwn(port, `app:${src}`), findOwn(port, `app:${root}`)])
       if (!post || post.deleted || post.labels.fwd === undefined || !rootPost || rootPost.deleted) continue
       if (offList(post) || offList(rootPost)) continue
