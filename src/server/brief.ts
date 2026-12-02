@@ -91,10 +91,10 @@ const anotherRepo = '[another repo]'
  */
 const pathRun = /(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^\s?#:=&()<>[\]{}"'`,;|\\]+/gu
 /**
- * A run's path: what leads it (characters no name starts with), then an optional scheme and dotted
- * host, then the leading `<owner>/<repo>` and the rest of the run.
+ * The start of a run's path: what leads it (characters no name starts with), then an optional
+ * scheme and dotted host, then the leading `<owner>/<repo>`.
  */
-const leadingRepo = /^([^A-Za-z0-9]*)((?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?(?:[\w-]+(?:\.[\w-]+)+\/)?([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+).*)$/u
+const leadingRepo = /^([^A-Za-z0-9]*)(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?(?:[\w-]+(?:\.[\w-]+)+\/)?([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)/u
 /** Punctuation after a path that ends a sentence or closes a quote, kept outside the replacement. */
 const trailing = /[^\w\/-]+$/u
 
@@ -109,7 +109,7 @@ const trailing = /[^\w\/-]+$/u
 function redactRepos(text: string, allowlist: readonly string[]) {
   return text.replace(pathRun, (run) => {
     const end = trailing.exec(run)?.[0] ?? ''
-    const [, lead = '', , repo = ''] = leadingRepo.exec(run.slice(0, run.length - end.length)) ?? []
+    const [, lead = '', repo = ''] = leadingRepo.exec(run.slice(0, run.length - end.length)) ?? []
     return isGithubRepo(repo) && !isAllowlisted(repo, allowlist) ? `${lead}${anotherRepo}${end}` : run
   })
 }
