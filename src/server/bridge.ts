@@ -42,11 +42,6 @@ const bridgeStateSchema = z.object({
     /** How many Send again requests the bridge has sent, so the UI can tell its request went. */
     resends: z.number().int().nonnegative().default(0),
   })),
-  /**
-   * Deliveries whose `to` thread was confirmed gone while a try was unresolved: T3 may have shown
-   * it before the thread went, so their delivery could not be confirmed either way.
-   */
-  unconfirmed: z.array(z.string()).default([]),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
 type Attempt = BridgeState['attempts'][string]
@@ -257,10 +252,12 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       return 'settled' as const
     }
     // The record keeps its `to` and is never written again: only a read that confirms the thread is
-    // gone marks it, so a later run skips it and the thread's later messages go on.
+    // gone marks it, so a later run skips it and the thread's later messages go on. With a try T3
+    // may have taken before the thread went, `unconfirmed=1` goes in the same update, so no crash
+    // can drop it.
     const gone = async () => {
-      await port.setLabels(record.id, { set: { undeliverable: 'to-missing' } })
-      if ((state.attempts[id]?.tries.length ?? 0) > 0) state.unconfirmed.push(id)
+      const unresolved = (state.attempts[id]?.tries.length ?? 0) > 0
+      await port.setLabels(record.id, { set: { undeliverable: 'to-missing', ...(unresolved ? { unconfirmed: '1' } : {}) } })
       delete state.attempts[id]
       await save()
       console.error(`devchat: bridge: the coordinator thread of out:${id} is gone; it is not delivered`)
@@ -350,7 +347,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     if (state !== null && state.epoch === epoch) return state
     const cursor: Record<string, string> = {}
     for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
-    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, unconfirmed: [] }
+    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {} }
     await writeBridgeState(stateFile, fresh)
     return fresh
   }
@@ -485,7 +482,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
 
   /** A recorded delivery's state, from its record's labels and the bridge's attempt. */
   function recordedState(id: string, labels: Record<string, string>, state: BridgeState): DeliveryState {
-    if (labels.undeliverable !== undefined) return state.unconfirmed.includes(id) ? 'unconfirmed' : 'undeliverable'
+    if (labels.undeliverable !== undefined) return labels.unconfirmed === '1' ? 'unconfirmed' : 'undeliverable'
     const attempt = state.attempts[id]
     if (attempt?.resend) return attempt.unchecked ? 'checking' : 'sending'
     if (attempt?.held) return 'uncertain'
@@ -552,7 +549,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       const message = await findOwn(port, `app:${id}`)
       if (message && !message.deleted && message.labels.fwd === undefined) found[id] = recordedState(id, {}, state)
     }
-    const { threads } = await port.threads({ channel: channels.out, label: ['undeliverable=to-missing'], limit: standingLimit })
+    const { threads } = await port.threads({ channel: channels.out, label: ['undeliverable'], limit: standingLimit })
     for (const { message } of threads) {
       const id = message.labels.rid
       if (id !== undefined && !message.deleted) found[id] ??= recordedState(id, message.labels, state)

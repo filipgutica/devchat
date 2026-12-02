@@ -31,9 +31,13 @@ type HostOptions = {
   beforeThreadRead?: () => Promise<void>
   /** Posts per channel one deliveries read scans past the cursor. */
   scanLimit?: number
+  /** Runs after each label change the bridge makes, as a crash right after it would. */
+  afterLabel?: (change: Parameters<MemoryHandle['label']>[1]) => void
 }
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit }: HostOptions = {}) {
+type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
+
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -59,7 +63,12 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     await beforeThreadRead?.()
     return handle.thread(...args)
   }
-  const bridgeBoard = { ...handle, thread }
+  const label: typeof handle.label = async (id, change) => {
+    const labelled = await handle.label(id, change)
+    afterLabel?.(change)
+    return labelled
+  }
+  const bridgeBoard = { ...handle, thread, label }
   const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}) })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
@@ -806,4 +815,28 @@ test('A Send again request rid is bound to one delivery: another delivery with t
   assert.equal(host.fake.accepted.send, 1, 'only the first delivery is sent again')
   assert.ok((await host.posted(ui(1))).labels.fwd)
   assert.deepEqual(await bridge.deliveries([ui(2)]), { [ui(2)]: 'uncertain' })
+})
+
+test('A crash after the Board update that marks a gone thread, before the state file saves, still reads unconfirmed', async (t) => {
+  let crash = false
+  const host = await startHost(t, {
+    afterLabel: (change) => {
+      if (crash && change.set?.undeliverable) throw new Error('the app died after the Board update')
+    },
+  })
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'T3 took it; the answer was lost.' })
+  host.fake.failNext({ kind: 'lost' })
+  await host.bridge().run()
+  host.fake.removeThread(to)
+  crash = true
+  await assert.rejects(host.bridge().run(), /died after the Board update/)
+  crash = false
+  const [record] = await host.records()
+  assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['to-missing', '1'])
+  const restarted = host.bridge()
+  assert.deepEqual(await restarted.deliveries([ui(1)]), { [ui(1)]: 'unconfirmed' })
+  await restarted.run()
+  assert.deepEqual(await restarted.deliveries([ui(1)]), { [ui(1)]: 'unconfirmed' })
 })
