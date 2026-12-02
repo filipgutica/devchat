@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +12,7 @@ import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
 import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
-import { foldState, isStateLabel } from '../src/server/fold.ts'
+import { foldState, foldVersion, isStateLabel } from '../src/server/fold.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import { appMarker, boardMarker, refusalReasons, type Intent } from '../src/shared/layout.ts'
 import { createMemoryBoard, startBoardServer } from '../src/testing/index.ts'
@@ -588,6 +588,26 @@ test('After a changed epoch the app drops its cursors: it ingests inbox from its
   await host.writer().pass()
   assert.deepEqual(await host.rootLabels('work-1'), { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open' })
   assert.equal(JSON.parse(await readFile(host.stateFile, 'utf8')).epoch, '2')
+})
+
+test('After a new fold version the app folds every thread again once: PR links a release 1 fold lost come back', async (t) => {
+  const host = await startHost(t)
+  const [first, second] = ['https://github.com/example/project/pull/12', 'https://github.com/example/other/pull/12']
+  await host.submit(work('work-1'))
+  await host.submit({ ...base, rid: 'note-1', kind: 'note', root: 'work-1', text: 'First PR.', pr: first })
+  await host.submit({ ...base, rid: 'note-2', kind: 'note', root: 'work-1', text: 'Second PR.', pr: second })
+  await host.writer().pass()
+  const folded = { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open', 'pr.12': first, 'pr.12.2': second }
+  assert.deepEqual(await host.rootLabels('work-1'), folded)
+
+  // The root and app state as release 1 left them: one link per PR number, the last, and no `fold`.
+  await host.owner.label((await host.owner.posted('app:work-1')).id, { set: { 'pr.12': second }, unset: ['pr.12.2'] })
+  const { fold, ...release1 } = JSON.parse(await readFile(host.stateFile, 'utf8'))
+  assert.equal(fold, foldVersion)
+  await writeFile(host.stateFile, JSON.stringify(release1))
+  await host.writer().pass()
+  assert.deepEqual(await host.rootLabels('work-1'), folded)
+  assert.equal(JSON.parse(await readFile(host.stateFile, 'utf8')).fold, foldVersion)
 })
 
 test('Pending inbox schedules are canceled before each pass and counted in /devchat.json', async (t) => {

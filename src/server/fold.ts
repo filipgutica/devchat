@@ -16,6 +16,12 @@ export const isStateLabel = (key: string) => key === 'status' || key === 'ask' |
  * `kind=react` and changes no root label. A queue applies only to the user's message root while it
  * has no `ask`, and reopens it when resolved; ingest refuses one on any other root.
  */
+/**
+ * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
+ * writer then folds every thread again once, so existing roots get them too.
+ */
+export const foldVersion = 2
+
 export function foldState({ root, replies }: { root: Labels; replies: readonly Labels[] }): Labels {
   const state: Labels = { status: root.kind === 'summary' ? 'done' : 'open' }
   const clearAsk = () => {
