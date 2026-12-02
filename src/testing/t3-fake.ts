@@ -1,6 +1,6 @@
 import { T3Error, type T3Message, type T3Port, type T3Status } from '../server/t3-port.ts'
 
-type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' }
+type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' } | { kind: 'missing' }
 /** `ok` lets one call through, so a failure queued after it lands on a later call. */
 type Queued = Failure | { kind: 'ok' }
 
@@ -33,9 +33,12 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     return !queued || queued.kind === 'ok' ? null : queued
   }
   const missing = (threadId: string) => new T3Error(`no thread ${threadId}`, { kind: 'definite', reason: 'thread-missing' })
-  const thrown = (failed: Failure) => (failed.kind === 'lost' || failed.kind === 'timeout'
-    ? new T3Error(failed.kind === 'lost' ? 'the answer was lost' : 'the call timed out', { kind: 'uncertain' })
-    : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) }))
+  const thrown = (failed: Failure) => {
+    if (failed.kind === 'missing') return new T3Error('no such thread', { kind: 'definite', reason: 'thread-missing' })
+    return failed.kind === 'lost' || failed.kind === 'timeout'
+      ? new T3Error(failed.kind === 'lost' ? 'the answer was lost' : 'the call timed out', { kind: 'uncertain' })
+      : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) })
+  }
 
   function add(threadId: string, role: T3Message['role'], text: string) {
     const list = threads.get(threadId)
@@ -126,7 +129,9 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     post: (threadId: string, role: T3Message['role'], text: string) => add(threadId, role, text),
     /**
      * The next calls fail in this order: `definite` acts not at all; `lost` acts and then throws an
-     * uncertain error; `timeout` throws an uncertain error and acts not at all, as when T3 never got it.
+     * uncertain error; `timeout` throws an uncertain error and acts not at all, as when T3 never got it;
+     * `missing` acts not at all and answers that the thread does not exist, as for a thread deleted
+     * between a list and a read.
      */
     failNext: (...failures: Queued[]) => { next.push(...failures) },
     /** Every call fails with this state until `failAll(null)`. */

@@ -165,7 +165,8 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
   /**
    * Whether this delivery's T3 act happened: a message that begins with its key in the thread it was
    * sent to, or a thread listed in the item's project with the key in its title whose first message
-   * begins with the key. Null when a list or read failed: the search is inconclusive.
+   * begins with the key. A worker thread T3 answers does not exist holds no send, so the search goes
+   * on to the launch. Null when any other list or read failed: the search is inconclusive.
    */
   async function actedBefore(id: string, { thread, env, repo }: Printed) {
     const keyed = ({ role, text }: T3Message) => role === 'user' && firstLine(text) === key(id)
@@ -180,12 +181,8 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
       const projectId = projectOf(repo)
       if (projectId === undefined) return false
       for (const listed of await host.fake.list({ projectId, titleContains: key(id) })) {
-        try {
-          const [first] = await readAll(listed.threadId)
-          if (first && keyed(first)) return true
-        } catch (error) {
-          if (!gone(error)) throw error
-        }
+        const [first] = await readAll(listed.threadId)
+        if (first && keyed(first)) return true
       }
       return false
     } catch (error) {
@@ -423,8 +420,15 @@ test('A crash after a launch and before the ack: a fresh turn meets claimed, fin
 })
 
 test('claimed with an inconclusive search: a failed read or list leaves the delivery open, with no act and no ack', async (t) => {
-  // The first T3 call of the search is the read of the gone thread; the second is the list.
-  for (const [name, failures] of [['the read fails', [{ kind: 'definite' }]], ['the list fails', [{ kind: 'ok' }, { kind: 'definite' }]]] as const) {
+  // The first T3 call of the search is the read of the worker's thread, the second the list, the
+  // third the read of the one thread it lists. Only a missing worker thread lets the search go on.
+  for (const [name, failures] of [
+    ['the worker read is refused', [{ kind: 'definite' }]],
+    ['the worker read times out', [{ kind: 'timeout' }]],
+    ['the worker read meets a permission failure', [{ kind: 'definite', state: 'mode-denied' }]],
+    ['the list fails', [{ kind: 'ok' }, { kind: 'definite' }]],
+    ['a listed thread is missing when read', [{ kind: 'ok' }, { kind: 'ok' }, { kind: 'missing' }]],
+  ] as const) {
     await t.test(name, async (t) => {
       const host = await startHost(t)
       const { coordinator, envelope } = await answerFor(host)
