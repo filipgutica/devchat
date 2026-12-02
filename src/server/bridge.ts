@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { attemptKey, attemptLine, deliveryRecord, envelopeLine, type DeliveryState } from '../shared/delivery.ts'
 import { boardMarker, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
-import { T3Error, type T3Port, type T3Status } from './t3-port.ts'
+import { T3Error, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
 import { channelPages, findOwn, readWholeThread, setLabelsUnlessDeleted, withDigest } from './writer.ts'
 
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
@@ -132,33 +132,40 @@ const standingLimit = 100
  * keeps the user's messages: a root in `msg` and a reply with `kind=answer`, a typed answer or an
  * accepted reaction, without `fwd`. For each it writes the delivery record `out:<rid>` once, sends
  * the envelope to the record's `to`, sets `fwd=<to>` on the message, and only then moves past it. A
- * message it cannot settle stops its channel, so two replies to one root arrive in order.
+ * message it cannot settle waits among the held attempts or the pending retries, and holds back the
+ * later messages of its own thread, so two replies to one root arrive in order.
  *
  * Two guarantees are kept apart (plan §1): `fwd` says T3 accepted the send. The bridge records an
  * attempt before each send; a delivery with an attempt and no `fwd` is uncertain, and before a
- * resend the bridge reads the record's `to` thread back to the attempt's time for the envelope's
- * line 1. Found: it marks and sends nothing. A definite failure clears the attempt and is retried.
+ * resend the bridge reads the record's `to` thread back to the attempt's time for a message sent
+ * into it whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
+ * failure clears the attempt and is retried.
  */
 export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () => board(), now = () => new Date(), readLimit = 100, scanLimit = 500 }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
 
   /**
-   * Whether the record's `to` thread holds the envelope of any of these tries: a message created at
-   * or after a try whose last line carries that try's key, reading back a page at a time to the
-   * oldest try. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
+   * Whether the record's `to` thread holds the envelope of any of these tries: a message sent into
+   * the thread (`role: 'user'`; the agent may quote one) at or after a try, whose last line carries
+   * that try's key, reading back a page at a time to the oldest try. Line 1 alone proves nothing:
+   * another sender, or an older send, can repeat it. `unknown` when a page does not move back past
+   * the last or its time cannot be read, so a misbehaving read ends rather than loops.
    */
-  async function sentSince(threadId: string, tries: Try[]) {
+  async function sentSince(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
     const since = new Map(tries.map(({ at, key }) => [attemptLine(key), Date.parse(at)]))
     const oldestTry = Math.min(...since.values())
-    const shows = ({ text, createdAt }: { text: string; createdAt: string }) => {
+    const shows = ({ role, text, createdAt }: T3Message) => {
       const at = since.get(text.split('\n').at(-1) ?? '')
-      return at !== undefined && Date.parse(createdAt) >= at
+      return role === 'user' && at !== undefined && Date.parse(createdAt) >= at
     }
     for (let beforePosition: number | undefined; ;) {
       const { messages } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
-      if (messages.some(shows)) return true
+      if (messages.some(shows)) return 'found'
       const oldest = messages[0]
-      if (!oldest || Date.parse(oldest.createdAt) < oldestTry) return false
+      if (!oldest) return 'absent'
+      const oldestAt = Date.parse(oldest.createdAt)
+      if (Number.isNaN(oldestAt) || (beforePosition !== undefined && oldest.position >= beforePosition)) return 'unknown'
+      if (oldestAt < oldestTry) return 'absent'
       beforePosition = oldest.position
     }
   }
@@ -169,7 +176,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
    */
   async function reconcile(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'gone' | 'unknown'> {
     try {
-      return await sentSince(threadId, tries) ? 'found' : 'absent'
+      return await sentSince(threadId, tries)
     } catch (error) {
       if (!(error instanceof T3Error) || error.state) throw error
       return error.kind === 'definite' && await threadMissing(threadId) ? 'gone' : 'unknown'
@@ -471,11 +478,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
    */
   async function resend(delivery: string, request: string): Promise<'resend' | 'queued' | 'used' | 'sent' | 'conflict' | 'refused'> {
     const port = createBoardPort(openBoard())
+    const state = await currentState(port)
+    if (state && (boundElsewhere(state, request, delivery) || request in state.stops)) return 'conflict'
     const message = await findOwn(port, `app:${delivery}`)
     if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
-    const state = await currentState(port)
     if (!state) return 'refused'
-    if (boundElsewhere(state, request, delivery) || request in state.stops) return 'conflict'
     const attempt = state.attempts[delivery]
     if (!attempt) return 'refused'
     if (attempt.resend) return 'queued'
@@ -549,17 +556,25 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     return (attempt?.tries.length ?? 0) > 0 ? 'confirming' : 'waiting'
   }
 
+  /** Whether the message `app:<id>` can have a delivery state: a forwarded or deleted one has none, whatever the state file still says. */
+  async function unforwarded(port: BoardPort, id: string) {
+    const message = await findOwn(port, `app:${id}`)
+    return message !== null && !message.deleted && message.labels.fwd === undefined
+  }
+
+  /** Whether a post is a record a message's delivery state can be read from: a live root in `out`, not a summary's. */
+  const isMessageRecord = (record: MessageView) =>
+    !record.deleted && record.channel === channels.out && record.re === null && record.labels.kind !== 'summary'
+
   /** The asked messages' states from their records and attempts; answers the ones that have neither. */
   async function askedStates(port: BoardPort, state: BridgeState, rids: string[], found: Record<string, DeliveryState>) {
     const unrecorded: string[] = []
     for (const id of rids) {
-      // A message forwarded or deleted has no delivery state, whatever the state file still says.
-      const message = await findOwn(port, `app:${id}`)
-      if (!message || message.deleted || message.labels.fwd !== undefined) continue
+      if (!await unforwarded(port, id)) continue
       // A record alone says nothing about this epoch: only its label, an attempt, a pending retry,
       // or a place past the cursor shows the bridge still has the message.
       const record = await findOwn(port, `out:${id}`)
-      const usable = record && !record.deleted && record.channel === channels.out && record.re === null
+      const usable = record !== null && isMessageRecord(record)
       if (usable && (record.labels.undeliverable !== undefined || id in state.attempts)) found[id] = recordedState(id, record.labels, state)
       else unrecorded.push(id)
     }
@@ -606,20 +621,25 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
    * newest `standingLimit` records with that label.
    */
   async function standingStates(port: BoardPort, state: BridgeState, found: Record<string, DeliveryState>) {
+    // The record's `undeliverable` wins over the state file: a run or a Stop trying that died after
+    // the Board update, before it saved, leaves the attempt or the pending retry behind.
+    const marked = async (id: string) => {
+      const record = await findOwn(port, `out:${id}`)
+      return record !== null && isMessageRecord(record) && record.labels.undeliverable !== undefined ? recordedState(id, record.labels, state) : null
+    }
     for (const [id, attempt] of Object.entries(state.attempts)) {
-      if (found[id] || !(attempt.held || attempt.resend)) continue
-      const message = await findOwn(port, `app:${id}`)
-      if (message && !message.deleted && message.labels.fwd === undefined) found[id] = recordedState(id, {}, state)
+      if (found[id] || !(attempt.held || attempt.resend) || !await unforwarded(port, id)) continue
+      found[id] = await marked(id) ?? recordedState(id, {}, state)
     }
     for (const { rid: id, refused } of state.pending) {
-      if (!refused || found[id]) continue
-      const message = await findOwn(port, `app:${id}`)
-      if (message && !message.deleted && message.labels.fwd === undefined) found[id] = 'refused'
+      if (!refused || found[id] || !await unforwarded(port, id)) continue
+      found[id] = await marked(id) ?? 'refused'
     }
     const { threads } = await port.threads({ channel: channels.out, label: ['undeliverable'], limit: standingLimit })
-    for (const { message } of threads) {
-      const id = message.labels.rid
-      if (id !== undefined && !message.deleted) found[id] ??= recordedState(id, message.labels, state)
+    for (const { message: record } of threads) {
+      const id = record.labels.rid
+      if (id === undefined || found[id] || !isMessageRecord(record) || !await unforwarded(port, id)) continue
+      found[id] = recordedState(id, record.labels, state)
     }
   }
 

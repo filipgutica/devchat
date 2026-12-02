@@ -11,7 +11,7 @@ import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
 import { T3Error, type T3Port } from '../src/server/t3-port.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { envelopeLine } from '../src/shared/delivery.ts'
+import { attemptLine, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
 import type { Intent, UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
 
@@ -401,6 +401,56 @@ for (const [name, offset] of [['a stale message from before the attempt', -60_00
     // Marked only by a send the bridge made: never by a line it did not send.
     const fwd = (await host.posted(ui(1))).labels.fwd
     assert.equal(host.fake.accepted.send, fwd === undefined ? 0 : 1, `fwd=${fwd}, sends=${host.fake.accepted.send}`)
+  })
+}
+
+test('Reconciliation does not mark on the thread\'s agent quoting the envelope: only a message sent into the thread counts', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out before T3 got it.' })
+  host.fake.failNext({ kind: 'timeout' })
+  await host.bridge().run()
+  const [sent] = JSON.parse(await readFile(host.stateFile, 'utf8')).attempts[ui(1)].tries
+  host.fake.post(to, 'assistant', `You sent me this:\n${envelopeLine(ui(1))}\n${attemptLine(sent.key)}`)
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+})
+
+for (const [name, misread] of [['answers the same page again', 'repeat'], ['answers a time it cannot parse', 'time']] as const) {
+  test(`A reconciliation read that ${name} ends as a failed check: a queued Send again waits as checking, and sends once the read behaves`, async (t) => {
+    let misbehave = false
+    let reads = 0
+    const host = await startHost(t, {
+      wrap: (port) => ({
+        ...port,
+        async read(input) {
+          if (!misbehave) return port.read(input)
+          // A loop that never ends would hang the run inside exclusive(): fail it instead.
+          if (++reads > 10) throw new Error('the read never ends')
+          const { messages } = await port.read(misread === 'repeat' ? { threadId: input.threadId, limit: input.limit } : input)
+          return { messages: misread === 'time' ? messages.map((message) => ({ ...message, createdAt: 'not a time' })) : messages }
+        },
+      }),
+    })
+    await host.bridge().run()
+    const to = await host.coordinatorThread('2026-12-02')
+    await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out before T3 got it.' })
+    host.fake.failNext({ kind: 'timeout' })
+    const bridge = host.bridge()
+    await bridge.run()
+    for (let n = 1; n <= 7; n += 1) host.fake.post(to, 'assistant', `Working on step ${n}.`)
+    assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+    misbehave = true
+    await bridge.run()
+    assert.equal(host.fake.accepted.send, 0, 'no resend before T3 can check the earlier try')
+    assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
+    misbehave = false
+    await bridge.run()
+    assert.equal((await host.posted(ui(1))).labels.fwd, to)
+    assert.deepEqual(host.delivered(to), [ui(1)])
   })
 }
 
@@ -837,6 +887,8 @@ test('A crash after the Board update that marks a gone thread, before the state 
   assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['to-missing', '1'])
   const restarted = host.bridge()
   assert.deepEqual(await restarted.deliveries([ui(1)]), { [ui(1)]: 'unconfirmed' })
+  // Unasked, it reads from the record too: the state file still holds the attempt.
+  assert.deepEqual(await restarted.deliveries([]), { [ui(1)]: 'unconfirmed' })
   await restarted.run()
   assert.deepEqual(await restarted.deliveries([ui(1)]), { [ui(1)]: 'unconfirmed' })
 })
@@ -901,4 +953,63 @@ test('Stop trying on a held delivery whose resends T3 refuses keeps unconfirmed,
   const [record] = await host.records()
   assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', '1'])
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+})
+
+test('A crash after Stop trying updates the Board, before the state file saves, reads given-up, asked for or not', async (t) => {
+  let crash = false
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async send(input) {
+        if (input.clientRequestId === ui(1)) throw new T3Error('permission denied for this thread', { kind: 'definite' })
+        return port.send(input)
+      },
+    }),
+    afterLabel: (change) => {
+      if (crash && change.set?.undeliverable) throw new Error('the app died after the Board update')
+    },
+  })
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'T3 refuses this one.' })
+  await host.bridge().run()
+  crash = true
+  await assert.rejects(host.bridge().stop(ui(1), ui(900)), /died after the Board update/)
+  crash = false
+  const restarted = host.bridge()
+  assert.deepEqual(await restarted.deliveries([]), { [ui(1)]: 'given-up' })
+  assert.deepEqual(await restarted.deliveries([ui(1)]), { [ui(1)]: 'given-up' })
+})
+
+test('An undeliverable record whose message was deleted or forwarded, or that delivers no message, has no state', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  host.fake.removeThread(to)
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'Deleted later.' },
+    { kind: 'msg', rid: ui(2), text: 'Forwarded later.' },
+    { kind: 'msg', rid: ui(3), text: 'Stays undeliverable.' },
+  )
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([]), { [ui(1)]: 'undeliverable', [ui(2)]: 'undeliverable', [ui(3)]: 'undeliverable' })
+  await host.handle.delete((await host.posted(ui(1))).id)
+  await host.handle.label((await host.posted(ui(2))).id, { set: { fwd: to } })
+  const { channel, ...summary } = deliveryRecord({ id: 'summary@2026-12-02', kind: 'summary', date: '2026-12-02', to, nonce: '0'.repeat(32) })
+  await host.handle.post(channel, { ...summary, labels: { ...summary.labels, undeliverable: 'to-missing' } })
+  assert.deepEqual(await host.bridge().deliveries([]), { [ui(3)]: 'undeliverable' })
+})
+
+test('Send again checks its rid first: a rid bound to one delivery conflicts on another, even one that carries fwd', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Held.' }, { kind: 'msg', rid: ui(2), text: 'Held, then forwarded.' })
+  host.fake.failNext({ kind: 'timeout' }, { kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  await host.handle.label((await host.posted(ui(2))).id, { set: { fwd: to } })
+  assert.equal(await bridge.resend(ui(2), ui(900)), 'conflict')
+  assert.equal(await bridge.resend(ui(2), ui(901)), 'sent')
 })
