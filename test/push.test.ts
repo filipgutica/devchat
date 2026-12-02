@@ -67,7 +67,7 @@ async function startHost(t: TestContext, { crashBeforeMark = () => false }: { cr
     answer: (_endpoint: string): number | Promise<number> => 201,
     /** Runs as push's label request goes out, before the board takes it. */
     beforeMark: async () => {},
-    async push({ enabled = true, deadline }: { enabled?: boolean; deadline?: number } = {}) {
+    async push({ enabled = true, deadline, reminder }: { enabled?: boolean; deadline?: number; reminder?: () => Promise<string | null> } = {}) {
       const send: PushSend = async ({ subscription, text, signal }) => {
         sent.push({ endpoint: subscription.endpoint, text })
         host.signals.push(signal)
@@ -79,7 +79,7 @@ async function startHost(t: TestContext, { crashBeforeMark = () => false }: { cr
         await host.beforeMark()
         return handle.label(id, change)
       }
-      return createPush({ enabled, file: host.file, send, ...(deadline === undefined ? {} : { deadline }), openBoard: () => ({ ...handle, label }) })
+      return createPush({ enabled, file: host.file, send, ...(deadline === undefined ? {} : { deadline }), ...(reminder ? { reminder } : {}), openBoard: () => ({ ...handle, label }) })
     },
     /** Puts intents in the inbox for the writer's next pass. */
     async post(...intents: Intent[]) {
@@ -634,4 +634,61 @@ test('A subscription in push.json that devchat no longer accepts is dropped with
   assert.deepEqual(host.sent.map(({ endpoint }) => endpoint), [subscription(1).endpoint])
   assert.equal((await host.labels('work-1')).pushed, 'ask-1')
   assert.deepEqual((await host.stored()).map(({ endpoint }) => endpoint), [subscription(1).endpoint])
+})
+
+test('The T3 reminder pushes once per token: each device once, a failed one again next pass, none after a restart, and again for a new token', async (t) => {
+  const host = await startHost(t)
+  let due: string | null = null
+  const reminder = async () => due
+  const push = await host.push({ reminder })
+  await push.subscribe(subscription(1))
+  await push.subscribe(subscription(2))
+  await push.run()
+  assert.equal(host.sent.length, 0, 'nothing before the reminder is due')
+
+  due = 'reconnect@2026-12-30T12:00:00.000Z'
+  host.answer = (endpoint) => (endpoint === subscription(2).endpoint ? 500 : 201)
+  await push.run()
+  host.answer = () => 201
+  await push.run()
+  await push.run()
+  // A restart reads push.json again: the reminder is decided, so no device hears it twice.
+  await (await host.push({ reminder })).run()
+  assert.deepEqual({ first: host.sentTo(1), second: host.sentTo(2), texts: [...new Set(host.sent.map(({ text }) => text))] },
+    { first: 1, second: 2, texts: ['Reconnect devchat to T3'] })
+
+  // A blocked ask beside the reminder still gets its own push, and the reminder stays decided.
+  await host.submit(work, blockingAsk('ask-1'))
+  await push.run()
+  assert.deepEqual({ first: host.sentTo(1), second: host.sentTo(2), pushed: (await host.labels('work-1')).pushed }, { first: 2, second: 3, pushed: 'ask-1' })
+
+  // A new token has a new expiry: one more reminder each.
+  due = 'reconnect@2027-01-29T12:00:00.000Z'
+  await push.run()
+  await push.run()
+  assert.deepEqual({ first: host.sentTo(1), second: host.sentTo(2) }, { first: 3, second: 4 })
+
+  // Once no reminder is due, push.json keeps no trace of it.
+  due = null
+  await push.run()
+  const stored = JSON.parse(await readFile(host.file, 'utf8')) as { decided: string[]; subscriptions: StoredSubscription[] }
+  assert.deepEqual({ decided: stored.decided, delivered: stored.subscriptions.flatMap(({ delivered }) => delivered) }, { decided: [], delivered: [] })
+})
+
+test('A crash after the reminder reached a device, before push.json recorded it, sends that device one more and no other', async (t) => {
+  const host = await startHost(t)
+  const reminder = async () => 'reconnect@2026-12-30T12:00:00.000Z'
+  const push = await host.push({ reminder })
+  await push.subscribe(subscription(1))
+  await push.subscribe(subscription(2))
+  // Device 2's answer never comes back: the app dies with its send out.
+  const held = holdSend()
+  host.answer = (endpoint) => (endpoint === subscription(2).endpoint ? held.send() : 201)
+  void push.run()
+  await held.reached
+  // Device 1's answer came, and push.json records it before the crash.
+  for (let tries = 0; !(await host.stored())[0]?.delivered.length && tries < 200; tries += 1) await delay(5)
+  host.answer = () => 201
+  await (await host.push({ reminder })).run()
+  assert.deepEqual({ first: host.sentTo(1), second: host.sentTo(2) }, { first: 1, second: 2 })
 })

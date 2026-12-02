@@ -1,18 +1,17 @@
 import { board, BoardError, type Board } from '@vercel/board'
 import { createECDH } from 'node:crypto'
-import { constants } from 'node:fs'
-import { open, rename, rm, writeFile } from 'node:fs/promises'
 import { Agent, request } from 'node:https'
 import webPush from 'web-push'
 import { z } from 'zod'
 import { channels } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
+import { readPrivateFile, writePrivateFile } from './private-file.ts'
 import { allThreads, findOwn, setLabelsUnlessDeleted } from './writer.ts'
 
 /** The only texts a push carries (§14): never a question, repo, or machine. */
 const pushText = {
   blocked: 'An agent is waiting on you',
-  /** The T3 token reminder's text (S2.4 sends it). */
+  /** The T3 token reminder's text, from 3 days before the token expires. */
   reconnect: 'Reconnect devchat to T3',
 } as const
 export type PushText = typeof pushText[keyof typeof pushText]
@@ -150,28 +149,11 @@ const failure = (outcome: number | unknown) => typeof outcome === 'number' ? `st
 
 /**
  * `push.json`, or null when there is none. It holds the VAPID private key, so it must be a regular
- * file only its owner can read or write; O_NOFOLLOW refuses a symlink, as `readShellFile` does. A
- * refusal stops the app with fixed text.
+ * file only its owner can read or write (`readPrivateFile`). A refusal stops the app with fixed text.
  */
 async function readStore(file: string): Promise<Store | null> {
-  let text: string
-  const refused = new Error(`${file} must be a regular file of mode 600, not a link: fix or remove it`)
-  try {
-    // O_NONBLOCK: opening a named pipe with no writer would otherwise wait forever, before the type check.
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const stats = await handle.stat()
-      if (!stats.isFile() || (stats.mode & 0o7777) !== 0o600) throw refused
-      text = await handle.readFile('utf8')
-    } finally {
-      await handle.close()
-    }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT') return null
-    if (code === 'ELOOP') throw refused
-    throw error
-  }
+  const text = await readPrivateFile(file)
+  if (text === null) return null
   // A file that does not parse stops the app: new keys would orphan every subscription. The error
   // is fixed text, since a parse error can quote the file, which holds the private key.
   let parsed: z.infer<typeof storeFileSchema>
@@ -192,12 +174,7 @@ async function readStore(file: string): Promise<Store | null> {
 }
 
 /** Writes the store as a new file, mode 600, then renames it into place. */
-async function writeStore(file: string, store: Store) {
-  const temporary = `${file}.tmp`
-  await rm(temporary, { force: true })
-  await writeFile(temporary, JSON.stringify(store), { mode: 0o600, flag: 'wx' })
-  await rename(temporary, file)
-}
+const writeStore = (file: string, store: Store) => writePrivateFile(file, JSON.stringify(store))
 
 type PushOptions = {
   /** `push.enabled` from the host's settings; off, the app keeps no keys and sends nothing. */
@@ -208,6 +185,11 @@ type PushOptions = {
   /** Milliseconds one send may take, start to answer; 10 seconds unless a test sets it. */
   deadline?: number
   openBoard?: () => Board
+  /**
+   * The T3 token reminder due now (§14, P4): its key, `reconnect@<expiresAt>`, from 3 days before the
+   * token expires, or null. A new token has a new key, so each token is reminded of once.
+   */
+  reminder?: () => Promise<string | null>
 }
 
 /**
@@ -221,8 +203,13 @@ type PushOptions = {
  * records before the label is written. A crash between a send and its record
  * sends again to that subscription: a second notification is accepted, a lost one is not. Off, it
  * accepts no subscription and sends nothing.
+ *
+ * The T3 reminder (`reminder`) rides the same pass and the same records: its key takes the place of a
+ * turn in `delivered` and `decided`, which keep it while it is due. Once every kept subscription has it,
+ * `decided` holds it and no device is sent it again, also after a restart; a crash before a device's
+ * record sends that device one more. No rid holds `@`, so the key never names a turn.
  */
-export async function createPush({ enabled, file, send = sendWebPush, deadline = sendDeadline, openBoard = () => board() }: PushOptions) {
+export async function createPush({ enabled, file, send = sendWebPush, deadline = sendDeadline, openBoard = () => board(), reminder }: PushOptions) {
   let store: Store | null = null
   if (enabled) {
     store = await readStore(file)
@@ -280,14 +267,14 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
    * skipped, so a stalled push service costs a pass one deadline, not one per blocked item. It
    * returns once every send it started settled, and rejects when a record could not be written.
    */
-  async function pushTurn(turn: string, failing: Set<string>) {
+  async function pushTurn(turn: string, text: PushText, failing: Set<string>) {
     if (!store) return
     const { vapid } = store
     let gone = 0
     const targets = store.subscriptions.filter(({ endpoint, delivered }) => !delivered.includes(turn) && !failing.has(endpoint))
     const settled = await Promise.allSettled(targets.map(async ({ delivered: _, ...subscription }) => {
       const signal = AbortSignal.timeout(deadline)
-      const outcome = await Promise.race([send({ subscription, text: pushText.blocked, vapid, signal }), aborted(signal)]).catch((error: unknown) => error)
+      const outcome = await Promise.race([send({ subscription, text, vapid, signal }), aborted(signal)]).catch((error: unknown) => error)
       // Only the subscription that was sent to: one renewed since keeps its new keys and has not taken the turn.
       if (typeof outcome === 'number' && isGone(outcome)) {
         gone++
@@ -316,12 +303,16 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
     return { next: { ...current, decided: [...current.decided, turn] }, result: true }
   })
 
-  /** One push for each blocked ask not pushed yet (see above), from the folded root labels. */
+  /**
+   * One push for each blocked ask not pushed yet (see above), from the folded root labels, then the
+   * T3 reminder while it is due and not yet decided.
+   */
   async function pass() {
     if (!store || store.subscriptions.length === 0) return
     const port = createBoardPort(openBoard())
     const waiting = new Set<string>()
     const failing = new Set<string>()
+    const due = await reminder?.() ?? null
     const waitsOn = (labels: Record<string, string>, turn: string) => labels.status === 'blocked' && labels.ask === 'open' && labels.turn === turn && labels.pushed !== turn
     for (const { message: root } of await allThreads(port, { channel: channels.work, label: ['status=blocked'] })) {
       const { rid, turn } = root.labels
@@ -333,7 +324,7 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
       const live = rid === undefined ? null : await findOwn(port, `app:${rid}`)
       if (!live || live.deleted || !waitsOn(live.labels, turn)) continue
       // A decided turn is only labeled: a crash or a failed label before left it so.
-      if (!store.decided.includes(turn)) await pushTurn(turn, failing)
+      if (!store.decided.includes(turn)) await pushTurn(turn, pushText.blocked, failing)
       if (!await decide(turn)) {
         waiting.add(turn)
         continue
@@ -345,16 +336,23 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
         if (!(error instanceof BoardError && error.code === 'label_conflict')) throw error
       }
     }
+    if (due !== null && !store.decided.includes(due)) {
+      await pushTurn(due, pushText.reconnect, failing)
+      await decide(due)
+    }
     // Only a turn some subscription still waits for needs its record. This drops the turns of items
     // now pushed, no longer blocked, or gone, so `delivered` holds at most one turn per waiting item.
-    // Every decided turn still waiting was labeled above, so `decided` empties.
+    // Every decided turn still waiting was labeled above, so `decided` empties. The due reminder's key
+    // stays in both: it has no label to hold its decision.
+    const kept = (key: string) => waiting.has(key) || key === due
     await change((current) => {
       const subscriptions = current.subscriptions.map((one) => {
-        const delivered = one.delivered.filter((turn) => waiting.has(turn))
+        const delivered = one.delivered.filter(kept)
         return delivered.length === one.delivered.length ? one : { ...one, delivered }
       })
-      const unchanged = current.decided.length === 0 && subscriptions.every((one, index) => one === current.subscriptions[index])
-      return { next: unchanged ? null : { ...current, subscriptions, decided: [] }, result: undefined }
+      const decided = current.decided.filter((key) => key === due)
+      const unchanged = decided.length === current.decided.length && subscriptions.every((one, index) => one === current.subscriptions[index])
+      return { next: unchanged ? null : { ...current, subscriptions, decided }, result: undefined }
     })
   }
 
