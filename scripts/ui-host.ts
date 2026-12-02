@@ -101,7 +101,7 @@ export async function startUiHost({
   }
   const app = createApp({
     version: 'dev', shell, writerStats: writer.stats, ...(bridge ? { t3Status: bridge.status } : {}),
-    ui: { settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake },
+    ui: { settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake, ...(bridge ? { bridge } : {}) },
   })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')

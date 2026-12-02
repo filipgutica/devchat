@@ -4,7 +4,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type RefusalReason, type UserWrite,
+  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type RefusalReason, type UserPostWrite,
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
@@ -379,7 +379,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /** The post a UI write stands for, or `root` when it names no root it may go under. */
-  async function plannedUserPost(port: BoardPort, write: Exclude<UserWrite, { kind: 'react' }>): Promise<PlannedPost | 'root'> {
+  async function plannedUserPost(port: BoardPort, write: Exclude<UserPostWrite, { kind: 'react' }>): Promise<PlannedPost | 'root'> {
     if (!('root' in write)) {
       const channel = { todo: channels.todos, work: channels.work, msg: channels.msg }[write.kind]
       return withDigest({ channel, parent: null, text: write.text, labels: definedLabels({ rid: write.rid, by: 'user', repo: write.repo }) })
@@ -393,7 +393,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /** Why a new UI write is refused: `repo` off the allowlist, or `re` not a question in its thread. */
-  async function checkNewUserPost(port: BoardPort, write: Exclude<UserWrite, { kind: 'react' }>, post: PlannedPost): Promise<UserWriteRefusal | null> {
+  async function checkNewUserPost(port: BoardPort, write: Exclude<UserPostWrite, { kind: 'react' }>, post: PlannedPost): Promise<UserWriteRefusal | null> {
     if ('repo' in write && write.repo !== undefined && !isAllowlisted(write.repo, settings.allowlist)) return 'repo'
     if (post.labels.re === undefined) return null
     const question = await findOwn(port, `app:${post.labels.re}`)
@@ -406,7 +406,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * app writes nothing, folds its thread again, and answers `replayed`. Refused: `root`, `repo`,
    * `re` (see above), `conflict` when the rid holds another post, or `invalid` when Board refuses it.
    */
-  async function writeUserPost(write: UserWrite): Promise<UserWriteResult> {
+  async function writeUserPost(write: UserPostWrite): Promise<UserWriteResult> {
     const port = createBoardPort(openBoard())
     if (write.kind === 'react') return writeReaction(port, write)
     const post = await plannedUserPost(port, write)
@@ -433,7 +433,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * even after the thread moved on. A reaction may name the root, or a live reply in its thread that
    * the user did not write (the user's replies are answers and reactions): `re` otherwise.
    */
-  async function writeReaction(port: BoardPort, write: Extract<UserWrite, { kind: 'react' }>): Promise<UserWriteResult> {
+  async function writeReaction(port: BoardPort, write: Extract<UserPostWrite, { kind: 'react' }>): Promise<UserWriteResult> {
     const root = await userWriteRoot(port, write.root, conversationChannels)
     if (!root) return { refused: 'root' }
     const target = write.re === write.root ? root : await findOwn(port, `app:${write.re}`)
@@ -462,7 +462,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   return {
     pass: () => exclusive(runPass),
-    writeUser: (write: UserWrite) => exclusive(() => writeUserPost(write)),
+    writeUser: (write: UserPostWrite) => exclusive(() => writeUserPost(write)),
     stats: () => ({ inboxSchedulesCanceled }),
   }
 }

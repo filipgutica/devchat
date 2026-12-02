@@ -22,7 +22,14 @@ const bridgeStateSchema = z.object({
   epoch: z.string().nullable(),
   cursor: z.record(z.string(), z.string()),
   pending: z.array(z.object({ rid: z.string(), root: z.string() })).default([]),
-  attempts: z.record(z.string(), z.object({ at: z.iso.datetime(), key: attemptKey })),
+  attempts: z.record(z.string(), z.object({
+    at: z.iso.datetime(),
+    key: attemptKey,
+    /** A run found the send's fate unknown: the bridge never sends it again on its own. */
+    held: z.literal(true).optional(),
+    /** The user asked to send it again (UI route, `resend`): the next run makes a new attempt. */
+    resend: z.literal(true).optional(),
+  })),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
 
@@ -72,6 +79,13 @@ export function envelope({ id, key, message, root, replies }: { id: string; key:
     attemptLine(key),
   ].join('\n')
 }
+
+/**
+ * Where a delivery the bridge took up stands, beyond `fwd` on the message: `recorded` (its record is
+ * written, not yet sent), `uncertain` (held: a send's fate is unknown), `sending` (the user asked to
+ * send it again), or `undeliverable` (its `to` thread is gone).
+ */
+export type DeliveryState = 'recorded' | 'uncertain' | 'sending' | 'undeliverable'
 
 type BridgeOptions = {
   t3: T3Port
@@ -210,17 +224,30 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       console.error(`devchat: bridge: T3 ${error.kind === 'definite' ? 'refused' : 'did not answer'} out:${id}; retrying next run: ${error.message}`)
       return 'retry' as const
     }
+    const hold = async () => {
+      const attempt = state.attempts[id]
+      if (attempt && !attempt.held) {
+        attempt.held = true
+        await writeBridgeState(stateFile, state)
+        console.error(`devchat: bridge: out:${id} may have reached T3; it is held until T3 shows it or the user sends it again`)
+      }
+      return 'settled' as const
+    }
 
-    // Uncertain: an earlier send may have reached T3. A read that fails holds the message.
+    // An earlier attempt whose fate is unknown: a lost answer, or a run that died after recording it.
+    // Only its key in the `to` thread marks it; otherwise it is held and never sent again on its
+    // own, since T3 may still show it later. Each run reads again; the user may send it again.
     const attempt = state.attempts[id]
-    if (attempt) {
+    if (attempt && !attempt.resend) {
       let found: boolean
       try {
         found = await sentSince(to, attempt)
       } catch (error) {
-        return failed(error)
+        if (error instanceof T3Error && error.kind === 'definite' && !error.state && await threadMissing(to)) return gone()
+        if (!(error instanceof T3Error) || error.state) throw error
+        return hold()
       }
-      if (found) return mark()
+      return found ? mark() : hold()
     }
     const key = randomBytes(16).toString('hex')
     state.attempts[id] = { at: now().toISOString(), key }
@@ -228,7 +255,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     try {
       await t3.send({ threadId: to, message: envelope({ id, key, message: shown, root, replies }), clientRequestId: id })
     } catch (error) {
-      // A definite failure sent nothing; a lost answer keeps its attempt for reconciliation.
+      // A definite failure sent nothing; a lost answer is held, and later runs only read for it.
+      if (error instanceof T3Error && error.kind === 'uncertain') return hold()
       if (error instanceof T3Error && error.kind === 'definite') {
         delete state.attempts[id]
         await writeBridgeState(stateFile, state)
@@ -261,6 +289,15 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     try {
       status = await t3.status()
       if (status.state !== 'connected') return
+      // Attempts first: each run reads again for a held send, and sends one the user asked to resend.
+      // A resend that meets a definite failure sent nothing, so it joins the retries.
+      for (const id of Object.keys(state.attempts)) {
+        const message = await findOwn(port, `app:${id}`)
+        if (message && await deliver(port, state, message) === 'retry') {
+          state.pending.push({ rid: id, root: message.re ?? message.id })
+          await writeBridgeState(stateFile, state)
+        }
+      }
       const held = new Set<string>()
       for (const item of [...state.pending]) {
         if (held.has(item.root)) continue
@@ -290,8 +327,49 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     }
   }
 
+  // Runs and resend requests take turns, so neither writes the state file over the other.
+  let queue: Promise<unknown> = Promise.resolve()
+  function exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const result = queue.then(task)
+    queue = result.catch(() => {})
+    return result
+  }
+
+  /**
+   * The user's "Send again" for a held delivery (UI route `resend`): the next run sends it with a
+   * new attempt key, to the record's `to`. `sent` when the message already carries `fwd`, so a retry
+   * of the request changes nothing; `refused` for a delivery that is not held.
+   */
+  async function resend(delivery: string): Promise<'resend' | 'sent' | 'refused'> {
+    const port = createBoardPort(openBoard())
+    const message = await findOwn(port, `app:${delivery}`)
+    if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
+    const state = await readBridgeState(stateFile)
+    const attempt = state?.attempts[delivery]
+    if (!state || !attempt || !(attempt.held || attempt.resend)) return 'refused'
+    attempt.resend = true
+    await writeBridgeState(stateFile, state)
+    return 'resend'
+  }
+
+  /** Where each delivery stands, for the UI: see `DeliveryState`. A delivery with no record is left out. */
+  async function deliveries(rids: string[]) {
+    const port = createBoardPort(openBoard())
+    const state = await readBridgeState(stateFile)
+    const found: Record<string, DeliveryState> = {}
+    for (const id of rids) {
+      const record = await findOwn(port, `out:${id}`)
+      if (!record || record.deleted || record.channel !== channels.out || record.re !== null) continue
+      const attempt = state?.attempts[id]
+      found[id] = record.labels.undeliverable ? 'undeliverable' : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'recorded'
+    }
+    return found
+  }
+
   return {
-    run,
+    run: () => exclusive(run),
+    deliveries,
+    resend: (delivery: string) => exclusive(() => resend(delivery)),
     /** The T3 connection as the last run found it, for `/devchat.json`. */
     status: (): T3Status => status,
   }

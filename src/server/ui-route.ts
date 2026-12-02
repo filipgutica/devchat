@@ -1,7 +1,8 @@
 import type { Board, MessageView } from '@vercel/board'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Settings } from '../host/settings.ts'
-import { channels, rid, userWriteSchema, type UserWrite } from '../shared/layout.ts'
+import { channels, rid, uiRid, userWriteSchema, type UserWrite } from '../shared/layout.ts'
+import type { Bridge } from './bridge.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { Guard } from './guard.ts'
 import { findOwn, readWholeThread, type StateWriter, type UserWriteRefusal } from './writer.ts'
@@ -14,6 +15,8 @@ export type UiRouteOptions = {
   openBoard: () => Board
   /** Runs after each write the route made: main wakes the ingest loop (§12). */
   onWrite?: () => void
+  /** The bridge, when T3 is configured: it takes "Send again" and says where each delivery stands. */
+  bridge?: Pick<Bridge, 'resend' | 'deliveries'>
 }
 
 /** The channels the route reads and writes. No query reaches any other channel. */
@@ -28,6 +31,8 @@ const openPageSize = 50
 /** Search returns at most this many threads from each view channel, newest activity first. */
 const searchLimit = 50
 const maxQuery = 200
+/** The most deliveries one `deliveries` read asks about. */
+const maxDeliveries = 50
 
 const json = (response: ServerResponse, status: number, body: unknown) => void response
   .writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -204,7 +209,7 @@ async function readWrite(request: IncomingMessage, guard: Guard): Promise<{ writ
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.
  */
-export function createUiRoute({ settings, guard, writer, openBoard, onWrite }: UiRouteOptions) {
+export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge }: UiRouteOptions) {
   const host = settings.host.toLowerCase()
   const authority = settings.httpsPort === 443 ? host : `${host}:${settings.httpsPort}`
   const origin = `https://${authority}`
@@ -216,11 +221,31 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite }: U
     if (!guard) return json(response, 503, { error: 'the text guard is not loaded' })
     const parsed = await readWrite(request, guard)
     if (!('write' in parsed)) return json(response, parsed.status, parsed.error)
+    if (parsed.write.kind === 'resend') {
+      // No post: the bridge sends the held delivery again, once, with a new attempt.
+      const outcome = bridge ? await bridge.resend(parsed.write.delivery) : 'refused'
+      if (outcome === 'refused') return json(response, 409, { error: 'refused', refused: 'delivery' })
+      json(response, outcome === 'resend' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome })
+      return void onWrite?.()
+    }
     const result = await writer.writeUser(parsed.write)
     if ('refused' in result) return json(response, refusalStatus[result.refused], { error: 'refused', refused: result.refused })
     const { replayed, ...written } = result
     json(response, replayed ? 200 : 201, written)
     onWrite?.()
+  }
+
+  /**
+   * Where the user's messages stand with the bridge, by rid, for the delivery lines (§12): those with
+   * a record, and of them the held, resent, and undeliverable ones. A message with no state here was
+   * never taken up by the bridge, such as one from before it was on. Empty without a bridge.
+   */
+  async function deliveries(_port: BoardPort, query: URLSearchParams): Promise<[number, unknown]> {
+    const rids = query.getAll('rid')
+    if (rids.length === 0 || rids.length > maxDeliveries || !rids.every((one) => uiRid.safeParse(one).success)) {
+      return [400, { error: `rid must name 1 to ${maxDeliveries} UI messages` }]
+    }
+    return [200, { deliveries: bridge ? await bridge.deliveries(rids) : {} }]
   }
 
   /** Answers a request under `/api/ui/`. */
@@ -232,7 +257,7 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite }: U
       if (request.method !== 'POST') return void response.writeHead(405, { Allow: 'POST' }).end()
       return write(request, response)
     }
-    const read = Object.hasOwn(reads, name) ? reads[name] : undefined
+    const read = name === 'deliveries' ? deliveries : Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     // Only the devchat origin's own page reads through the user's browser (devchat#6): another

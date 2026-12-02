@@ -14,7 +14,7 @@ import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
 import { foldState, foldVersion, isStateLabel } from '../src/server/fold.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { appMarker, boardMarker, refusalReasons, type Intent, type UserWrite } from '../src/shared/layout.ts'
+import { appMarker, boardMarker, refusalReasons, type Intent, type UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, deliveryRecord, startBoardServer } from '../src/testing/index.ts'
 import { sha256, withoutDigest } from './digest.ts'
 import { foldFixture } from './fold-fixture.ts'
@@ -130,7 +130,7 @@ function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: 
 }
 
 /** The UI write the user makes for a fixture post: the fixture is the canonical post it yields. */
-function userWriteFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): UserWrite {
+function userWriteFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): UserPostWrite {
   const { rid, kind, re, react, repo } = labels
   assert.ok(rid)
   if (rid === root) return { kind: ({ todos: 'todo', work: 'work', msg: 'msg' } as const)[channel], rid, text, ...(repo ? { repo } : {}) }

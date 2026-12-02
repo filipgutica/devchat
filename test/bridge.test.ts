@@ -9,10 +9,10 @@ import type { MessageView } from '@vercel/board'
 import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
-import type { T3Port } from '../src/server/t3-port.ts'
+import { T3Error, type T3Port } from '../src/server/t3-port.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import { envelopeLine } from '../src/shared/delivery.ts'
-import type { Intent, UserWrite } from '../src/shared/layout.ts'
+import type { Intent, UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
 
 const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -63,7 +63,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
   }
-  const write = async (...writes: UserWrite[]) => {
+  const write = async (...writes: UserPostWrite[]) => {
     for (const one of writes) assert.ok(!('refused' in await writer.writeUser(one)), JSON.stringify(one))
   }
   const messages = async (channel: string) => {
@@ -227,7 +227,7 @@ test('An accepted send whose answer was lost is found by the read and marked, no
   }
 })
 
-test('A crash between send and mark resends the same ID to the record\'s to, also the next day; no second record', async (t) => {
+test('A crash between send and mark holds the delivery; the user\'s resend names the same ID and the record\'s to, also the next day; no second record', async (t) => {
   /** A send that dies with the process: before T3 gets it, or after T3 accepted it. */
   let crash: 'before' | 'after' | null = null
   const host = await startHost(t, {
@@ -251,10 +251,18 @@ test('A crash between send and mark resends the same ID to the record\'s to, als
   const yesterday = record?.to ?? ''
   assert.equal(host.fake.accepted.send, 0)
 
-  // The next day, in a new process: the read finds nothing (the agent's quote is not a send), so it resends to yesterday's thread.
+  // The next day, in a new process: the read finds nothing (the agent's quote is not a send). The
+  // send's fate is unknown, so the bridge holds it and sends nothing.
   host.fake.post(yesterday, 'assistant', envelopeLine(ui(1)))
   host.clock.now = new Date(host.clock.now.getTime() + day)
   crash = null
+  await host.bridge().run()
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(yesterday), [])
+  assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
+  // The user's resend is the one allowed second send: same ID, the record's to, the same record.
+  assert.equal(await host.bridge().resend(ui(1)), 'resend')
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'sending' })
   await host.bridge().run()
   assert.deepEqual(host.delivered(yesterday), [ui(1)])
   assert.equal((await host.posted(ui(1))).labels.fwd, yesterday)
@@ -402,6 +410,8 @@ test('A record whose to thread is gone, as a read confirms, is marked undelivera
   assert.equal(gone?.rid, ui(2))
   assert.equal(gone?.to, yesterday, 'the record keeps its to')
   assert.equal(gone?.undeliverable, 'to-missing')
+  assert.deepEqual(await host.bridge().deliveries([ui(2)]), { [ui(2)]: 'undeliverable' })
+  assert.equal(await host.bridge().resend(ui(2)), 'refused', 'a gone thread is not sent again')
   assert.equal((await host.posted(ui(2))).labels.fwd, undefined)
 
   // The next day: a new message goes to that day's thread; the dead record is not written again.
@@ -433,4 +443,44 @@ test('A definite failure in one thread holds only that thread: its later reply w
   assert.deepEqual(host.delivered(to), [ui(3), ui(1), ui(2)])
   await host.bridge().run()
   assert.equal(host.fake.accepted.send, 3)
+})
+
+test('A send whose answer was lost is held: never resent by a later run, a restart, or a re-approval, and marked once T3 shows it, even late', async (t) => {
+  /** The sends T3 has not shown yet: their answer was lost before T3 recorded them. */
+  const late: string[] = []
+  let lose = false
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async send(input) {
+        if (!lose) return port.send(input)
+        late.push(input.message)
+        throw new T3Error('timed out', { kind: 'uncertain' })
+      },
+    }),
+  })
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.submit(...askedWork)
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Lost in flight.' })
+  lose = true
+  await host.bridge().run()
+  lose = false
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'A later reply goes on.' })
+  // The reverse timing: a retry would begin while T3 has not shown the first send yet.
+  host.fake.changeNamespace()
+  await host.bridge().run()
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(to), [ui(2)], 'the held delivery is not resent; the next one goes')
+  assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
+  assert.equal(await host.bridge().resend(ui(2)), 'sent')
+  assert.equal(await host.bridge().resend('ui-00000000-0000-4000-8000-000000000099'), 'refused')
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), { [ui(1)]: 'uncertain', [ui(2)]: 'recorded' })
+
+  // T3 shows the first send at last: the next run finds its key and marks it, sending nothing.
+  host.fake.post(to, 'user', late[0] ?? '')
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(1))).labels.fwd, to)
+  assert.equal(host.fake.accepted.send, 1)
+  assert.equal(await host.bridge().resend(ui(1)), 'sent')
 })
