@@ -7,7 +7,7 @@ The app is the only writer in `todos`, `work`, `msg`, and `sched`. Agents submit
 | --- | --- | --- |
 | `inbox` | Intent roots and the app marker with ID `app` | `refused` on a rejected intent, `applied` on the app marker |
 | `todos` | Todo roots | `rid`, `status`, `host`, `repo` or `work=1`, `kind=ask` for nightly questions |
-| `work` | Work roots and their notes, questions, and answers | Root labels `rid`, `status`, `repo`, `issue`, `pr.<n>`, `machine`, `env`, `thread`, `ask`, `turn`, `pushed`. Posts carry `by` and the applicable `kind`, `re`, `block`, `pr.<n>`, or `react`. |
+| `work` | Work roots and their notes, questions, and answers | Root labels `rid`, `status`, `repo`, `issue`, `pr.<n>` and `pr.<n>.<k>`, `machine`, `env`, `thread`, `ask`, `turn`, `pushed`. Posts carry `by` and the applicable `kind`, `re`, `block`, `pr.<n>`, or `react`. |
 | `msg` | Message threads | `rid`, `status`, `repo`, `kind=summary`, `fwd`, `ask`, `turn`, `dest` |
 | `sched` | Schedule roots and replies | `rid`, `status`, `every`, `last`, `repo` |
 | `out` | Delivery roots with ID `out:<delivery id>` | `rid` (the delivery ID), `kind`, `src`, `root`, `re`, `date`, `to`, `nonce`, the root's routing labels, `dest`, `done`, `fwd` |
@@ -53,7 +53,7 @@ The app's state writer reads `inbox` in log order from the app marker's `applied
 - A reply carries `rid`, `by`, `kind`, and the applicable `re`, `block=1`, or `pr.<n>`, where `<n>` is the number at the end of the `pr` URL's `/pull/<n>` path.
 - A message root carries `rid`, `by`, `repo`, and `kind=summary` for the morning summary. A queue reply carries `kind=queue` and `dest`.
 - An ack writes no post: the app sets `done=1` on the record `out:<delivery>`, so a replay only sets it again.
-- After each post, the app folds the thread from its root and writes `status`, `ask`, `turn`, `dest`, and `pr.<n>` on the root. A root deleted on the board keeps no labels, so its fold writes nothing.
+- After each post, the app folds the thread from its root and writes `status`, `ask`, `turn`, `dest`, and the PR links on the root. A note's `pr.<n>` URL goes to `pr.<n>` on the root; a different URL with the same number, from another repo, goes to the next free `pr.<n>.2`, `pr.<n>.3`, in log order, and a URL the root already holds changes nothing. A root deleted on the board keeps no labels, so its fold writes nothing. The first pass of a release whose fold gives existing threads other labels folds every thread again, so a root from an earlier release gets every PR link its notes hold.
 - After each page of `inbox` posts, the app sets `applied` on its marker to the message ID of the last post in the page: a decided intent, a refused one, or the marker itself. Every intent up to `applied` has its canonical post and root labels, or `refused`. A message ID is the board's log index (F2): to learn whether `applied` covers a post, compare the two IDs as integers, never as strings (`'9'` sorts after `'10'`).
 
 | `refused` | Why |

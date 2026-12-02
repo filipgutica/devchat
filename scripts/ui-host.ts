@@ -138,7 +138,9 @@ export async function startUiHost({
         { ...agent, rid: 'seed-todo-3', kind: 'todo', channel: 'todos', text: 'Renew the tailnet certificate.' },
         { ...agent, rid: 'seed-done-3', kind: 'done', root: 'seed-todo-3', text: '' },
         { ...agent, by: 'desktop-claude', rid: 'seed-work-1', kind: 'work', channel: 'work', text: 'devchat: build the web UI', repo: 'example/devchat' },
-        { ...agent, by: 'desktop-claude', rid: 'seed-note-1', kind: 'note', root: 'seed-work-1', text: 'Needs you, channels, and the thread pane render against a local board.' },
+        { ...agent, by: 'desktop-claude', rid: 'seed-note-1', kind: 'note', root: 'seed-work-1', text: 'Needs you, channels, and the thread pane render against a local board.', pr: 'https://github.com/example/devchat/pull/12' },
+        // The same PR number in another repo keeps its own link (pr.12.2).
+        { ...agent, by: 'desktop-claude', rid: 'seed-note-2', kind: 'note', root: 'seed-work-1', text: 'The matching design-system change is up too.', pr: 'https://github.com/example/design-system/pull/12' },
         { ...agent, by: 'desktop-claude', rid: 'seed-ask-1', kind: 'ask', root: 'seed-work-1', block: 1, text: 'Should the composer keep a draft after a refused write, or clear it?' },
         { ...agent, rid: 'seed-work-2', kind: 'work', channel: 'work', text: 'annoterm: render Markdown tables', repo: 'example/annoterm' },
         { ...agent, rid: 'seed-ask-2', kind: 'ask', root: 'seed-work-2', text: 'Wide tables in narrow terminals: scroll sideways, or wrap cells?' },

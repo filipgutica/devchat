@@ -9,16 +9,18 @@ import {
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
-import { foldState, isStateLabel, stateChange } from './fold.ts'
+import { foldState, foldVersion, isStateLabel, stateChange } from './fold.ts'
 
 const conversationChannels: readonly string[] = [channels.todos, channels.work, channels.msg]
 
 /**
- * The app's own state, beside the board: the `epoch` it last ran under and, per conversation
- * channel, the fold cursor, a Board read cursor up to which every thread is folded (§12).
+ * The app's own state, beside the board: the `epoch` it last ran under, the `fold` version its
+ * cursors were folded with (absent before release 2), and, per conversation channel, the fold
+ * cursor, a Board read cursor up to which every thread is folded (§12).
  */
 const appStateSchema = z.object({
   epoch: z.string().nullable(),
+  fold: z.number().int().optional(),
   folded: z.record(z.string(), z.string()),
 })
 type AppState = z.infer<typeof appStateSchema>
@@ -327,7 +329,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const saved = await readAppState(stateFile)
     // A new epoch means a restored board: every cursor holds an old board's message IDs.
     const fresh = saved === null || saved.epoch !== epoch
-    const folded = fresh ? {} : saved.folded
+    // A new fold version folds every thread again once; the inbox cursor stays.
+    const folded = fresh || saved.fold !== foldVersion ? {} : saved.folded
 
     const marker = await findOwn(port, appMarker.id)
       ?? await port.post(appMarker.channel, { id: appMarker.id, text: 'devchat app marker' })
@@ -340,7 +343,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
         folded[channel] = page.cursor
       }
     }
-    await writeAppState(stateFile, { epoch, folded })
+    await writeAppState(stateFile, { epoch, fold: foldVersion, folded })
   }
 
   type UserWriteResult = { rid: string; state: Labels; replayed: boolean } | { refused: UserWriteRefusal }

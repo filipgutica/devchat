@@ -5,6 +5,12 @@ export const isStateLabel = (key: string) => key === 'status' || key === 'ask' |
   || key.startsWith('pr.')
 
 /**
+ * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
+ * writer then folds every thread again once, so existing roots get them too.
+ */
+export const foldVersion = 2
+
+/**
  * A root's state labels from its own labels and its replies' labels, in board log order: the §2
  * fold table. A new root reads as `status=open`, a morning summary (`kind=summary`) as `status=done`.
  *
@@ -37,7 +43,7 @@ export function foldState({ root, replies }: { root: Labels; replies: readonly L
       case 'note':
         clearAsk()
         state.status = 'open'
-        for (const [key, value] of Object.entries(post)) if (key.startsWith('pr.')) state[key] = value
+        for (const [key, url] of Object.entries(post)) if (key.startsWith('pr.')) linkPr(state, key, url)
         break
       case 'ask':
         if (post.rid === undefined) break
@@ -62,6 +68,22 @@ export function foldState({ root, replies }: { root: Labels; replies: readonly L
     }
   }
   return state
+}
+
+/**
+ * Keeps a note's `pr.<n>` link on the root. PR numbers repeat across repos, so a different URL with a
+ * number the root already holds goes to the next free `pr.<n>.2`, `pr.<n>.3`, in log order; a URL the
+ * root already holds changes nothing.
+ */
+function linkPr(state: Labels, key: string, url: string) {
+  for (let slot = 1; ; slot += 1) {
+    const at = slot === 1 ? key : `${key}.${slot}`
+    if (state[at] === url) return
+    if (state[at] === undefined) {
+      state[at] = url
+      return
+    }
+  }
 }
 
 /** The label change that makes a root's state labels `state`, or null when they already are. */

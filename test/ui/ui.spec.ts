@@ -623,6 +623,8 @@ test('A work item shows its issue and pull requests, linked only from values tha
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', repo: 'example/one', issue: 'example/one#12', thread: 'thread-7f3a' })
   await host.submit({ ...agent, rid: 'note-1', root: 'work-1', kind: 'note', text: 'Opened the PR.', pr: 'https://github.com/example/one/pull/34' })
   await host.submit({ ...agent, rid: 'note-2', root: 'work-1', kind: 'note', text: 'And one in the service.', pr: 'https://github.com/example/service/pull/35' })
+  // The same number from another repo keeps its own label, pr.35.2.
+  await host.submit({ ...agent, rid: 'note-5', root: 'work-1', kind: 'note', text: 'And one in the docs.', pr: 'https://github.com/example/docs/pull/35' })
   await host.submit({ ...agent, rid: 'work-2', kind: 'work', channel: 'work', text: 'Odd refs.', repo: 'example/one', issue: 'javascript:alert(1)', thread: 'https://example.com/t/1' })
   await host.submit({ ...agent, rid: 'note-3', root: 'work-2', kind: 'note', text: 'A PR.', pr: 'javascript:alert(1)//pull/7' })
   await host.submit({ ...agent, rid: 'note-4', root: 'work-2', kind: 'note', text: 'Elsewhere.', pr: 'https://gitlab.example.com/example/one/pull/8' })
@@ -635,6 +637,7 @@ test('A work item shows its issue and pull requests, linked only from values tha
   await expect(pane.getByRole('link', { name: 'PR #34' })).toHaveAttribute('href', 'https://github.com/example/one/pull/34')
   // A pull request in another repo opens there, never on the item's repo.
   await expect(pane.getByRole('link', { name: 'PR example/service#35' })).toHaveAttribute('href', 'https://github.com/example/service/pull/35')
+  await expect(pane.getByRole('link', { name: 'PR example/docs#35' })).toHaveAttribute('href', 'https://github.com/example/docs/pull/35')
   // The source thread is a bare T3 Code thread ID: text, with a button that copies it.
   await expect(pane.getByText('From thread thread-7f3a')).toBeVisible()
   await expect(pane.getByRole('link', { name: /thread-7f3a/ })).toHaveCount(0)
