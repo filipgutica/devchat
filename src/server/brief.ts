@@ -38,7 +38,7 @@ Ack
 - When you have acted, or the reply stays pending, run the \`ack\` line verify printed: \`devchat msg ack <delivery id> <nonce> --profile coordinator\`, from this thread. A refused ack changes nothing.
 
 When verify exits 1 with \`claimed\`
-- You verified this ID before and may already have acted. Look for its action key first: a message that begins \`[devchat <delivery id>]\` in the thread you sent to (\`t3_thread_read\`), or a thread in the thread list (\`t3_thread_list\`) for a thread you started. A board write through \`--for\` needs no search.
+- You verified this ID before and may already have acted. Look for its action key first: a message that begins \`[devchat <delivery id>]\` in the thread you sent to (\`t3_thread_read\`), or a thread in the thread list (\`t3_thread_list\`) for a thread you started. A board write through \`--for\` needs no search: running it again posts nothing new.
 - Found: run only the ack, with the nonce from the earlier verify in this thread. If this thread no longer shows it, \`devchat msg verify <delivery id> --resume --profile coordinator\` prints it; then still only ack.
 - Not found: run \`devchat msg verify <delivery id> --resume --profile coordinator\`, then act on what it prints, as above.`
 
