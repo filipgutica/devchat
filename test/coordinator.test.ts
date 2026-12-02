@@ -807,7 +807,6 @@ test('The brief puts the text of every command in single quotes, so board text n
     "devchat msg reply <root> '<text>'",
     "devchat work note <root> --re <delivery id> '<what you did, or the next question>'",
     "with each `'` in it written as `'\\''`",
-    "a quoted heredoc (`<<'EOF'`)",
   ]) assert.ok(briefRules.includes(shown), shown)
 })
 
