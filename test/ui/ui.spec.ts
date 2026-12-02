@@ -2390,6 +2390,58 @@ test('While a Guidance save is in flight every other action waits, so its answer
   await expect(other.getByRole('textbox', { name: 'Edit guidance' })).toHaveValue('Run the full test suite before you open a pull request.')
 })
 
+test('While a Guidance save is in flight, Cancel and Escape wait, so a save that fails keeps its draft', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  const draft = 'Use an imperative verb in the commit subject.'
+  const field = edited.getByRole('textbox', { name: 'Edit guidance' })
+  await field.fill(draft)
+  let fail = () => {}
+  const held = new Promise<void>((done) => { fail = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    await held
+    await route.abort()
+  })
+  await edited.getByRole('button', { name: 'Save' }).click()
+  await expect(edited.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  await field.press('Escape')
+  await expect(field).toBeVisible()
+  fail()
+  await expect(edited.getByRole('status').filter({ hasText: "Not saved: devchat can't be reached." })).toBeVisible()
+  await expect(field).toHaveValue(draft)
+  await expect(edited.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+})
+
+test('A Guidance save that never answers times out: the actions come back, and Save again sends the same request ID', async ({ page, host }) => {
+  await host.seedGuidance()
+  await page.clock.install()
+  await open(page, host, '#/guidance')
+  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
+  const other = guideItem(page, 'Run the full test suite before you open a pull request.')
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill('Use an imperative verb in the commit subject.')
+  let end = () => {}
+  const never = new Promise<void>((done) => { end = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    await never
+    await route.abort()
+  }, { times: 1 })
+  const first = page.waitForRequest('**/api/ui/posts')
+  await edited.getByRole('button', { name: 'Save' }).click()
+  const sent = (await first).postDataJSON() as { rid: string }
+  await expect(other.getByRole('button', { name: 'Edit' })).toBeDisabled()
+  await page.clock.runFor(30_000)
+  await expect(edited.getByRole('status').filter({ hasText: "Not saved: devchat didn't answer in time." })).toBeVisible()
+  await expect(other.getByRole('button', { name: 'Edit' })).toBeEnabled()
+  const again = page.waitForRequest('**/api/ui/posts')
+  await edited.getByRole('button', { name: 'Save' }).click()
+  expect(((await again).postDataJSON() as { rid: string }).rid).toBe(sent.rid)
+  await expect(edited.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  end()
+})
+
 test('A Guidance read that fails alone says so, and keeps the records it already showed', async ({ page, host }) => {
   await host.seedGuidance()
   await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))

@@ -251,7 +251,10 @@ function GuideItem({ record, offline, busy, locked, notice, editing, onDraft, on
 /** The edit field: the record's text, a count against the 400-character limit, Save, and Cancel. */
 function EditForm({ rid, text, disabled, saving, onDraft, onCancel, onSave }: {
   rid: string; text: string; disabled: boolean
-  /** While Save is in flight the field is read-only, so no keystroke lands in a draft the save then closes. */
+  /**
+   * While Save is in flight the field is read-only and Cancel and Escape wait, so no keystroke lands in
+   * a draft the save then closes, and a save that fails still finds its draft.
+   */
   saving: boolean
   onDraft: (text: string) => void; onCancel: () => void; onSave: (text: string) => Promise<void>
 }) {
@@ -278,7 +281,7 @@ function EditForm({ rid, text, disabled, saving, onDraft, onCancel, onSave }: {
     : marker ? 'Guidance can’t hold the marker [confirmed]. Remove it to save.'
     : null
   return (
-    <form className="guide-edit" onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel() }}>
+    <form className="guide-edit" onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape' && !saving) onCancel() }}>
       <div data-slot="field">
         <label data-slot="field-label" htmlFor={id}>Edit guidance</label>
         <textarea ref={field} id={id} data-slot="textarea" value={text} readOnly={saving} onChange={(event) => onDraft(event.target.value)}
@@ -291,7 +294,7 @@ function EditForm({ rid, text, disabled, saving, onDraft, onCancel, onSave }: {
       <p className="sr-only" role="status">{crossed}</p>
       <div className="guide-actions">
         <Button type="submit" data-size="sm" disabled={disabled || over || blank || marker} focusableWhenDisabled>Save</Button>
-        <Button type="button" data-size="sm" data-variant="secondary" onClick={onCancel}>Cancel</Button>
+        <Button type="button" data-size="sm" data-variant="secondary" disabled={saving} onClick={onCancel}>Cancel</Button>
       </div>
     </form>
   )

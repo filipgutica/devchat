@@ -359,20 +359,39 @@ function textRefusal(error: string) {
   return 'Not saved: the board can’t store this text.'
 }
 
+/**
+ * How long a guidance write may take, its answer's body included. The Guidance tab holds every
+ * action while one is in flight, so a request that never settles must not hold them for good.
+ */
+export const guideWriteDeadline = 30_000
+
 /** Sends one guidance write through `POST /api/ui/posts`, and reads the record the answer carries. */
 export async function sendGuideWrite(body: GuideWriteBody): Promise<GuideOutcome> {
+  // A timer, not `AbortSignal.timeout`, so a test's fake clock reaches it.
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), guideWriteDeadline)
   let response: Response
+  let answer: { record?: GuideRecord; refused?: string; error?: string }
   try {
     response = await fetch('/api/ui/posts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
       cache: 'no-store',
+      signal: deadline.signal,
+    })
+    answer = await response.json().catch(() => {
+      if (deadline.signal.aborted) throw deadline.signal.reason
+      return {}
     })
   } catch {
-    return { ok: false, settled: false, message: "Not saved: devchat can't be reached. Retry when it's back." }
+    // Unsettled either way: the write may have landed, so a retry sends the same rid.
+    return deadline.signal.aborted
+      ? { ok: false, settled: false, message: "Not saved: devchat didn't answer in time. Retry to send it once." }
+      : { ok: false, settled: false, message: "Not saved: devchat can't be reached. Retry when it's back." }
+  } finally {
+    clearTimeout(timer)
   }
-  const answer: { record?: GuideRecord; refused?: string; error?: string } = await response.json().catch(() => ({}))
   if (response.status === 200 || response.status === 201) {
     return answer.record ? { ok: true, record: answer.record } : { ok: false, settled: false, message: 'devchat answered without the record. Reload to check.' }
   }
