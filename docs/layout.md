@@ -63,7 +63,7 @@ The app's state writer reads `inbox` in log order from the app marker's `applied
 | `deferred` | Release 1 only: `kind` was `msg`, `queue`, `ack`, or `react`. Release 2 refuses none as deferred. |
 | `invalid` | The intent does not match the schema: for example `kind=answer`, `kind=react`, `by=user`, a state field such as `status`, or text or a label value Board cannot store. Also a `done` with text outside `msg`, and an intent whose canonical post Board refuses with a 400. |
 | `rid` | The `rid` already names another post: a different channel, parent, kind, text, or label, or a deleted post. Also a new post whose `rid` starts with `ui-`, ignoring case: the UI route's namespace. An intent whose own canonical post already exists still replays. Also a canonical post whose client ID Board reports another author holds (`409 duplicate_id`). |
-| `repo` | `repo`, or a queue's `dest`, is not `<owner>/<repo>` with its owner on the host allowlist (`devchat-host install --allowlist <owner,...>`). An empty allowlist refuses every `repo`. |
+| `repo` | `repo`, or a queue's `dest`, is not a name GitHub allows for `<owner>/<repo>` (so no space, `\|`, or `.` or `..` repo) with its owner on the host allowlist (`devchat-host install --allowlist <owner,...>`). An empty allowlist refuses every `repo`. |
 | `root` | No todo, work, or message root has the `rid` that `root` names, or that root is deleted. A queue whose root is not a message the user wrote. |
 | `profile` | A message root, queue, or ack from a profile other than `coordinator`, or a reply in `msg` from another profile while the thread holds no queue post. |
 | `pr` | The `pr` URL does not end in `/pull/<n>`. |
@@ -103,7 +103,7 @@ An agent note opens a thread and clears `ask` and `turn`. An agent question open
 
 A resolve clears `ask` and `turn` and sets `status` to `done` or `dropped`. The next note, question, or user reply reopens the thread before the app applies that post's state changes.
 
-A morning summary root (`kind=summary`) starts as `status=done`. The coordinator's queue on a user's message root with no `ask` sets `ask=answered`, points `turn` at the root, and sets `dest` as the queue post has it; the pending guard skips a queue while `ask=answered`. A worker's note with `re` naming the root clears `ask` and leaves `dest`. A reaction the app accepted is stored as `kind=answer` and folds as a user reply; any other reaction is `kind=react` and changes no root label.
+A morning summary root (`kind=summary`) starts as `status=done`. The coordinator's queue on a user's message root with no `ask` sets `ask=answered`, points `turn` at the root, sets `dest` as the queue post has it, and reopens a `done` or `dropped` root, since the queued work is still to do; the pending guard skips a queue while `ask=answered`. A worker's note with `re` naming the root clears `ask` and leaves `dest`. A reaction the app accepted is stored as `kind=answer` and folds as a user reply; any other reaction is `kind=react` and changes no root label.
 
 ## Deliveries
 

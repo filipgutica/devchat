@@ -189,6 +189,13 @@
           "kind": "note",
           "pr.7": "https://github.com/example/project/pull/7"
         }
+      },
+      "rootLabels": {
+        "rid": "work-1",
+        "by": "agent",
+        "repo": "example/project",
+        "status": "open",
+        "pr.7": "https://github.com/example/project/pull/7"
       }
     },
     {
@@ -591,6 +598,45 @@
         "kind": "queue",
         "root": "ui-00000000-0000-4000-8000-000000000001",
         "dest": "elsewhere/project",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "queue with a dest that is no GitHub repo name: a pipe",
+      "intent": {
+        "v": 1,
+        "rid": "queue-8",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/project|other",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "queue with a dest that is no GitHub repo name: a dot repo name",
+      "intent": {
+        "v": 1,
+        "rid": "queue-9",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/..",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "queue with a dest that is no GitHub repo name: a space",
+      "intent": {
+        "v": 1,
+        "rid": "queue-10",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/foo bar",
         "text": "",
         "by": "coordinator"
       },

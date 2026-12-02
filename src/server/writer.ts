@@ -7,6 +7,7 @@ import {
   appMarker, boardMarker, channels, intentSchema, isUiNamespace, type Intent, type RefusalReason, type UserWrite,
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
+import { isGithubRepo } from '../shared/github.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, isStateLabel, stateChange } from './fold.ts'
 
@@ -80,9 +81,9 @@ async function foldThread(port: BoardPort, rootId: string) {
   return state
 }
 
-/** `<owner>/<repo>` with its owner on the allowlist, ignoring case (§5). */
+/** `<owner>/<repo>` as GitHub names it, with its owner on the allowlist, ignoring case (§5). */
 const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
-  const owner = /^([^/]+)\/[^/]+$/.exec(repo)?.[1]?.toLowerCase()
+  const owner = isGithubRepo(repo) ? repo.slice(0, repo.indexOf('/')).toLowerCase() : undefined
   return owner !== undefined && allowlist.some((entry) => entry.toLowerCase() === owner)
 }
 

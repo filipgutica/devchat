@@ -14,7 +14,7 @@ export const isStateLabel = (key: string) => key === 'status' || key === 'ask' |
  *
  * Reactions: an accepted one is stored as `kind=answer` and folds as a user reply; any other is
  * `kind=react` and changes no root label. A queue applies only to the user's message root while it
- * has no `ask`; ingest refuses one on any other root.
+ * has no `ask`, and reopens it when resolved; ingest refuses one on any other root.
  */
 export function foldState({ root, replies }: { root: Labels; replies: readonly Labels[] }): Labels {
   const state: Labels = { status: root.kind === 'summary' ? 'done' : 'open' }
@@ -47,6 +47,8 @@ export function foldState({ root, replies }: { root: Labels; replies: readonly L
         break
       case 'queue':
         if (root.by !== 'user' || root.rid === undefined || state.ask !== undefined) break
+        // Queued work is pending: a queue on a resolved message reopens it, as a reply does.
+        if (state.status === 'done' || state.status === 'dropped') state.status = 'open'
         state.ask = 'answered'
         state.turn = root.rid
         if (post.dest === undefined) delete state.dest

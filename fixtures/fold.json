@@ -166,5 +166,23 @@
         "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005" }
       }
     ]
+  },
+  {
+    "name": "a queue on a message the coordinator resolved reopens it",
+    "channel": "msg",
+    "steps": [
+      {
+        "post": { "text": "Rerun the nightly import.", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "Resolved.", "labels": { "rid": "done-6", "by": "coordinator", "kind": "done" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project", "status": "done" }
+      },
+      {
+        "post": { "text": "Queued.", "labels": { "rid": "queue-4", "by": "coordinator", "kind": "queue", "dest": "example/other" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000007", "dest": "example/other" }
+      }
+    ]
   }
 ]
