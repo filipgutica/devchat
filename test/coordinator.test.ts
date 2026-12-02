@@ -233,7 +233,8 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
 
   /**
    * `claimed`: this turn's earlier output for the ID, else `verify --resume`, names where to look and
-   * the nonce. Found: only the ack. Not found: the output to act on. Null: nothing for this ID.
+   * the nonce. Found: only the ack, after a sync that counts. Not found: the output to act on. Null:
+   * nothing for this ID.
    */
   async function recover(id: string, thread: string) {
     const earlier = printedBefore.get(id)
@@ -243,7 +244,7 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
     const acted = await actedBefore(id, printed)
     if (acted === null) return null
     if (acted) {
-      await ack(id, thread, printed.nonce ?? '')
+      if (sync()) await ack(id, thread, printed.nonce ?? '')
       return null
     }
     const again = resumed ?? await verify(id, thread, true)
@@ -410,6 +411,23 @@ test('A crash after a launch and before the ack: a fresh turn meets claimed, fin
   const launches = host.coordinatorLaunches()
   assert.equal(launches.length, 1)
   assert.ok(launches[0]?.title.startsWith(`[devchat ${ui(1)}]`), 'the title carries the action key, so t3_thread_list finds the thread')
+  assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
+})
+
+test('claimed and found: the ack waits for a sync that counts, within 3 runs, as any act does', async (t) => {
+  const host = await startHost(t)
+  const { coordinator, envelope } = await answerFor(host)
+  const claims = new Set<string>()
+  await referenceCoordinator(host, { claims }).handle(coordinator, envelope, { stopBeforeAck: true })
+  const locked = referenceCoordinator(host, { claims, syncs: ['locked', 'locked', 'locked'] })
+  await locked.handle(coordinator, envelope)
+
+  assert.deepEqual(locked.acts, [], 'the launch is found, and no sync counts: no ack')
+  assert.equal((await host.labels(`out:${ui(1)}`)).done, undefined)
+  const redo = referenceCoordinator(host, { claims, syncs: ['locked', 'ok'] })
+  await redo.handle(coordinator, envelope)
+  assert.deepEqual(redo.acts, [`ack ${ui(1)}`])
+  assert.equal(host.coordinatorLaunches().length, 1)
   assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
 })
 
