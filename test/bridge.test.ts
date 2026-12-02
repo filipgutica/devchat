@@ -160,6 +160,7 @@ test('First enable on a board with release 1 replies writes no record and leaves
   assert.equal(host.fake.calls.send, 0)
   assert.equal((await host.posted('work-1')).labels.ask, 'answered')
   assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), {}, 'what first enable skipped never reads as waiting')
 
   await host.write({ kind: 'answer', rid: ui(3), root: 'work-1', text: 'One more thing.' })
   await host.bridge().run()
@@ -475,7 +476,7 @@ test('A send whose answer was lost is held: never resent by a later run, a resta
   assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
   assert.equal(await host.bridge().resend(ui(2)), 'sent')
   assert.equal(await host.bridge().resend('ui-00000000-0000-4000-8000-000000000099'), 'refused')
-  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), { [ui(1)]: 'uncertain', [ui(2)]: 'recorded' })
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), { [ui(1)]: 'uncertain', [ui(2)]: 'waiting' })
 
   // T3 shows the first send at last: the next run finds its key and marks it, sending nothing.
   host.fake.post(to, 'user', late[0] ?? '')
@@ -501,4 +502,17 @@ test('Send again for a lost send that T3 shows by now marks it and sends no seco
   assert.deepEqual(host.delivered(to), [ui(1)])
   assert.equal(host.fake.accepted.send, 1)
   assert.equal((await host.posted(ui(1))).labels.fwd, to)
+})
+
+test('A message whose first try failed before its record was written reads as waiting, and one never taken up is left out', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  await host.write({ kind: 'msg', rid: ui(1), text: 'The day has no coordinator thread yet.' })
+  // Starting the day's thread fails, so no record is written and the message waits to be retried.
+  host.fake.failNext({ kind: 'definite' })
+  await host.bridge().run()
+  assert.deepEqual(await host.records(), [])
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(1)]: 'waiting' })
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(1))).labels.fwd, await host.coordinatorThread('2026-12-02'))
 })

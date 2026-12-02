@@ -348,17 +348,34 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     return 'resend'
   }
 
-  /** Where each delivery stands, for the UI: see `DeliveryState`. A delivery with no record is left out. */
+  /**
+   * Where each delivery stands, for the UI: see `DeliveryState`. Without a record a message waits
+   * when a retry of it is pending or it is past the cursor, where a run that stopped early left it.
+   * A message from before first enable is behind the cursor with no record, so it is left out.
+   */
   async function deliveries(rids: string[]) {
     const port = createBoardPort(openBoard())
     const state = await readBridgeState(stateFile)
+    if (!state) return {}
     const found: Record<string, DeliveryState> = {}
+    const unrecorded: string[] = []
     for (const id of rids) {
       const record = await findOwn(port, `out:${id}`)
-      if (!record || record.deleted || record.channel !== channels.out || record.re !== null) continue
-      const attempt = state?.attempts[id]
-      found[id] = record.labels.undeliverable ? 'undeliverable' : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'recorded'
+      if (!record || record.deleted || record.channel !== channels.out || record.re !== null) {
+        unrecorded.push(id)
+        continue
+      }
+      const attempt = state.attempts[id]
+      found[id] = record.labels.undeliverable ? 'undeliverable' : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'waiting'
     }
+    if (unrecorded.length === 0) return found
+    const waiting = new Set(state.pending.map(({ rid }) => rid))
+    for (const channel of messageChannels) {
+      for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
+        for (const message of page.messages) if (isCandidate(message)) waiting.add(message.labels.rid ?? '')
+      }
+    }
+    for (const id of unrecorded) if (waiting.has(id)) found[id] = 'waiting'
     return found
   }
 

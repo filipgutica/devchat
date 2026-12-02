@@ -73,8 +73,8 @@ export function deliveryRecord({ id, ...labels }: DeliveryInput) {
 }
 
 /**
- * Where a delivery the bridge took up stands, beyond `fwd` on the message: `recorded` (its record is
- * written, not yet sent), `uncertain` (held: a send's fate is unknown), `sending` (the user asked to
- * send it again), or `undeliverable` (its `to` thread is gone).
+ * Where a delivery the bridge took up stands, beyond `fwd` on the message: `waiting` (not sent yet:
+ * its record is written, a definite failure left it to retry, or a run stopped before it), `uncertain` (held: a send's fate
+ * is unknown), `sending` (the user asked to send it again), or `undeliverable` (its `to` thread is gone).
  */
-export type DeliveryState = 'recorded' | 'uncertain' | 'sending' | 'undeliverable'
+export type DeliveryState = 'waiting' | 'uncertain' | 'sending' | 'undeliverable'
