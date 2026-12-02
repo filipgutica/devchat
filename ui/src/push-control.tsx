@@ -59,6 +59,11 @@ export function PushControl({ offline, refreshed }: {
   const [error, setError] = useState<string | null>(null)
   const action = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
+  /** Whether a check that the app keeps this device is out: at most one is. */
+  const checking = useRef(false)
+  /** Goes up when a toggle starts and on unmount: a check's answer applies only if it did not meanwhile. */
+  const epoch = useRef(0)
+  useEffect(() => () => { epoch.current++ }, [])
 
   // Read once; a read that failed while offline runs again when the host is back.
   useEffect(() => {
@@ -75,17 +80,18 @@ export function PushControl({ offline, refreshed }: {
     return () => { current = false }
   }, [info])
 
-  // While on, each refresh asks the app again: a device it forgot reads off. An answer that comes
-  // after a toggle started is dropped, and one the app can't give changes nothing.
+  // While on, each refresh asks the app again, unless a check is still out: a device it forgot reads
+  // off. An answer that comes after a toggle started is dropped, and one the app can't give, or not
+  // within 10 seconds, changes nothing.
   useEffect(() => {
-    if (state !== 'on' || busy || offline) return
-    let current = true
+    if (state !== 'on' || busy || offline || checking.current) return
+    checking.current = true
+    const started = epoch.current
     void (async () => {
       const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription()
-      const kept = subscription ? await isPushSubscribed(subscription.toJSON()) : false
-      if (current && kept === false) setState('off')
-    })().catch(() => {})
-    return () => { current = false }
+      const kept = subscription ? await isPushSubscribed(subscription.toJSON(), AbortSignal.timeout(10_000)) : false
+      if (started === epoch.current && kept === false) setState('off')
+    })().catch(() => {}).finally(() => { checking.current = false })
   }, [refreshed, state, busy, offline])
 
   // After a toggle, focus moves to the button that replaced the one pressed.
@@ -96,6 +102,7 @@ export function PushControl({ offline, refreshed }: {
   }, [state])
 
   async function toggle(task: (registration: ServiceWorkerRegistration) => Promise<PushState>) {
+    epoch.current++
     setBusy(true)
     setError(null)
     try {

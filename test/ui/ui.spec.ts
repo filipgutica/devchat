@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { MessageView } from '@vercel/board'
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, Route } from '@playwright/test'
 import type { UiHost } from '../../scripts/ui-host.ts'
 import { agent, expect, fakePushService, open, takeHostDown, test } from './fixtures.ts'
 
@@ -1691,6 +1691,28 @@ test.describe('with push on', () => {
     await page.clock.runFor(15_000)
     await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible()
+  })
+
+  test('A slow check spans refreshes as the only one out, and its false answer reads off', async ({ page, host }) => {
+    await fakePushService(page, host)
+    const held: Route[] = []
+    await page.route('**/api/ui/push/subscribed', (route) => void held.push(route))
+    await open(page, host)
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+    await expect.poll(() => held.length).toBe(1)
+
+    await page.evaluate(() => fetch('/api/ui/push/subscriptions', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device' }) }))
+    // Two refreshes while the check is out, as the browser coming back on line starts them.
+    for (let n = 0; n < 2; n++) {
+      const read = page.waitForResponse('**/api/ui/needs-you')
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      await read
+    }
+    // The first check gets the app's real answer.
+    await held[0]?.continue()
+    await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
+    expect(held).toHaveLength(1)
   })
 
   test('Notifications the browser blocks say where to allow them, with no button', async ({ page, host }) => {

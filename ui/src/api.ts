@@ -231,13 +231,14 @@ export type PushInfo = { enabled: true; publicKey: string } | { enabled: false; 
 export const readPush = () => read<PushInfo>('push')
 
 /** Whether the app still keeps this browser's push subscription, with the same keys; null when it can't say. */
-export async function isPushSubscribed(body: PushSubscriptionJSON): Promise<boolean | null> {
+export async function isPushSubscribed(body: PushSubscriptionJSON, signal?: AbortSignal): Promise<boolean | null> {
   try {
     const response = await fetch('/api/ui/push/subscribed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
       cache: 'no-store',
+      ...(signal ? { signal } : {}),
     })
     if (!response.ok) return null
     const { subscribed } = (await response.json()) as { subscribed?: unknown }
