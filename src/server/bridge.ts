@@ -322,16 +322,28 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
 
   /**
    * Attempts first: each run reads again for a held send, and sends one the user asked to send
-   * again. A delivery still held, or one to retry, blocks the later messages of its thread.
+   * again. A delivery still held, or one to retry, blocks the later messages of its thread. One that
+   * ended, also in a run that died before it saved (forwarded, deleted, or undeliverable), is retired.
    */
   async function runAttempts(port: BoardPort, state: BridgeState, blocked: Set<string>) {
+    const retire = async (id: string) => {
+      if (!(id in state.attempts)) return
+      delete state.attempts[id]
+      await writeBridgeState(stateFile, state)
+    }
     for (const id of Object.keys(state.attempts)) {
       const message = await findOwn(port, `app:${id}`)
-      if (!message) continue
+      if (!message) {
+        await retire(id)
+        continue
+      }
       const root = message.re ?? message.id
       if (blocked.has(root)) continue
       const outcome = await deliver(port, state, message)
-      if (outcome === 'settled') continue
+      if (outcome === 'settled') {
+        await retire(id)
+        continue
+      }
       blocked.add(root)
       if (outcome === 'retry') {
         state.pending.push({ rid: id, root })
@@ -436,6 +448,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     const found: Record<string, DeliveryState> = {}
     const unrecorded: string[] = []
     for (const id of rids) {
+      // A message forwarded or deleted has no delivery state, whatever the state file still says.
+      const message = await findOwn(port, `app:${id}`)
+      if (!message || message.deleted || message.labels.fwd !== undefined) continue
       const record = await findOwn(port, `out:${id}`)
       if (!record || record.deleted || record.channel !== channels.out || record.re !== null) {
         unrecorded.push(id)

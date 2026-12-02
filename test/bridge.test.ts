@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -615,4 +615,24 @@ test('One Send again request sends once: the same request again, after its send 
   assert.equal(await host.bridge().resend(ui(1), ui(902)), 'resend')
   await host.bridge().run()
   assert.equal(sends, 3)
+})
+
+test('A restart retires the attempts of deliveries that ended: forwarded before the crash, deleted, or whose record is undeliverable', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'Forwarded just before the crash.' },
+    { kind: 'msg', rid: ui(2), text: 'Its record is undeliverable.' },
+  )
+  host.fake.failNext({ kind: 'timeout' }, { kind: 'timeout' })
+  await host.bridge().run()
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(host.stateFile, 'utf8')).attempts), [ui(1), ui(2)])
+  // The board took `fwd` and the process died before it saved its state; another hand marked the record.
+  await host.handle.label((await host.posted(ui(1))).id, { set: { fwd: to } })
+  await host.handle.label((await host.handle.posted(`out:${ui(2)}`)).id, { set: { undeliverable: 'to-missing' } })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(JSON.parse(await readFile(host.stateFile, 'utf8')).attempts, {})
+  assert.deepEqual(await bridge.deliveries([ui(1)]), {}, 'a forwarded message has no delivery state')
 })
