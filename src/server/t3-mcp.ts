@@ -421,12 +421,11 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       const { items, earlierPosition } = await tool(t3Tools.read, {
         threadId, view: 'messages', limit, maxCharsPerItem: 20_000, ...(beforePosition === undefined ? {} : { beforePosition }),
       }, readPage)
-      const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt }): T3Message => {
-        const role = type === 'user_message' ? 'user' : 'assistant'
-        // An envelope's attempt key is its last line: a cut message sent into the thread proves nothing.
-        if (role === 'user' && (text === null || textTruncated)) throw uncertain('T3 cut a message in the thread, so the read proves nothing')
-        return { id: itemId, position, role, text: text ?? '', createdAt: updatedAt }
-      })
+      const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt }): T3Message => ({
+        id: itemId, position, role: type === 'user_message' ? 'user' : 'assistant', text: text ?? '', createdAt: updatedAt,
+        // An envelope's attempt key is its last line, which a cut text may have lost.
+        ...(text === null || textTruncated ? { truncated: true as const } : {}),
+      }))
       return { messages: messages.sort((a, b) => a.position - b.position), ...(earlierPosition === undefined ? {} : { earlierPosition }) }
     },
     async status() {

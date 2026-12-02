@@ -1035,6 +1035,31 @@ test('A read over pages with gaps in their positions, as T3 numbers a messages v
   assert.ok((await host.posted(ui(1))).labels.fwd)
 })
 
+test('A read with no match and a message sent into the thread whose text T3 cut proves nothing: the Send again waits as checking', async (t) => {
+  let cut = false
+  const host = await startHost(t, {
+    pageSize: 100,
+    wrap: (port) => ({
+      ...port,
+      async read(input) {
+        const page = await port.read(input)
+        return cut ? { ...page, messages: page.messages.map((message) => (message.text === 'brief' ? { ...message, text: 'br', truncated: true as const } : message)) } : page
+      },
+    }),
+  })
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out.' })
+  host.fake.failNext({ kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  cut = true
+  await bridge.run()
+  assert.equal(host.fake.calls.send, 1, 'not sent again')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
+})
+
 test('A crash after Stop trying updates the Board, before the state file saves, reads given-up, asked for or not', async (t) => {
   let crash = false
   const host = await startHost(t, {

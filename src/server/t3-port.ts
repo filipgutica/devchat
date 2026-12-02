@@ -26,9 +26,10 @@ export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string; rea
 
 /**
  * One message in a T3 thread, as `read` returns it. `role: 'user'` is a message sent into the thread,
- * an envelope among them; `assistant` is the thread's agent, which may quote an envelope.
+ * an envelope among them; `assistant` is the thread's agent, which may quote an envelope. `truncated`:
+ * T3 cut the text, or gave none, so it may not end as the message did.
  */
-export type T3Message = { id: string; position: number; role: 'user' | 'assistant'; text: string; createdAt: string }
+export type T3Message = { id: string; position: number; role: 'user' | 'assistant'; text: string; createdAt: string; truncated?: true }
 
 export type T3Port = {
   /** Starts a thread in a project with its first message; T3 answers its ID. */

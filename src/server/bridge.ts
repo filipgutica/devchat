@@ -180,20 +180,25 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * move back past the last, so a misbehaving read ends rather than loops. A page with messages must
    * name its oldest one's position as `earlierPosition`: any other cursor could skip a message, so
    * it is `unknown`. An empty page with a numeric `earlierPosition` reads on from it; only a peer that
-   * gives none ends at an empty page.
+   * gives none ends at an empty page. Only an intact message matches; with no match, a message sent
+   * into the thread whose text T3 cut makes the read `unknown`, since it may be a try.
    */
   async function sentSince(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
     const keys = new Set(tries.map(({ key }) => attemptLine(key)))
-    const shows = ({ role, text }: T3Message) => role === 'user' && keys.has(text.split('\n').at(-1) ?? '')
+    const shows = ({ role, text, truncated }: T3Message) => role === 'user' && !truncated && keys.has(text.split('\n').at(-1) ?? '')
+    // A message sent into the thread whose text T3 cut may be one of the tries: without a match, the read proves nothing.
+    let cut = false
+    const absent = () => (cut ? 'unknown' : 'absent')
     let beforePosition: number | undefined
     for (let page = 0; page < readPages; page += 1) {
       const { messages, earlierPosition } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
       if (messages.some(shows)) return 'found'
-      if (earlierPosition === null) return 'absent'
+      cut ||= messages.some(({ role, truncated }) => role === 'user' && truncated)
+      if (earlierPosition === null) return absent()
       const oldest = messages[0]?.position
       if (oldest !== undefined && earlierPosition !== undefined && earlierPosition !== oldest) return 'unknown'
       const next = earlierPosition ?? oldest
-      if (next === undefined) return 'absent'
+      if (next === undefined) return absent()
       if (beforePosition !== undefined && next >= beforePosition) return 'unknown'
       beforePosition = next
     }

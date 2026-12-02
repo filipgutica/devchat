@@ -69,6 +69,8 @@ async function startStub(t: TestContext) {
     rawAnswer: undefined as ((id: unknown, result: unknown) => unknown) | undefined,
     /** An event stream sends T3's own request, with the call's id, before the answer. */
     serverRequestFirst: false,
+    /** Messages whose text a read gives as cut (`textTruncated`), by their whole text. */
+    truncate: new Set<string>(),
     /** The next initialize names the session with these `mcp-session-id` values, each a session the stub then serves. */
     sessionIds: undefined as string[] | undefined,
     /**
@@ -144,7 +146,8 @@ async function startStub(t: TestContext) {
           earlierPosition: messages[0] === undefined || messages[0].position === stub.fake.messages(threadId)[0]?.position ? null : messages[0].position,
           items: messages.map(({ id, position, role, text, createdAt }) => ({
             itemId: id, position, visibility: 'local', sourceThreadId: threadId, runId: null, messageId: null, createdBy: role === 'user' ? 'user' : 'agent',
-            creationSource: 'mcp', type: role === 'user' ? 'user_message' : 'assistant_message', status: 'completed', title: null, text, textTruncated: false, updatedAt: createdAt,
+            creationSource: 'mcp', type: role === 'user' ? 'user_message' : 'assistant_message', status: 'completed', title: null,
+            ...(stub.truncate.has(text) ? { text: text.slice(0, 2), textTruncated: true } : { text, textTruncated: false }), updatedAt: createdAt,
           })),
         }
       }
@@ -817,6 +820,24 @@ test('A send T3 took before it dropped the session, whose new session then meets
   assert.ok(await app.fwd(ui(2)))
   assert.deepEqual(app.delivered(), [ui(1), ui(2)])
   assert.equal(app.stub.log.filter(({ tool }) => tool === t3Tools.send).length, 2)
+})
+
+test('A read whose page holds a cut brief and the intact envelope finds the send: one cut message does not sink the read', async (t) => {
+  const app = await startApp(t)
+  t.mock.method(console, 'error', () => {})
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })).status, 200)
+  await app.loop.wake()
+  await app.write(ui(1), 'Starts the thread.')
+  await app.loop.wake()
+  await app.write(ui(2), 'Its answer is lost.')
+  app.stub.fake.failNext({ kind: 'lost' })
+  await app.loop.wake()
+  assert.equal(await app.fwd(ui(2)), undefined)
+  // The coordinator's brief, a message sent into the thread too, comes back cut.
+  app.stub.truncate.add('brief')
+  await app.loop.wake()
+  assert.ok(await app.fwd(ui(2)))
+  assert.deepEqual(app.delivered(), [ui(1), ui(2)])
 })
 
 test('A reconciliation read that answers an empty page with a numeric earlierPosition reads on from it: before a Send again, the send is found, not made again', async (t) => {
