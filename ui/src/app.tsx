@@ -4,6 +4,7 @@ import { DeliveriesInView, isUserMessage } from './delivery.tsx'
 import { authorName, byOf, clock } from './format.ts'
 import { AppNavigation } from './app-navigation.tsx'
 import { Icon, IconSprite } from './icons.tsx'
+import { useKeyboardInset } from './keyboard-inset.ts'
 import { stamp } from './composer-store.ts'
 import { AuthorsInView } from './message.tsx'
 import { parseRoute, routeHref, type Route, type View } from './route.ts'
@@ -82,6 +83,7 @@ export function App() {
    */
   const opener = useRef<{ link: HTMLElement; scrollY: number; fromList: boolean } | null>(null)
   const shownThread = useRef(route.thread)
+  useKeyboardInset()
 
   const refresh = useCallback(async () => {
     const asked = routeRef.current
@@ -219,17 +221,18 @@ export function App() {
               </div>
             )}
           </div>
-          <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} />
-          <main id="main" tabIndex={-1}>
-            {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
-            {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
-            {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
-            {view.kind === 'not-found' && <NotFoundView />}
-          </main>
-          {route.thread && (
-            <ThreadPane key={route.thread} rid={route.thread} repos={repos} t3={t3} offline={offline} onClose={closeThread} onSaved={onSaved}
-              thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
-          )}
+          <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate}>
+            <main id="main" tabIndex={-1}>
+              {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
+              {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
+              {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
+              {view.kind === 'not-found' && <NotFoundView />}
+            </main>
+            {route.thread && (
+              <ThreadPane key={route.thread} rid={route.thread} repos={repos} t3={t3} offline={offline} onClose={closeThread} onSaved={onSaved}
+                thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
+            )}
+          </AppNavigation>
         </div>
       </DeliveriesInView.Provider>
       </AuthorsInView.Provider>

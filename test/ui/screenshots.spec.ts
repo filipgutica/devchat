@@ -22,8 +22,6 @@ const screens = [
   // A phone composer with focus: the bottom bar hides, so the composer sits on the keyboard's edge.
   { name: 'composer-focused', hash: '#/global', ready: 'Rotate the backup drive' },
 ]
-/** The button that opens the navigation drawer: Menu in the app bar before the bottom bar, Channels after. */
-const drawerButton = /^(Menu|Channels)$/
 
 test('Needs you, a channel, and the thread pane at phone and desktop width, light and dark', async ({ page, host }) => {
   await host.seed()
@@ -38,7 +36,7 @@ test('Needs you, a channel, and the thread pane at phone and desktop width, ligh
         await expect(page.getByText(screen.ready).first()).toBeVisible()
         if (screen.name === 'needs-you-answered') await page.locator('.answered summary').click()
         if (screen.name === 'drawer') {
-          await page.getByRole('button', { name: drawerButton }).click()
+          await page.getByRole('button', { name: 'Channels', exact: true }).click()
           await expect(page.getByRole('dialog', { name: 'devchat' })).toBeVisible()
         }
         if (screen.name === 'composer-focused') await page.getByRole('textbox', { name: 'New todo in #global' }).focus()

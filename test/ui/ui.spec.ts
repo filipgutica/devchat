@@ -1170,15 +1170,17 @@ test('A line the author broke stays broken in the rendered message, once for a M
   }
 })
 
-test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a backdrop tap', async ({ page, host }) => {
+test('At 390px the bottom bar\'s Channels opens a focus-trapped drawer that closes on Escape or a backdrop tap', async ({ page, host }) => {
   await host.seed()
   await page.setViewportSize({ width: 390, height: 844 })
   await open(page, host)
-  const menu = page.getByRole('button', { name: 'Menu', exact: true })
+  const menu = page.getByRole('navigation', { name: 'Switch view' }).getByRole('button', { name: 'Channels', exact: true })
   const drawer = page.getByRole('dialog', { name: 'devchat' })
   await expect(page.locator('.appbar').getByRole('heading', { name: 'Needs you', level: 1 })).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Channels' })).toHaveCount(0)
   await expect(page.locator('.sidebar')).toBeHidden()
+  // The bottom bar replaces the app bar's Menu.
+  await expect(page.getByRole('button', { name: 'Menu', exact: true })).toHaveCount(0)
 
   await menu.press('Enter')
   await expect(drawer).toBeVisible()
@@ -1198,6 +1200,7 @@ test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a back
   await expect(drawer).toBeVisible()
   await expect(menu).toHaveAttribute('aria-expanded', 'true')
   await expect(menu).toHaveAttribute('aria-controls', await drawer.getAttribute('id') ?? '')
+  // The backdrop, right of the drawer and above the bottom bar.
   await page.mouse.click(380, 420)
   await expect(drawer).toBeHidden()
   await expect(menu).toBeFocused()
@@ -1654,4 +1657,125 @@ test('A page at an address the host does not take says so without naming the hos
   await page.goto(`http://localhost:${port}/#/needs-you`)
   await expect(page.getByRole('alert')).toHaveText(`devchat doesn't answer at localhost:${port}. Open it at its tailnet address, the one devchat-host set up.`)
   await expect(page.getByRole('alert').getByRole('link')).toHaveCount(0)
+})
+
+/** The bottom edge of each part of a phone screen, in CSS pixels from the top of the viewport. */
+const bottomOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().bottom)
+const topOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().top)
+const phone = { width: 375, height: 812 }
+
+test('On a phone the bottom bar goes to Needs you, the last channel, or the drawer in one tap, and its count follows the board', async ({ page, host }) => {
+  await host.seed()
+  await page.setViewportSize(phone)
+  await open(page, host)
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  const needsYou = bar.getByRole('link', { name: 'Needs you, 2 waiting', exact: true })
+  await expect(needsYou).toHaveAttribute('aria-current', 'page')
+  await expect(needsYou).toHaveText('Needs you 2')
+  // Before any channel, the channel item is #global.
+  await bar.getByRole('link', { name: '#global', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '#global', level: 1 })).toBeVisible()
+  await expect(bar.getByRole('link', { name: '#global', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(needsYou).not.toHaveAttribute('aria-current')
+
+  // A channel picked in the drawer becomes the bar's channel, on the tab it was left on.
+  await bar.getByRole('button', { name: 'Channels', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'devchat' })
+  await drawer.getByRole('link', { name: '#devchat', exact: true }).click()
+  // The drawer takes taps outside it until it has finished closing.
+  await expect(drawer).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Work' }).click()
+  await needsYou.click()
+  await expect(page.getByRole('heading', { name: 'Needs you', level: 1 })).toBeVisible()
+  await bar.getByRole('link', { name: '#devchat', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '#devchat', level: 1 })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Work' })).toHaveAttribute('aria-selected', 'true')
+
+  // Each item is a 44px touch target, and the keyboard reaches each with a visible ring.
+  for (const item of await bar.locator(':scope > *').all()) expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  await bar.getByRole('button', { name: 'Channels', exact: true }).focus()
+  await page.keyboard.press('Shift+Tab')
+  const channel = bar.getByRole('link', { name: '#devchat', exact: true })
+  await expect(channel).toBeFocused()
+  expect(await channel.evaluate((link) => getComputedStyle(link).outlineStyle)).toBe('solid')
+
+  // A new question raises the count at the next read, here the one the browser coming back on line makes.
+  await host.submit({ ...agent, rid: 'work-new', kind: 'work', channel: 'work', text: 'Pick a port.' })
+  await host.submit({ ...agent, rid: 'ask-new', root: 'work-new', kind: 'ask', text: 'Which port?' })
+  await host.pass()
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(bar.getByRole('link', { name: 'Needs you, 3 waiting', exact: true })).toBeVisible()
+})
+
+test('On the desktop there is no bottom bar, and the sidebar and the composer keep their places', async ({ page, host }) => {
+  await host.seed()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await open(page, host, '#/global')
+  await expect(page.locator('.tabbar')).toBeHidden()
+  await expect(page.locator('.appbar')).toBeHidden()
+  await expect(page.getByRole('complementary', { name: 'devchat' })).toBeVisible()
+  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(240)
+  // The composer is the foot of the view's own column, not pinned to the screen.
+  expect(await page.locator('.view-foot').evaluate((foot) => getComputedStyle(foot).position)).toBe('static')
+  expect(await bottomOf(page.locator('.view-foot'))).toBe(800)
+})
+
+for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: '?tab=messages', label: 'Message #global' }]) {
+  test(`On a phone the ${label} composer sits at the screen's foot above the bottom bar, which hides while it has focus @composer`, async ({ page, host }) => {
+    await page.setViewportSize(phone)
+    await open(page, host, `#/global${tab}`)
+    const foot = page.locator('.view-foot')
+    const bar = page.getByRole('navigation', { name: 'Switch view' })
+    await expect(bar).toBeVisible()
+    // An empty channel still puts its composer at the foot, right on the bar, and the bar at the screen's edge.
+    expect(await bottomOf(bar)).toBe(phone.height)
+    expect(await bottomOf(foot)).toBe(await topOf(bar))
+
+    await composer(page, label).focus()
+    await expect(bar).toBeHidden()
+    expect(await bottomOf(foot)).toBe(phone.height)
+    // Above the keyboard: the inset a visual-viewport resize sets lifts the composer by as much.
+    expect(await foot.evaluate((element) => {
+      document.documentElement.style.setProperty('--keyboard-inset', '300px')
+      const bottom = element.getBoundingClientRect().bottom
+      document.documentElement.style.setProperty('--keyboard-inset', '0px')
+      return bottom
+    })).toBe(phone.height - 300)
+
+    await page.getByRole('heading', { name: '#global', level: 1 }).click()
+    await expect(bar).toBeVisible()
+    expect(await bottomOf(foot)).toBe(await topOf(bar))
+  })
+}
+
+test('On a phone a long list scrolls behind the pinned composer, and its last row ends above it @composer', async ({ page, host }) => {
+  for (let n = 1; n <= 30; n++) await host.submit({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `Todo ${n}.` })
+  await host.pass()
+  await page.setViewportSize(phone)
+  await open(page, host, '#/global')
+  const foot = page.locator('.view-foot')
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  await page.evaluate(() => window.scrollTo(0, 0))
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(phone.height)
+  expect(await bottomOf(foot)).toBe(await topOf(bar))
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  expect(await bottomOf(foot)).toBe(await topOf(bar))
+  const last = rows(page, 'Open todos in #global').last()
+  await expect(last).toContainText('Todo 30.')
+  expect(await bottomOf(last)).toBeLessThanOrEqual(await topOf(foot))
+})
+
+test('On a phone the reply composer of an open thread sits above the bottom bar @composer', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+  await host.pass()
+  await page.setViewportSize(phone)
+  await open(page, host, '#/global?tab=work&thread=work-1')
+  const reply = page.locator('.thread-pane > .composer')
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  await expect(reply.getByRole('textbox')).toBeVisible()
+  expect(await bottomOf(bar)).toBe(phone.height)
+  expect(await bottomOf(reply)).toBe(await topOf(bar))
+  await reply.getByRole('textbox').focus()
+  await expect(bar).toBeHidden()
+  expect(await bottomOf(reply)).toBe(phone.height)
 })

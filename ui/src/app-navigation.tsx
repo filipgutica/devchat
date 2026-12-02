@@ -1,8 +1,9 @@
 import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle, DrawerTrigger } from '@ui-sdk/react/drawer'
 import { Input } from '@ui-sdk/react/input'
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { channelName } from './format.ts'
 import { Icon } from './icons.tsx'
+import type { Tab } from './api.ts'
 import { routeHref, type Route, type View } from './route.ts'
 
 type NavigationProps = {
@@ -10,16 +11,31 @@ type NavigationProps = {
   repos: string[]
   waiting: number
   navigate: (route: Route) => void
+  /** The page's content, main and the thread pane, which sits between the app bar and the bottom bar. */
+  children: ReactNode
 }
 
 const phone = '(max-width: 800px)'
 
-export function AppNavigation({ view, repos, waiting, navigate }: NavigationProps) {
+/** A channel and the tab it was last open on. */
+type ChannelPlace = { repo: string | null; tab: Tab }
+
+/**
+ * The app's navigation around its content. Wider screens show the sidebar. Phones show the app bar
+ * (the view's name and search) on top and the bottom bar below the content: Needs you, the last
+ * channel visited, and Channels, which opens the drawer that lists every channel.
+ */
+export function AppNavigation({ view, repos, waiting, navigate, children }: NavigationProps) {
   const [query, setQuery] = useState(view.kind === 'search' ? view.q : '')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // The bottom bar's channel: the one in view, else the last one visited, #global at first.
+  const [lastChannel, setLastChannel] = useState<ChannelPlace>({ repo: null, tab: 'todos' })
+  if (view.kind === 'channel' && (view.repo !== lastChannel.repo || view.tab !== lastChannel.tab)) {
+    setLastChannel({ repo: view.repo, tab: view.tab })
+  }
   const drawerBody = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const menu = useRef<HTMLButtonElement>(null)
+  const channels = useRef<HTMLButtonElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const focusOnSearch = useRef(false)
   const followedLink = useRef(false)
@@ -101,33 +117,43 @@ export function AppNavigation({ view, repos, waiting, navigate }: NavigationProp
   )
 
   return (
-    <>
-      <Drawer side="start" open={drawerOpen} onOpenChange={(open) => {
-        if (open) followedLink.current = false
-        setDrawerOpen(open)
-      }}>
-        <div className="appbar">
-          <DrawerTrigger className="quiet-action" ref={menu} aria-label="Menu" aria-expanded={drawerOpen} aria-controls="mobile-navigation">
-            <Icon name="menu" />
-          </DrawerTrigger>
-          <h1 ref={heading} tabIndex={-1}>{title}</h1>
-          <button type="button" className="quiet-action" aria-label="Search" onClick={showSearch}><Icon name="search" /></button>
-        </div>
-        <DrawerBackdrop />
-        <DrawerContent id="mobile-navigation" initialFocus={() => drawerBody.current?.querySelector<HTMLElement>('[aria-current="page"]')} finalFocus={() => followedLink.current ? heading.current : menu.current}>
-          <header>
-            <DrawerTitle>devchat</DrawerTitle>
-            <DrawerClose aria-label="Close menu"><Icon name="close" /></DrawerClose>
-          </header>
-          <div ref={drawerBody} className="navigation drawer-body" onClick={followLink}>{nav}</div>
-        </DrawerContent>
-      </Drawer>
+    <Drawer side="start" open={drawerOpen} onOpenChange={(open) => {
+      if (open) followedLink.current = false
+      setDrawerOpen(open)
+    }}>
+      {/* On a phone the bottom bar's Channels opens the drawer, so the app bar has no Menu. */}
+      <div className="appbar">
+        <h1 ref={heading} tabIndex={-1}>{title}</h1>
+        <button type="button" className="quiet-action" aria-label="Search" onClick={showSearch}><Icon name="search" /></button>
+      </div>
+      <DrawerBackdrop />
+      <DrawerContent id="mobile-navigation" initialFocus={() => drawerBody.current?.querySelector<HTMLElement>('[aria-current="page"]')} finalFocus={() => followedLink.current ? heading.current : channels.current}>
+        <header>
+          <DrawerTitle>devchat</DrawerTitle>
+          <DrawerClose aria-label="Close menu"><Icon name="close" /></DrawerClose>
+        </header>
+        <div ref={drawerBody} className="navigation drawer-body" onClick={followLink}>{nav}</div>
+      </DrawerContent>
       {view.kind === 'search' && searchForm(true)}
       <aside className="sidebar navigation" aria-label="devchat">
         <p className="app-name">devchat</p>
         {searchForm(false)}
         {nav}
       </aside>
-    </>
+      {children}
+      {/* Phones only: one tap from the thumb to Needs you, the last channel, or the drawer of channels. */}
+      <nav className="tabbar" aria-label="Switch view">
+        {/* The name reads the count as words, after the visible label. */}
+        <a href={routeHref({ view: { kind: 'needs-you' }, thread: null })} aria-current={view.kind === 'needs-you' ? 'page' : undefined}
+          aria-label={waiting > 0 ? `Needs you, ${waiting} waiting` : undefined}>
+          Needs you{waiting > 0 && <> <span className="count">{waiting}</span></>}
+        </a>
+        <a href={routeHref({ view: { kind: 'channel', ...lastChannel, resolved: false }, thread: null })}
+          aria-current={view.kind === 'channel' ? 'page' : undefined}>
+          <span className="tabbar-label">{channelName(lastChannel.repo, repos)}</span>
+        </a>
+        <DrawerTrigger ref={channels} aria-expanded={drawerOpen} aria-controls="mobile-navigation">Channels</DrawerTrigger>
+      </nav>
+    </Drawer>
   )
 }
