@@ -297,6 +297,8 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
     publicKey: store?.vapid.publicKey ?? null,
     subscribe,
     unsubscribe,
+    /** Whether this exact subscription, its endpoint and both keys, is kept. */
+    has: (subscription: PushSubscription) => store?.subscriptions.some((one) => sameSubscription(one, subscription)) ?? false,
     run,
   }
 }

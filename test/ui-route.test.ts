@@ -796,6 +796,36 @@ test('Push subscriptions go through the write checks: each refusal stores nothin
   assert.equal((await host.subscriptions()).length, 20)
 })
 
+test('POST /api/ui/push/subscribed answers whether the app keeps this exact subscription, through the write checks, and stores nothing', async (t) => {
+  const host = await startHost(t, { push: 'on' })
+  const path = '/api/ui/push/subscribed'
+  const check = (body: unknown, headers: Headers = {}) => host.call(path, { method: 'POST', headers, body })
+  const one = subscription(1)
+  assert.equal((await host.call('/api/ui/push/subscriptions', { method: 'POST', body: one })).status, 201)
+  const cases: [string, Promise<{ status: number | undefined }>, number][] = [
+    ['wrong login', check(one, { 'Tailscale-User-Login': 'other@example.com' }), 403],
+    ['other Origin', check(one, { Origin: 'https://evil.example.test' }), 403],
+    ['not JSON', check(JSON.stringify(one), { 'Content-Type': 'text/plain' }), 415],
+    ['an endpoint off the list', check(subscription(1, 'https://push.example.com/send/device-1')), 400],
+    ['another field', check({ ...one, extra: 1 }), 400],
+    ['GET', host.call(path), 405],
+  ]
+  for (const [name, response, status] of cases) assert.equal((await response).status, status, name)
+
+  const answer = async (body: unknown) => {
+    const response = await check(body)
+    assert.equal(response.status, 200)
+    return response.json<{ subscribed: boolean }>()
+  }
+  assert.deepEqual(await answer(one), { subscribed: true })
+  assert.deepEqual(await answer(subscription(2)), { subscribed: false }, 'an endpoint the app does not keep')
+  assert.deepEqual(await answer({ ...one, keys: { ...one.keys, auth: subscription(2).keys.auth } }), { subscribed: false }, 'the endpoint with another key')
+  assert.deepEqual(await host.subscriptions(), [one.endpoint])
+
+  const off = await startHost(t, { push: 'off' })
+  assert.equal((await off.call(path, { method: 'POST', body: one })).status, 404)
+})
+
 test('With push off, GET /api/ui/push says so and no subscription is accepted', async (t) => {
   for (const push of ['off', undefined] as const) {
     const host = await startHost(t, push ? { push } : {})

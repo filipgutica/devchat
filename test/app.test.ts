@@ -167,7 +167,7 @@ test('The PWA files: the manifest and icons with their types, and /sw.js unhashe
   await writeFile(join(dir, 'manifest.webmanifest'), '{"name":"devchat"}')
   await writeFile(join(dir, 'icons', 'icon-192.png'), 'png')
 
-  const push = { enabled: true, publicKey: 'key', subscribe: async () => 'added' as const, unsubscribe: async () => undefined }
+  const push = { enabled: true, publicKey: 'key', subscribe: async () => 'added' as const, unsubscribe: async () => undefined, has: () => false }
   const app = createApp({ version: '0.0.0', shell: dir, push, openBoard: () => { throw new Error('no board in this test') } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')

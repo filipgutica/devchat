@@ -19,7 +19,7 @@ export type UiRouteOptions = {
   /** The bridge, when T3 is configured: it takes "Send again" and says where each delivery stands. */
   bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends'>
   /** Push (§14): its public key and the browsers' subscriptions. Without it push reads as off. */
-  push?: Pick<Push, 'enabled' | 'publicKey' | 'subscribe' | 'unsubscribe'>
+  push?: Pick<Push, 'enabled' | 'publicKey' | 'subscribe' | 'unsubscribe' | 'has'>
 }
 
 /** The channels the route reads and writes. No query reaches any other channel. */
@@ -259,6 +259,21 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
   }
 
   /**
+   * Whether the app keeps this browser's subscription (§14), so the page can tell a device the app
+   * forgot: POST its `toJSON()`, answered `{subscribed}`, true only for the same endpoint and keys.
+   * It writes nothing and names no other device. Refused: 404 while push is off, 400 for a malformed
+   * subscription.
+   */
+  async function subscribed(request: IncomingMessage, response: ServerResponse) {
+    const guarded = await guardWrite(request, response)
+    if (!guarded) return
+    if (!push?.enabled) return json(response, 404, { error: 'push is off' })
+    const parsed = pushSubscriptionSchema.safeParse(guarded.body)
+    if (!parsed.success) return json(response, 400, { error: 'invalid push subscription' })
+    json(response, 200, { subscribed: push.has(parsed.data) })
+  }
+
+  /**
    * Where the user's messages stand with the bridge, by rid, for the delivery lines (§12): those with
    * a record, and of them the held, resent, and undeliverable ones. A message with no state here was
    * never taken up by the bridge, such as one from before it was on. Empty without a bridge.
@@ -284,6 +299,10 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     if (name === 'posts') {
       if (request.method !== 'POST') return void response.writeHead(405, { Allow: 'POST' }).end()
       return write(request, response)
+    }
+    if (name === 'push/subscribed') {
+      if (request.method !== 'POST') return void response.writeHead(405, { Allow: 'POST' }).end()
+      return subscribed(request, response)
     }
     if (name === 'push/subscriptions') {
       if (request.method !== 'POST' && request.method !== 'DELETE') return void response.writeHead(405, { Allow: 'POST, DELETE' }).end()

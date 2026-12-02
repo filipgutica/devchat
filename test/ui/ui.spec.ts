@@ -1659,6 +1659,27 @@ test.describe('with push on', () => {
     expect(host.pushes).toHaveLength(1)
   })
 
+  test('A device the host no longer keeps reads off after a reload, though the browser kept its subscription, and Turn on enrolls it again', async ({ page, host }) => {
+    await fakePushService(page, host)
+    await open(page, host)
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+
+    // The host forgets the device; the browser keeps its subscription and the key it was made with.
+    await page.evaluate(() => fetch('/api/ui/push/subscriptions', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device' }) }))
+    await page.reload()
+    await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('devchat-test-push'))).not.toBeNull()
+    await blocked(host, 1)
+    expect(host.pushes).toEqual([])
+
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+    await blocked(host, 2)
+    // Both items: the first still waited on a device when this one came back.
+    expect(host.pushes).toEqual([1, 2].map(() => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', text: 'An agent is waiting on you' })))
+  })
+
   test('Notifications the browser blocks say where to allow them, with no button', async ({ page, host }) => {
     await fakePushService(page, host, { permission: 'denied' })
     await open(page, host)

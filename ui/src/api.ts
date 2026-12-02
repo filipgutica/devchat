@@ -231,6 +231,24 @@ export type PushInfo = { enabled: true; publicKey: string } | { enabled: false; 
 export const readPush = () => read<PushInfo>('push')
 
 /**
+ * Whether the app still keeps this browser's push subscription, with the same keys. False when it
+ * doesn't, or when the app can't say: the page then offers to turn notifications on again.
+ */
+export async function isPushSubscribed(body: PushSubscriptionJSON): Promise<boolean> {
+  try {
+    const response = await fetch('/api/ui/push/subscribed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+    })
+    return response.ok && ((await response.json()) as { subscribed?: unknown }).subscribed === true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Hands the app a browser's push subscription, or asks it to drop one. Null when the app took it,
  * else what to tell the user; no message repeats the endpoint.
  */

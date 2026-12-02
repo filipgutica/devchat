@@ -1,6 +1,6 @@
 import { Button } from '@ui-sdk/react/button'
 import { useEffect, useRef, useState } from 'react'
-import { readPush, sendPushSubscription, type PushInfo } from './api.ts'
+import { isPushSubscribed, readPush, sendPushSubscription, type PushInfo } from './api.ts'
 
 /**
  * Where notifications stand in this browser. `hidden` while the host has push off or the browser
@@ -25,7 +25,10 @@ function madeWith(subscription: PushSubscription, publicKey: string) {
   return key !== null && key.byteLength === expected.byteLength && new Uint8Array(key).every((byte, index) => byte === expected[index])
 }
 
-/** Registers the service worker and reads where notifications stand. */
+/**
+ * Registers the service worker and reads where notifications stand: `on` only while the app still
+ * keeps this browser's subscription. It sends none on load; Turn on does (§14).
+ */
 async function detect(publicKey: string): Promise<PushState> {
   if (!('serviceWorker' in navigator)) return 'hidden'
   const registration = await navigator.serviceWorker.register('/sw.js')
@@ -35,7 +38,8 @@ async function detect(publicKey: string): Promise<PushState> {
   }
   if (Notification.permission === 'denied') return 'denied'
   const subscription = await registration.pushManager.getSubscription()
-  return subscription && Notification.permission === 'granted' && madeWith(subscription, publicKey) ? 'on' : 'off'
+  if (!subscription || Notification.permission !== 'granted' || !madeWith(subscription, publicKey)) return 'off'
+  return await isPushSubscribed(subscription.toJSON()) ? 'on' : 'off'
 }
 
 /**
