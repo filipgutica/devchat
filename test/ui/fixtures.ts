@@ -16,7 +16,9 @@ export const test = base.extend<Fixtures>({
     await host.stop()
   },
   // Every test fails on a console error or a blocked resource, such as a Content-Security-Policy violation.
-  page: async ({ page }, use) => {
+  // It takes `host` so the host stops after this check: a request the last view started, such as a
+  // font first used there, then ends against a running host instead of failing as the host stops.
+  page: async ({ page, host: _host }, use) => {
     const problems: string[] = []
     page.on('console', (message) => {
       // A refused or dropped write, and a read while the host is down, log a failed request under

@@ -40,7 +40,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
           if (width <= 800) await pane.getByRole('button', { name: 'Formatting', exact: true }).click()
         }
         if (screen.name === 'navigation drawer') {
-          await page.getByRole('button', { name: 'Menu', exact: true }).click()
+          await page.getByRole('button', { name: 'Channels', exact: true }).click()
           await expect(page.getByRole('dialog', { name: 'devchat' })).toBeVisible()
         }
         const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']).analyze()

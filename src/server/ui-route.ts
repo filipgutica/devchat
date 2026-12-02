@@ -20,6 +20,15 @@ export type UiRouteOptions = {
   bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends'>
   /** Push (§14): its public key and the browsers' subscriptions. Without it push reads as off. */
   push?: Pick<Push, 'enabled' | 'publicKey' | 'subscribe' | 'unsubscribe' | 'has'>
+  /**
+   * The dev host only (`pnpm dev` on loopback): other names of `settings.host`, such as `localhost`
+   * beside `127.0.0.1`, which the route takes at the same port, each with its own origin. A request
+   * with any other `Host` is told these addresses, so the page can say which to open: loopback names
+   * are no secret. The host app never sets it: there the one `Host` is the tailnet name, which a
+   * refusal must not tell a DNS-rebinding page. The route throws if it is set beside a host that is
+   * not loopback.
+   */
+  loopbackAliases?: readonly string[]
 }
 
 /** The channels the route reads and writes. No query reaches any other channel. */
@@ -166,8 +175,8 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
  * The UI route (§12): the browser's one way to write, and the reads its views need, under
  * `/api/ui/`. `tailscale serve` is the only way in, and it forwards the browser's `Host` unchanged:
  * `<host>:<https port>`, or `<host>` on 443. So every request must carry exactly that `Host` and the
- * configured `Tailscale-User-Login`, each once. A write must also be a same-origin JSON POST from
- * the devchat origin. Each write is guarded, then made by the state writer with `by=user`.
+ * configured `Tailscale-User-Login`, each once; only the dev host also takes its `loopbackAliases`. A
+ * write must also be a same-origin JSON POST whose `Origin` is the devchat origin at that `Host`. Each write is guarded, then made by the state writer with `by=user`.
  *
  * Write contract (`userWriteSchema`): the browser makes a new rid, `ui-<lowercase UUID>`, for each
  * write and resends the same body with it on a retry. A retry of a write the app already made
@@ -178,17 +187,22 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.
  */
-export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push }: UiRouteOptions) {
-  const host = settings.host.toLowerCase()
-  const authority = settings.httpsPort === 443 ? host : `${host}:${settings.httpsPort}`
-  const origin = `https://${authority}`
+export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push, loopbackAliases = [] }: UiRouteOptions) {
+  if (loopbackAliases.length > 0 && !['127.0.0.1', 'localhost'].includes(settings.host.toLowerCase())) {
+    throw new Error(`loopbackAliases need a loopback host, 127.0.0.1 or localhost, not ${settings.host}`)
+  }
+  const port = settings.httpsPort === 443 ? '' : `:${settings.httpsPort}`
+  /** The `Host` values the route takes: the one host, and in the dev host its loopback aliases too. */
+  const authorities = [settings.host, ...loopbackAliases].map((name) => `${name.toLowerCase()}${port}`)
+  const wrongHost = loopbackAliases.length > 0 ? { error: 'wrong host', hosts: authorities } : { error: 'wrong host' }
 
   /**
    * The checks every write passes after the Host and login: a same-origin request from the devchat
-   * origin with a JSON body of at most 64 KiB. Its parsed body, or undefined once it has answered.
+   * page at the address the request names, so its Origin is that `Host`'s, with a JSON body of at
+   * most 64 KiB. Its parsed body, or undefined once it has answered.
    */
   async function guardWrite(request: IncomingMessage, response: ServerResponse): Promise<{ body: unknown } | undefined> {
-    if (header(request, 'sec-fetch-site') !== 'same-origin' || header(request, 'origin') !== origin) {
+    if (header(request, 'sec-fetch-site') !== 'same-origin' || header(request, 'origin') !== `https://${header(request, 'host')}`) {
       return json(response, 403, { error: 'cross-origin request' })
     }
     if (header(request, 'content-type')?.split(';')[0]?.trim() !== 'application/json') {
@@ -293,7 +307,8 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
 
   /** Answers a request under `/api/ui/`. */
   return async (request: IncomingMessage, response: ServerResponse, url: URL) => {
-    if (header(request, 'host') !== authority) return json(response, 403, { error: 'wrong host' })
+    const host = header(request, 'host')
+    if (host === undefined || !authorities.includes(host)) return json(response, 403, wrongHost)
     if (header(request, 'tailscale-user-login')?.toLowerCase() !== settings.login) return json(response, 403, { error: 'wrong login' })
     const name = url.pathname.slice('/api/ui/'.length)
     if (name === 'posts') {

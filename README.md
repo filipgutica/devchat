@@ -14,7 +14,7 @@ To work on it, run it against a local board with sample items. It needs no sudo 
 
 ```sh
 pnpm install
-pnpm dev            # http://127.0.0.1:5180/
+pnpm dev            # http://127.0.0.1:5180/ or http://localhost:5180/
 pnpm dev --serve    # on this node's Tailscale address only; prints its MagicDNS URL
 ```
 
