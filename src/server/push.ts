@@ -21,19 +21,27 @@ const vapidSubject = 'https://github.com/filipgutica/devchat'
 export const maxSubscriptions = 20
 const maxEndpoint = 2048
 
-/** The push services a browser subscribes with: Apple, Google, Mozilla, and Microsoft. */
-const isPushHost = (host: string) => host === 'fcm.googleapis.com' || host === 'updates.push.services.mozilla.com'
-  || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.push\.apple\.com$/.test(host) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.notify\.windows\.com$/.test(host)
+/** One or more DNS labels (RFC 1123), then the service's domain. */
+const under = (domain: string) => new RegExp(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+${domain.replaceAll('.', '\\.')}$`)
+const apple = under('push.apple.com')
+const windows = under('notify.windows.com')
+/**
+ * The push services a browser subscribes with: Apple, Google, Mozilla, and Microsoft. A host name
+ * over 253 characters is refused too: web-push's parser drops one, and every send would fail.
+ */
+const isPushHost = (host: string) => host.length <= 253 && (host === 'fcm.googleapis.com' || host === 'updates.push.services.mozilla.com'
+  || apple.test(host) || windows.test(host))
 
 /**
  * The endpoint as the URL parser normalizes it, or null unless it is `https` on port 443 at a push
- * service on the list, with no user information, and at most 2,048 characters before and after.
+ * service on the list, with no user information or fragment, and at most 2,048 characters before
+ * and after.
  */
 function pushEndpoint(raw: string) {
   if (raw.length > maxEndpoint || !URL.canParse(raw)) return null
   const url = new URL(raw)
   // The parser drops an explicit default port, so an empty port is 443.
-  if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || url.password !== '' || !isPushHost(url.hostname)) return null
+  if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || url.password !== '' || url.href.includes('#') || !isPushHost(url.hostname)) return null
   return url.href.length > maxEndpoint ? null : url.href
 }
 
