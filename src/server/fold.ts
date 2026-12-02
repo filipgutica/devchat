@@ -5,6 +5,12 @@ export const isStateLabel = (key: string) => key === 'status' || key === 'ask' |
   || key.startsWith('pr.')
 
 /**
+ * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
+ * writer then folds every thread again once, so existing roots get them too.
+ */
+export const foldVersion = 2
+
+/**
  * A root's state labels from its own labels and its replies' labels, in board log order: the §2
  * fold table. A new root reads as `status=open`, a morning summary (`kind=summary`) as `status=done`.
  *
@@ -16,12 +22,6 @@ export const isStateLabel = (key: string) => key === 'status' || key === 'ask' |
  * `kind=react` and changes no root label. A queue applies only to the user's message root while it
  * has no `ask`, and reopens it when resolved; ingest refuses one on any other root.
  */
-/**
- * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
- * writer then folds every thread again once, so existing roots get them too.
- */
-export const foldVersion = 2
-
 export function foldState({ root, replies }: { root: Labels; replies: readonly Labels[] }): Labels {
   const state: Labels = { status: root.kind === 'summary' ? 'done' : 'open' }
   const clearAsk = () => {
