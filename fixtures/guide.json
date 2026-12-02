@@ -1612,6 +1612,38 @@
       }
     ]
   },
+  "channels": [
+    {
+      "name": "no repo: guide/global",
+      "repo": null,
+      "channel": "guide/global",
+      "refused": null
+    },
+    {
+      "name": "a mixed-case repo: lowercased",
+      "repo": "Example/Project",
+      "channel": "guide/gh/example/project",
+      "refused": null
+    },
+    {
+      "name": "an underscore is a Board channel character",
+      "repo": "example/my_project",
+      "channel": "guide/gh/example/my_project",
+      "refused": null
+    },
+    {
+      "name": "a dot in the repo name: refused, stays local",
+      "repo": "example/project.docs",
+      "channel": null,
+      "refused": "Board 0.56.1 channel segments hold only a-z, 0-9, _, and -, starting with a letter or digit: guidance for this repo stays local"
+    },
+    {
+      "name": "a repo name that starts with an underscore: refused, stays local",
+      "repo": "example/_project",
+      "channel": null,
+      "refused": "Board 0.56.1 channel segments hold only a-z, 0-9, _, and -, starting with a letter or digit: guidance for this repo stays local"
+    }
+  ],
   "migration": {
     "sourceList": {
       "channel": "sys",

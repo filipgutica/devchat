@@ -212,11 +212,15 @@ const day = z.string().refine(isCalendarDate, 'A date is YYYY-MM-DD')
 const counter = z.string().regex(/^[1-9][0-9]{0,8}$/, 'act is a positive integer')
 /** An allowlisted repo as guidance names it: GitHub's `<owner>/<repo>`, lowercased, so its case never splits a scope. */
 const guideRepo = z.string().refine((repo) => isGithubRepo(repo) && repo === repo.toLowerCase(), 'A guidance repo is a lowercase <owner>/<repo>')
-/** `guide/global`, or `guide/gh/<owner>/<repo>` with the repo lowercased. */
+/** A Board 0.56.1 channel segment: `a-z`, `0-9`, `_`, and `-`, starting with a letter or digit. No `.`. */
+const boardChannelSegment = /^[a-z0-9][a-z0-9_-]*$/
+/** Whether a lowercase repo maps to a project guidance channel: each half must be a Board channel segment. */
+export const isGuideChannelRepo = (repo: string) => guideRepo.safeParse(repo).success && repo.split('/').every((part) => boardChannelSegment.test(part))
+/** `guide/global`, or `guide/gh/<owner>/<repo>` with the repo lowercased and a valid Board channel. */
 export const guideChannel = z.union([
   z.literal('guide/global'),
-  z.string().refine((channel) => channel.startsWith('guide/gh/') && guideRepo.safeParse(channel.slice('guide/gh/'.length)).success,
-    'A project guidance channel is guide/gh/<owner>/<repo>, lowercased'),
+  z.string().refine((channel) => channel.startsWith('guide/gh/') && isGuideChannelRepo(channel.slice('guide/gh/'.length)),
+    'A project guidance channel is guide/gh/<owner>/<repo>, lowercased, with no `.`'),
 ])
 
 /**

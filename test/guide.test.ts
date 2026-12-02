@@ -8,7 +8,7 @@ import { migrationReceipt, sourceList } from '../src/host/migrate.ts'
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
-  observationId, observationPost, observationSource, pinChange, promotedState, recapture, type ObservationSource,
+  guideRepoRefusal, observationId, observationPost, observationSource, pinChange, promotedState, recapture, type ObservationSource,
 } from '../src/shared/guide.ts'
 import {
   fitsGuideText, guideChannel, guideRecordLabels, guideStates, guideTextMax, intentSchema, migrationBundle, observationLabels, rid as ridSchema,
@@ -97,6 +97,7 @@ const fixture = z.strictObject({
     valid: z.array(z.strictObject({ name: z.string(), bundle: z.unknown() })),
     invalid: z.array(z.strictObject({ name: z.string(), bundle: z.unknown() })),
   }),
+  channels: z.array(z.strictObject({ name: z.string(), repo: z.string().nullable(), channel: z.string().nullable(), refused: z.string().nullable() })),
   migration: z.strictObject({
     sourceList: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), read: z.string() }),
     receipt: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), labels, read: z.string(), example: labels }),
@@ -105,6 +106,28 @@ const fixture = z.strictObject({
 
 const applyChange = (before: Record<string, string>, { set = {}, unset = [] }: z.infer<typeof change>) =>
   Object.fromEntries(Object.entries({ ...before, ...set }).filter(([key]) => !unset.includes(key)))
+
+for (const c of fixture.channels) {
+  test(`guide.json channel: ${c.name}`, () => {
+    assert.equal(guideChannelFor(c.repo ?? undefined), c.channel)
+    assert.equal(c.repo === null ? null : guideRepoRefusal(c.repo), c.refused)
+    if (c.channel !== null) assert.ok(guideChannel.safeParse(c.channel).success, c.channel)
+    if (c.repo !== null && c.refused !== null) assert.equal(guideChannel.safeParse(`guide/gh/${c.repo.toLowerCase()}`).success, false)
+  })
+}
+
+test('guide.json channels: a real Board takes every channel the fixture gives and refuses each refused repo as a channel', async (t) => {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', () => {})
+  for (const { name, repo, channel } of fixture.channels) {
+    const target = channel ?? `guide/gh/${(repo ?? '').toLowerCase()}`
+    const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: target, text: 'A learning.' } })
+    assert.equal(response.status, channel === null ? 400 : 201, `${name}: ${response.body}`)
+  }
+})
 
 for (const c of fixture.fingerprints) {
   test(`guide.json fingerprint: ${c.name}`, () => {
@@ -235,7 +258,7 @@ test('guide.json lifecycle on a real board, as the tailnet login: promote, retir
   }
 
   // A project channel takes the same writes; its name is the lowercase repo.
-  const project = captureRecord({ ...fixture.capture.record.input, channel: guideChannelFor('Example/Project') })
+  const project = captureRecord({ ...fixture.capture.record.input, channel: guideChannelFor('Example/Project') ?? assert.fail('a project channel') })
   const projectPost = await request('/messages', { method: 'POST', body: { channel: project.channel, id: project.id, text: project.text, labels: project.labels } })
   assert.equal(projectPost.status, 201, projectPost.body)
   const projectId = message.parse(JSON.parse(projectPost.body)).message.id

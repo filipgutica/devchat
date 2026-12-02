@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { fitsGuideText, guideTextMax, isStorable, type GuideRecordLabels, type GuideState, type ObservationLabels } from './layout.ts'
+import { fitsGuideText, guideTextMax, isGuideChannelRepo, isStorable, type GuideRecordLabels, type GuideState, type ObservationLabels } from './layout.ts'
 
 /**
  * The guidance contract of release 3 (§2, §4, §6, §9) as code: how a capture names its record, when
@@ -17,8 +17,19 @@ const normalizeLearning = (text: string) => text
   .trim()
   .replace(/[.!?]+$/u, '')
 
-/** The channel of a capture: `guide/global`, or the project channel of an allowlisted repo, lowercased. */
-export const guideChannelFor = (repo?: string) => (repo === undefined ? 'guide/global' : `guide/gh/${repo.toLowerCase()}`)
+/**
+ * Why a repo has no project guidance channel, or null. Board 0.56.1 channel segments hold no `.` and
+ * start with a letter or digit, so such a repo's guidance, captured or migrated, stays local.
+ */
+export const guideRepoRefusal = (repo: string) => (isGuideChannelRepo(repo.toLowerCase())
+  ? null
+  : 'Board 0.56.1 channel segments hold only a-z, 0-9, _, and -, starting with a letter or digit: guidance for this repo stays local')
+
+/** The channel of a capture: `guide/global`, the project channel of an allowlisted repo, lowercased, or null when it has none. */
+export const guideChannelFor = (repo?: string) => {
+  if (repo === undefined) return 'guide/global'
+  return guideRepoRefusal(repo) === null ? `guide/gh/${repo.toLowerCase()}` : null
+}
 
 /**
  * Field Guide's scope string for a guidance channel: `shared` for `guide/global`, and
