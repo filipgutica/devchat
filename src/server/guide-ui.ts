@@ -1,15 +1,16 @@
 import { BoardError, type MessageView } from '@vercel/board'
-import { captureTextRefusal, guideFingerprint, guideLifecycle, guideRid, pinChange, uiEdit, type GuideLabelChange } from '../shared/guide.ts'
+import { captureTextRefusal, guideFingerprint, guideLifecycle, guideRid, mentionRefusal, pinChange, uiEdit, type GuideLabelChange } from '../shared/guide.ts'
 import { channels, guideChannel, guideRecordLabels, type GuideState, type GuideWrite } from '../shared/layout.ts'
 import type { BoardPort } from './board-port.ts'
-import type { Guard } from './guard.ts'
+import { guardReason, type Guard } from './guard.ts'
 import { allThreads, isAllowlisted } from './writer.ts'
 
 /**
  * The Guidance tab's reads and writes (D3.2, docs/layout.md "Guidance"): the app finds a record by
  * the `rid` label, never by client ID, since a client's record sits under its own literal ID. Two
  * roots can share a `rid` (one the tailnet login posted, one the app did); every read and write here
- * takes the oldest, and no write posts a root while one has the `rid`.
+ * takes the one filip-stack's client takes (`readGuideRecord` in its devchat.mjs): the valid root
+ * with the lowest board ID. No write posts a root while one has the `rid`.
  */
 
 /** A record's labels, once `guideRecordLabels` passed them: Board's labels, with the keys every record has. */
@@ -17,26 +18,32 @@ type RecordLabels = Record<string, string> & { rid: string; state: GuideState; s
 /** A guidance record as the app reads it: its root, and its labels once checked. */
 export type GuideRecord = { message: MessageView; labels: RecordLabels }
 
-/** Oldest first: by creation time, then by board ID, so two reads always agree on which root comes first. */
-const byAge = (a: MessageView, b: MessageView) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+/** Oldest first, by board ID as a number, as the client orders them: `9` before `10`. */
+const byAge = (a: MessageView, b: MessageView) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0)
 
-/** A live root whose own labels are a guidance record's: Board's label filter also matches a thread by a reply's labels. */
-function asRecord(message: MessageView): GuideRecord | null {
-  if (message.deleted || message.re !== null) return null
-  return guideRecordLabels.safeParse(message.labels).success ? { message, labels: message.labels as RecordLabels } : null
+/**
+ * A root that is a guidance record as the client takes one (`isGuideRoot`): live, a root of this
+ * channel with a numeric board ID, whose own labels are a record's (Board's label filter also matches
+ * a thread by a reply's labels) and whose text a capture takes, within 400 code units and the guard.
+ * Any tailnet client can write in `guide/*`, so any other root is not a record, and never "the oldest".
+ */
+function asRecord(message: MessageView, channel: string): GuideRecord | null {
+  if (message.deleted || message.re !== null || message.channel !== channel || !/^\d+$/u.test(message.id)) return null
+  if (!guideRecordLabels.safeParse(message.labels).success || captureTextRefusal(message.text, guardReason) !== null) return null
+  return { message, labels: message.labels as RecordLabels }
 }
 
 /** Every record in a channel, the oldest root of each `rid` only, oldest first. */
 export async function guideRecords(port: BoardPort, channel: string): Promise<GuideRecord[]> {
-  const records = (await allThreads(port, { channel })).flatMap(({ message }) => asRecord(message) ?? [])
+  const records = (await allThreads(port, { channel })).flatMap(({ message }) => asRecord(message, channel) ?? [])
   const seen = new Set<string>()
   return records.sort((a, b) => byAge(a.message, b.message)).filter(({ labels }) => !seen.has(labels.rid) && Boolean(seen.add(labels.rid)))
 }
 
-/** The record with this `rid` in the channel: the oldest live root that carries it, or null. */
+/** The record with this `rid` in the channel: the valid root with the lowest board ID that carries it, or null. */
 export async function guideRecord(port: BoardPort, channel: string, rid: string): Promise<GuideRecord | null> {
   const records = (await allThreads(port, { channel, label: [`rid=${rid}`] }))
-    .flatMap(({ message }) => asRecord(message) ?? [])
+    .flatMap(({ message }) => asRecord(message, channel) ?? [])
     .filter(({ labels }) => labels.rid === rid)
   return records.sort((a, b) => byAge(a.message, b.message))[0] ?? null
 }
@@ -91,14 +98,11 @@ async function reread(port: BoardPort, channel: string, rid: string, write: stri
 }
 
 /**
- * A retire or undo the record already shows: the state the write sets, with `act` one above the one
- * the request carried. So a retry after a lost answer is a replay, as a client counts a label write's
- * 409 whose labels already match as applied.
+ * Retire, undo, or pin a record, with the write `guide.json` gives for it. A retire or undo also
+ * sets `edit=<request rid>` in the same conditional write: its receipt. A request is a replay only
+ * when the record carries its receipt, as a UI post replays only by its own `app:<rid>`; a record
+ * that merely shows the state and `act` it would set came from another write, and is `stale`.
  */
-const landed = (labels: RecordLabels, state: 'withdrawn' | 'active', act: string | null) =>
-  labels.state === state && labels.act === String(Number(act ?? '0') + 1)
-
-/** Retire, undo, or pin a record, with the write `guide.json` gives for it. */
 async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'guide-edit' }>): Promise<GuideWriteResult> {
   const { channel, target } = write
   const record = await guideRecord(port, channel, target)
@@ -108,17 +112,16 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
     await port.setLabels(record.message.id, pinChange(write.pin === 1))
     return { outcome: 'written', record: await reread(port, channel, target, 'pin') }
   }
-  const state = write.kind === 'guide-retire' ? 'withdrawn' : 'active'
-  if (landed(record.labels, state, write.act)) return { outcome: 'replayed', record }
+  if (record.labels.edit === write.rid) return { outcome: 'replayed', record }
   if ((record.labels.act ?? null) !== write.act) {
     return { outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record }
   }
   const change = write.kind === 'guide-retire' ? guideLifecycle.retire(record.labels) : guideLifecycle.undo(record.labels)
   if (!change) return { outcome: 'refused', refused: 'state', message: `${target} is ${record.labels.state}`, record }
-  if (await writeLabels(port, record.message.id, change)) return { outcome: 'written', record: await reread(port, channel, target, write.kind) }
+  if (await writeLabels(port, record.message.id, { ...change, set: { ...change.set, edit: write.rid } })) return { outcome: 'written', record: await reread(port, channel, target, write.kind) }
   // Another write landed between the read and this one: Board changed nothing.
   const now = await reread(port, channel, target, write.kind)
-  return landed(now.labels, state, write.act)
+  return now.labels.edit === write.rid
     ? { outcome: 'replayed', record: now }
     : { outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record: now }
 }
@@ -130,12 +133,15 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
  */
 async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-edit' }>, guard: Guard, today: string): Promise<GuideWriteResult> {
   const { channel, target, text } = write
-  const refused = captureTextRefusal(text, guard)
+  const refused = captureTextRefusal(text, guard) ?? mentionRefusal(text)
   if (refused !== null) return { outcome: 'refused', refused: 'text', message: `the edited text is refused: ${refused}` }
   const edited = await guideRecord(port, channel, target)
   if (!edited) return { outcome: 'refused', refused: 'record', message: `no guidance record ${target} in ${channel}` }
-  const rid = guideRid(guideFingerprint({ channel, subject: edited.labels.subject, text }))
-  if (rid === target) return { outcome: 'refused', refused: 'text', message: `the edit leaves the learning of ${target} as it was` }
+  const ridOf = (learning: string) => guideRid(guideFingerprint({ channel, subject: edited.labels.subject, text: learning }))
+  const rid = ridOf(text)
+  // Only case, spacing, or end punctuation changed, from the rid's learning or from the stored text:
+  // a migrated record keeps its planned rid after a preview edit rewords its text.
+  if (rid === target || rid === ridOf(edited.message.text)) return { outcome: 'refused', refused: 'text', message: `the edit leaves the learning of ${target} as it was` }
   const existing = await guideRecord(port, channel, rid)
   const result = uiEdit({
     request: { id: write.rid, act: write.act },
