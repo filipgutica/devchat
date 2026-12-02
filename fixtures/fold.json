@@ -88,5 +88,119 @@
         "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open" }
       }
     ]
+  },
+  {
+    "name": "a queued message: the coordinator queues it, a worker answers it, and the coordinator queues it again",
+    "channel": "msg",
+    "steps": [
+      {
+        "post": { "text": "Fix the flaky test.", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "Looking at it.", "labels": { "rid": "note-5", "by": "coordinator", "kind": "note" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "Queued.", "labels": { "rid": "queue-1", "by": "coordinator", "kind": "queue", "dest": "example/other" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000003", "dest": "example/other" }
+      },
+      {
+        "post": { "text": "Queued.", "labels": { "rid": "queue-2", "by": "coordinator", "kind": "queue" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000003", "dest": "example/other" }
+      },
+      {
+        "post": { "text": "Fixed in the next PR.", "labels": { "rid": "note-6", "by": "agent", "kind": "note", "re": "ui-00000000-0000-4000-8000-000000000003" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project", "status": "open", "dest": "example/other" }
+      },
+      {
+        "post": { "text": "Also added a retry.", "labels": { "rid": "note-7", "by": "agent", "kind": "note", "re": "ui-00000000-0000-4000-8000-000000000003" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project", "status": "open", "dest": "example/other" }
+      },
+      {
+        "post": { "text": "Queued.", "labels": { "rid": "queue-3", "by": "coordinator", "kind": "queue" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000003", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000003" }
+      }
+    ]
+  },
+  {
+    "name": "a morning summary is resolved from the start, and a reply reopens it",
+    "channel": "msg",
+    "steps": [
+      {
+        "post": { "text": "Nothing waits on you.", "labels": { "rid": "summary-1", "by": "coordinator", "kind": "summary" } },
+        "rootLabels": { "rid": "summary-1", "by": "coordinator", "kind": "summary", "status": "done" }
+      },
+      {
+        "post": { "text": "One more thing came in.", "labels": { "rid": "note-8", "by": "coordinator", "kind": "note" } },
+        "rootLabels": { "rid": "summary-1", "by": "coordinator", "kind": "summary", "status": "open" }
+      }
+    ]
+  },
+  {
+    "name": "reactions: only the accepted one answers the ask",
+    "channel": "work",
+    "steps": [
+      {
+        "post": { "text": "Ship the export.", "labels": { "rid": "work-3", "by": "agent", "repo": "example/project" } },
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "The export is ready.", "labels": { "rid": "note-9", "by": "agent", "kind": "note" } },
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "Release it?", "labels": { "rid": "ask-6", "by": "agent", "kind": "ask", "block": "1" } },
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-6" }
+      },
+      {
+        "post": { "text": "👍", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000004", "by": "user", "kind": "react", "react": "up", "re": "note-9" } },
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-6" }
+      },
+      {
+        "post": { "text": "The user reacted 👍: yes, do your recommendation", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000005", "by": "user", "kind": "answer", "react": "up", "re": "ask-6" } },
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005" }
+      },
+      {
+        "post": { "text": "The user reacted 👍: yes, do your recommendation", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000006", "by": "user", "kind": "react", "react": "up", "re": "ask-6" } },
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005" }
+      }
+    ]
+  },
+  {
+    "name": "a queue on a message the coordinator resolved reopens it",
+    "channel": "msg",
+    "steps": [
+      {
+        "post": { "text": "Rerun the nightly import.", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "Resolved.", "labels": { "rid": "done-6", "by": "coordinator", "kind": "done" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project", "status": "done" }
+      },
+      {
+        "post": { "text": "Queued.", "labels": { "rid": "queue-4", "by": "coordinator", "kind": "queue", "dest": "example/other" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000007", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000007", "dest": "example/other" }
+      }
+    ]
+  },
+  {
+    "name": "a queue on a message the coordinator dropped reopens it",
+    "channel": "msg",
+    "steps": [
+      {
+        "post": { "text": "Archive last year's logs.", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project", "status": "open" }
+      },
+      {
+        "post": { "text": "Dropped.", "labels": { "rid": "drop-6", "by": "coordinator", "kind": "drop" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project", "status": "dropped" }
+      },
+      {
+        "post": { "text": "Queued.", "labels": { "rid": "queue-5", "by": "coordinator", "kind": "queue" } },
+        "rootLabels": { "rid": "ui-00000000-0000-4000-8000-000000000008", "by": "user", "repo": "example/project", "status": "open", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000008" }
+      }
+    ]
   }
 ]

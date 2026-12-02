@@ -4,10 +4,10 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  appMarker, boardMarker, channels, deferredIntentKinds, intentSchema, isUiNamespace, type Intent, type RefusalReason,
-  type UserWrite,
+  appMarker, boardMarker, channels, intentSchema, isUiNamespace, type Intent, type RefusalReason, type UserWrite,
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
+import { isGithubRepo } from '../shared/github.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, isStateLabel, stateChange } from './fold.ts'
 
@@ -70,7 +70,7 @@ export async function readWholeThread(port: BoardPort, rootId: string) {
 /** Refolds a thread from its root and writes the state labels that changed (§2, "State is a fold"). */
 async function foldThread(port: BoardPort, rootId: string) {
   const { root, replies } = await readWholeThread(port, rootId)
-  const state = foldState(replies.filter(({ deleted }) => !deleted).map(({ labels }) => labels))
+  const state = foldState({ root: root.labels, replies: replies.filter(({ deleted }) => !deleted).map(({ labels }) => labels) })
   const change = stateChange(root.labels, state)
   try {
     if (change) await port.setLabels(root.id, change)
@@ -81,9 +81,9 @@ async function foldThread(port: BoardPort, rootId: string) {
   return state
 }
 
-/** `<owner>/<repo>` with its owner on the allowlist, ignoring case (§5). */
+/** `<owner>/<repo>` as GitHub names it, with its owner on the allowlist, ignoring case (§5). */
 const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
-  const owner = /^([^/]+)\/[^/]+$/.exec(repo)?.[1]?.toLowerCase()
+  const owner = isGithubRepo(repo) ? repo.slice(0, repo.indexOf('/')).toLowerCase() : undefined
   return owner !== undefined && allowlist.some((entry) => entry.toLowerCase() === owner)
 }
 
@@ -139,6 +139,9 @@ function isWrittenAs(written: MessageView, post: PlannedPost) {
 const definedLabels = (labels: Record<string, string | undefined>): Labels =>
   Object.fromEntries(Object.entries(labels).filter((entry): entry is [string, string] => entry[1] !== undefined))
 
+/** An intent that the app writes as a post: every kind but an ack. */
+type PostIntent = Exclude<Intent, { kind: 'ack' }>
+
 type WriterOptions = {
   settings: Pick<Settings, 'allowlist' | 'machines'>
   /** Where the app keeps its epoch and fold cursors: a file in its state directory. */
@@ -175,7 +178,11 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * The text and labels of the canonical post `intent` stands for. A root's routing labels are set
    * here, once; no later post or fold changes them.
    */
-  function canonicalPost(intent: Intent): { text: string; labels: Labels } | RefusalReason {
+  function canonicalPost(intent: PostIntent): { text: string; labels: Labels } | RefusalReason {
+    if (intent.kind === 'msg') {
+      const kind = intent.summary === 1 ? 'summary' : undefined
+      return withDigest({ text: intent.text, labels: definedLabels({ rid: intent.rid, by: intent.by, repo: intent.repo, kind }) })
+    }
     if (!('root' in intent)) {
       const { machine } = intent
       return withDigest({
@@ -191,6 +198,9 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
         }),
       })
     }
+    if (intent.kind === 'queue') {
+      return withDigest({ text: 'Queued.', labels: definedLabels({ rid: intent.rid, by: intent.by, kind: intent.kind, dest: intent.dest }) })
+    }
     const labels = definedLabels({ rid: intent.rid, by: intent.by, kind: intent.kind, re: intent.re })
     if (intent.kind === 'note' && intent.pr !== undefined) {
       const number = prNumber(intent.pr)
@@ -198,17 +208,19 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
       labels[`pr.${number}`] = intent.pr
     }
     if (intent.kind === 'ask' && intent.block === 1) labels.block = '1'
-    const text = intent.kind === 'done' ? 'Resolved.' : intent.kind === 'drop' ? 'Dropped.' : intent.text
+    // A resolve has the fixed text, unless the coordinator closes a message with its own.
+    const text = intent.kind === 'done' ? intent.text || 'Resolved.' : intent.kind === 'drop' ? 'Dropped.' : intent.text
     return withDigest({ text, labels })
   }
 
   /** Whether `written`, the app's post `app:<rid>`, is the canonical post of this very intent. A rid reused by another intent is not. */
-  function isReplay(intent: Intent, written: MessageView, post: { text: string; labels: Labels }, target: MessageView | null) {
+  function isReplay(intent: PostIntent, written: MessageView, post: { text: string; labels: Labels }, target: MessageView | null) {
     if (!('root' in intent)) return isWrittenAs(written, { channel: intent.channel, parent: null, ...post })
     return target !== null && isWrittenAs(written, { channel: target.channel, parent: target.id, ...post })
   }
 
-  async function writeRoot(port: BoardPort, intent: Extract<Intent, { kind: 'todo' | 'work' }>, post: { text: string; labels: Labels }) {
+  async function writeRoot(port: BoardPort, intent: Extract<Intent, { channel: string }>, post: { text: string; labels: Labels }) {
+    if (intent.kind === 'msg' && intent.by !== 'coordinator') return 'profile'
     if (intent.repo !== undefined && !isAllowlisted(intent.repo, settings.allowlist)) return 'repo'
     const root = await writeCanonical(() => port.post(intent.channel, { id: `app:${intent.rid}`, ...post }))
     if (typeof root === 'string') return root === 'taken' ? 'rid' : root
@@ -216,9 +228,27 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return null
   }
 
-  async function writeReply(port: BoardPort, intent: Extract<Intent, { root: string }>, post: { text: string; labels: Labels }, target: MessageView | null) {
+  /**
+   * Why the coordinator alone may post this reply, or null when anyone may. In `msg` only it posts,
+   * unless the thread holds a queue post: then the worker that picks the message up answers there.
+   * Only the coordinator queues, and only a user's message root.
+   */
+  async function replyRefusal(port: BoardPort, intent: Extract<PostIntent, { root: string }>, target: MessageView): Promise<RefusalReason | null> {
+    if (intent.kind === 'queue') {
+      if (intent.by !== 'coordinator') return 'profile'
+      if (target.channel !== channels.msg || target.labels.by !== 'user') return 'root'
+      return intent.dest !== undefined && !isAllowlisted(intent.dest, settings.allowlist) ? 'repo' : null
+    }
+    if (intent.kind === 'done' && intent.text !== '' && target.channel !== channels.msg) return 'invalid'
+    if (target.channel !== channels.msg || intent.by === 'coordinator') return null
+    const { replies } = await readWholeThread(port, target.id)
+    return replies.some(({ deleted, labels }) => !deleted && labels.kind === 'queue') ? null : 'profile'
+  }
+
+  async function writeReply(port: BoardPort, intent: Extract<PostIntent, { root: string }>, post: { text: string; labels: Labels }, target: MessageView | null) {
     if (!target || target.deleted || target.re !== null || !conversationChannels.includes(target.channel)) return 'root'
-    if (target.channel === channels.msg && intent.by !== 'coordinator') return 'profile'
+    const refused = await replyRefusal(port, intent, target)
+    if (refused) return refused
     if (intent.kind === 'done' || intent.kind === 'drop') {
       // Pending guard, from a fresh fold: the root's labels may predate a crash.
       const state = await foldThread(port, target.id)
@@ -227,6 +257,20 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const reply = await writeCanonical(() => port.reply(target.id, { id: `app:${intent.rid}`, ...post }))
     if (typeof reply === 'string') return reply === 'taken' ? 'rid' : reply
     await foldThread(port, target.id)
+    return null
+  }
+
+  /**
+   * Sets `done=1` on the delivery record an ack names (§13), and writes no post, so a replay only
+   * sets it again. Refused `ack` unless the record is the app's root in `out` and the ack carries its
+   * `nonce` from its `to` thread: an ack with a copied ID that was never verified suppresses nothing.
+   */
+  async function applyAck(port: BoardPort, intent: Extract<Intent, { kind: 'ack' }>): Promise<RefusalReason | null> {
+    if (intent.by !== 'coordinator') return 'profile'
+    const record = await findOwn(port, `out:${intent.delivery}`)
+    if (!record || record.deleted || record.re !== null || record.channel !== channels.out
+      || record.labels.nonce !== intent.nonce || record.labels.to !== intent.thread) return 'ack'
+    if (record.labels.done !== '1') await port.setLabels(record.id, { set: { done: '1' } })
     return null
   }
 
@@ -239,11 +283,10 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     } catch {
       return 'json'
     }
-    const kind = z.object({ kind: z.enum(deferredIntentKinds) }).safeParse(json)
-    if (kind.success) return 'deferred'
     const parsed = intentSchema.safeParse(json)
     if (!parsed.success) return 'invalid'
     const intent = parsed.data
+    if (intent.kind === 'ack') return applyAck(port, intent)
     const post = canonicalPost(intent)
     if (typeof post === 'string') return post
     const target = 'root' in intent ? await findOwn(port, `app:${intent.root}`) : null

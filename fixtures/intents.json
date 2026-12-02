@@ -1,0 +1,779 @@
+{
+  "allowlist": [
+    "example"
+  ],
+  "board": [
+    {
+      "channel": "work",
+      "id": "app:work-1",
+      "text": "Ship the import.",
+      "labels": {
+        "rid": "work-1",
+        "by": "agent",
+        "repo": "example/project"
+      }
+    },
+    {
+      "parent": "app:work-1",
+      "id": "app:ask-1",
+      "text": "Which format?",
+      "labels": {
+        "rid": "ask-1",
+        "by": "agent",
+        "kind": "ask"
+      }
+    },
+    {
+      "channel": "msg",
+      "id": "app:ui-00000000-0000-4000-8000-000000000001",
+      "text": "Please check the deploy.",
+      "labels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000001",
+        "by": "user",
+        "repo": "example/project"
+      }
+    },
+    {
+      "channel": "msg",
+      "id": "app:msg-1",
+      "text": "Good morning.",
+      "labels": {
+        "rid": "msg-1",
+        "by": "coordinator"
+      }
+    },
+    {
+      "channel": "msg",
+      "id": "app:ui-00000000-0000-4000-8000-000000000002",
+      "text": "Fix the flaky test.",
+      "labels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000002",
+        "by": "user",
+        "repo": "example/project"
+      }
+    },
+    {
+      "parent": "app:ui-00000000-0000-4000-8000-000000000002",
+      "id": "app:queue-1",
+      "text": "Queued.",
+      "labels": {
+        "rid": "queue-1",
+        "by": "coordinator",
+        "kind": "queue",
+        "dest": "example/other"
+      }
+    },
+    {
+      "channel": "out",
+      "id": "out:ui-00000000-0000-4000-8000-000000000001",
+      "text": "devchat delivery.",
+      "labels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000001",
+        "kind": "order",
+        "src": "ui-00000000-0000-4000-8000-000000000001",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "date": "2026-12-01",
+        "to": "thread-coordinator",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "repo": "example/project"
+      }
+    }
+  ],
+  "commands": [
+    {
+      "command": "msg post \"<text>\" [--summary] --profile coordinator",
+      "intent": "msg",
+      "notes": "No repo unless it equals the session's source repo. --summary adds summary: 1. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
+    },
+    {
+      "command": "msg reply <rid> \"<text>\" [--re <id>] --profile coordinator",
+      "intent": "note",
+      "notes": "One intent. --re names the user's message it answers (verify prints it); without it, a reply on a pending message is stored and clears nothing, and --done is refused pending. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
+    },
+    {
+      "command": "msg reply <rid> \"<text>\" [--re <id>] --done --profile coordinator",
+      "intent": "done",
+      "notes": "One intent: done with the text. --re names the user's message it answers (verify prints it); without it, a reply on a pending message is stored and clears nothing, and --done is refused pending. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
+    },
+    {
+      "command": "msg queue <rid> [--repo <owner>/<repo>] --profile coordinator",
+      "intent": "queue",
+      "notes": "--repo becomes dest, not the root's repo, so the source-repo check does not apply. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
+    },
+    {
+      "command": "msg ack <delivery id> <nonce> --profile coordinator",
+      "intent": "ack",
+      "notes": "thread comes from T3CODE_THREAD_ID."
+    },
+    {
+      "command": "work note <rid> --re <id> \"<text>\"",
+      "intent": "note",
+      "notes": "On a message root, any profile once the thread holds a queue post."
+    }
+  ],
+  "cases": [
+    {
+      "name": "todo root",
+      "intent": {
+        "v": 1,
+        "rid": "todo-1",
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Check the queue.",
+        "by": "agent"
+      },
+      "post": {
+        "channel": "todos",
+        "root": null,
+        "text": "Check the queue.",
+        "labels": {
+          "rid": "todo-1",
+          "by": "agent"
+        }
+      },
+      "rootLabels": {
+        "rid": "todo-1",
+        "by": "agent",
+        "status": "open"
+      }
+    },
+    {
+      "name": "work root",
+      "intent": {
+        "v": 1,
+        "rid": "work-2",
+        "kind": "work",
+        "channel": "work",
+        "text": "Review the handoff.",
+        "by": "agent",
+        "repo": "example/project",
+        "issue": "example/project#1"
+      },
+      "post": {
+        "channel": "work",
+        "root": null,
+        "text": "Review the handoff.",
+        "labels": {
+          "rid": "work-2",
+          "by": "agent",
+          "repo": "example/project",
+          "issue": "example/project#1"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-2",
+        "by": "agent",
+        "repo": "example/project",
+        "issue": "example/project#1",
+        "status": "open"
+      }
+    },
+    {
+      "name": "note under a work item",
+      "intent": {
+        "v": 1,
+        "rid": "note-1",
+        "kind": "note",
+        "root": "work-1",
+        "text": "The draft is ready.",
+        "by": "agent",
+        "pr": "https://github.com/example/project/pull/7"
+      },
+      "post": {
+        "channel": "work",
+        "root": "work-1",
+        "text": "The draft is ready.",
+        "labels": {
+          "rid": "note-1",
+          "by": "agent",
+          "kind": "note",
+          "pr.7": "https://github.com/example/project/pull/7"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-1",
+        "by": "agent",
+        "repo": "example/project",
+        "status": "open",
+        "pr.7": "https://github.com/example/project/pull/7"
+      }
+    },
+    {
+      "name": "blocking question",
+      "intent": {
+        "v": 1,
+        "rid": "ask-2",
+        "kind": "ask",
+        "root": "work-1",
+        "text": "Can we proceed?",
+        "by": "agent",
+        "block": 1
+      },
+      "post": {
+        "channel": "work",
+        "root": "work-1",
+        "text": "Can we proceed?",
+        "labels": {
+          "rid": "ask-2",
+          "by": "agent",
+          "kind": "ask",
+          "block": "1"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-1",
+        "by": "agent",
+        "repo": "example/project",
+        "status": "blocked",
+        "ask": "open",
+        "turn": "ask-2"
+      }
+    },
+    {
+      "name": "resolve a work item",
+      "intent": {
+        "v": 1,
+        "rid": "done-1",
+        "kind": "done",
+        "root": "work-1",
+        "text": "",
+        "by": "agent"
+      },
+      "post": {
+        "channel": "work",
+        "root": "work-1",
+        "text": "Resolved.",
+        "labels": {
+          "rid": "done-1",
+          "by": "agent",
+          "kind": "done"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-1",
+        "by": "agent",
+        "repo": "example/project",
+        "status": "done"
+      }
+    },
+    {
+      "name": "drop a work item",
+      "intent": {
+        "v": 1,
+        "rid": "drop-1",
+        "kind": "drop",
+        "root": "work-1",
+        "text": "",
+        "by": "agent"
+      },
+      "post": {
+        "channel": "work",
+        "root": "work-1",
+        "text": "Dropped.",
+        "labels": {
+          "rid": "drop-1",
+          "by": "agent",
+          "kind": "drop"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-1",
+        "by": "agent",
+        "repo": "example/project",
+        "status": "dropped"
+      }
+    },
+    {
+      "name": "msg post: the coordinator's message root",
+      "intent": {
+        "v": 1,
+        "rid": "msg-2",
+        "kind": "msg",
+        "channel": "msg",
+        "text": "The deploy is green.",
+        "by": "coordinator"
+      },
+      "post": {
+        "channel": "msg",
+        "root": null,
+        "text": "The deploy is green.",
+        "labels": {
+          "rid": "msg-2",
+          "by": "coordinator"
+        }
+      },
+      "rootLabels": {
+        "rid": "msg-2",
+        "by": "coordinator",
+        "status": "open"
+      }
+    },
+    {
+      "name": "msg post --summary: the morning summary is resolved from the start",
+      "intent": {
+        "v": 1,
+        "rid": "summary-1",
+        "kind": "msg",
+        "channel": "msg",
+        "text": "Nothing waits on you.",
+        "by": "coordinator",
+        "repo": "example/project",
+        "summary": 1
+      },
+      "post": {
+        "channel": "msg",
+        "root": null,
+        "text": "Nothing waits on you.",
+        "labels": {
+          "rid": "summary-1",
+          "by": "coordinator",
+          "repo": "example/project",
+          "kind": "summary"
+        }
+      },
+      "rootLabels": {
+        "rid": "summary-1",
+        "by": "coordinator",
+        "repo": "example/project",
+        "kind": "summary",
+        "status": "done"
+      }
+    },
+    {
+      "name": "msg reply: the coordinator's note under a user's message",
+      "intent": {
+        "v": 1,
+        "rid": "note-2",
+        "kind": "note",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "On it.",
+        "by": "coordinator"
+      },
+      "post": {
+        "channel": "msg",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "On it.",
+        "labels": {
+          "rid": "note-2",
+          "by": "coordinator",
+          "kind": "note"
+        }
+      }
+    },
+    {
+      "name": "msg reply --done: the closing text and the resolve in one post",
+      "intent": {
+        "v": 1,
+        "rid": "done-2",
+        "kind": "done",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "Deployed and checked.",
+        "by": "coordinator"
+      },
+      "post": {
+        "channel": "msg",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "Deployed and checked.",
+        "labels": {
+          "rid": "done-2",
+          "by": "coordinator",
+          "kind": "done"
+        }
+      },
+      "rootLabels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000001",
+        "by": "user",
+        "repo": "example/project",
+        "status": "done"
+      }
+    },
+    {
+      "name": "msg queue --repo: dest is set, the root's repo stays",
+      "intent": {
+        "v": 1,
+        "rid": "queue-2",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/other",
+        "text": "",
+        "by": "coordinator"
+      },
+      "post": {
+        "channel": "msg",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "Queued.",
+        "labels": {
+          "rid": "queue-2",
+          "by": "coordinator",
+          "kind": "queue",
+          "dest": "example/other"
+        }
+      },
+      "rootLabels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000001",
+        "by": "user",
+        "repo": "example/project",
+        "status": "open",
+        "ask": "answered",
+        "turn": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/other"
+      }
+    },
+    {
+      "name": "msg queue without --repo: pickup uses the root's repo",
+      "intent": {
+        "v": 1,
+        "rid": "queue-3",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "",
+        "by": "coordinator"
+      },
+      "post": {
+        "channel": "msg",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "Queued.",
+        "labels": {
+          "rid": "queue-3",
+          "by": "coordinator",
+          "kind": "queue"
+        }
+      },
+      "rootLabels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000001",
+        "by": "user",
+        "repo": "example/project",
+        "status": "open",
+        "ask": "answered",
+        "turn": "ui-00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "name": "work note --re on a queued message: any profile answers it and clears ask; dest stays",
+      "intent": {
+        "v": 1,
+        "rid": "note-3",
+        "kind": "note",
+        "root": "ui-00000000-0000-4000-8000-000000000002",
+        "re": "ui-00000000-0000-4000-8000-000000000002",
+        "text": "Fixed in the next PR.",
+        "by": "agent"
+      },
+      "post": {
+        "channel": "msg",
+        "root": "ui-00000000-0000-4000-8000-000000000002",
+        "text": "Fixed in the next PR.",
+        "labels": {
+          "rid": "note-3",
+          "by": "agent",
+          "kind": "note",
+          "re": "ui-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "rootLabels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000002",
+        "by": "user",
+        "repo": "example/project",
+        "status": "open",
+        "dest": "example/other"
+      }
+    },
+    {
+      "name": "msg ack: done=1 on the record, no post",
+      "intent": {
+        "v": 1,
+        "rid": "ack-1",
+        "kind": "ack",
+        "delivery": "ui-00000000-0000-4000-8000-000000000001",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "thread": "thread-coordinator",
+        "by": "coordinator"
+      },
+      "record": {
+        "id": "out:ui-00000000-0000-4000-8000-000000000001",
+        "labels": {
+          "rid": "ui-00000000-0000-4000-8000-000000000001",
+          "kind": "order",
+          "src": "ui-00000000-0000-4000-8000-000000000001",
+          "root": "ui-00000000-0000-4000-8000-000000000001",
+          "date": "2026-12-01",
+          "to": "thread-coordinator",
+          "nonce": "0123456789abcdef0123456789abcdef",
+          "repo": "example/project",
+          "done": "1"
+        }
+      }
+    },
+    {
+      "name": "msg from another profile",
+      "intent": {
+        "v": 1,
+        "rid": "msg-3",
+        "kind": "msg",
+        "channel": "msg",
+        "text": "Hello.",
+        "by": "agent"
+      },
+      "refused": "profile"
+    },
+    {
+      "name": "msg with a repo off the allowlist",
+      "intent": {
+        "v": 1,
+        "rid": "msg-4",
+        "kind": "msg",
+        "channel": "msg",
+        "text": "Hello.",
+        "by": "coordinator",
+        "repo": "elsewhere/project"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "msg with a field outside the schema",
+      "intent": {
+        "v": 1,
+        "rid": "msg-5",
+        "kind": "msg",
+        "channel": "msg",
+        "text": "Hello.",
+        "by": "coordinator",
+        "machine": "laptop"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "a worker's note on a message nobody queued",
+      "intent": {
+        "v": 1,
+        "rid": "note-4",
+        "kind": "note",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "Seen.",
+        "by": "agent"
+      },
+      "refused": "profile"
+    },
+    {
+      "name": "queue from another profile",
+      "intent": {
+        "v": 1,
+        "rid": "queue-4",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "text": "",
+        "by": "agent"
+      },
+      "refused": "profile"
+    },
+    {
+      "name": "queue on a work item",
+      "intent": {
+        "v": 1,
+        "rid": "queue-5",
+        "kind": "queue",
+        "root": "work-1",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "root"
+    },
+    {
+      "name": "queue on the coordinator's own message",
+      "intent": {
+        "v": 1,
+        "rid": "queue-6",
+        "kind": "queue",
+        "root": "msg-1",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "root"
+    },
+    {
+      "name": "queue with a dest off the allowlist",
+      "intent": {
+        "v": 1,
+        "rid": "queue-7",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "elsewhere/project",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "queue with a dest that is no GitHub repo name: a pipe",
+      "intent": {
+        "v": 1,
+        "rid": "queue-8",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/project|other",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "queue with a dest that is no GitHub repo name: a dot repo name",
+      "intent": {
+        "v": 1,
+        "rid": "queue-9",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/..",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "queue with a dest that is no GitHub repo name: a space",
+      "intent": {
+        "v": 1,
+        "rid": "queue-10",
+        "kind": "queue",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "dest": "example/foo bar",
+        "text": "",
+        "by": "coordinator"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "resolve a queued message while it is pending, without re",
+      "intent": {
+        "v": 1,
+        "rid": "done-3",
+        "kind": "done",
+        "root": "ui-00000000-0000-4000-8000-000000000002",
+        "text": "Closing.",
+        "by": "coordinator"
+      },
+      "refused": "pending"
+    },
+    {
+      "name": "msg reply --re --done: closes a pending message with its text in one post",
+      "intent": {
+        "v": 1,
+        "rid": "done-5",
+        "kind": "done",
+        "root": "ui-00000000-0000-4000-8000-000000000002",
+        "re": "ui-00000000-0000-4000-8000-000000000002",
+        "text": "Fixed and merged.",
+        "by": "coordinator"
+      },
+      "post": {
+        "channel": "msg",
+        "root": "ui-00000000-0000-4000-8000-000000000002",
+        "text": "Fixed and merged.",
+        "labels": {
+          "rid": "done-5",
+          "by": "coordinator",
+          "kind": "done",
+          "re": "ui-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "rootLabels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000002",
+        "by": "user",
+        "repo": "example/project",
+        "status": "done",
+        "dest": "example/other"
+      }
+    },
+    {
+      "name": "done with text outside msg",
+      "intent": {
+        "v": 1,
+        "rid": "done-4",
+        "kind": "done",
+        "root": "work-1",
+        "text": "All good.",
+        "by": "agent"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "ack from another profile",
+      "intent": {
+        "v": 1,
+        "rid": "ack-2",
+        "kind": "ack",
+        "delivery": "ui-00000000-0000-4000-8000-000000000001",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "thread": "thread-coordinator",
+        "by": "agent"
+      },
+      "refused": "profile"
+    },
+    {
+      "name": "ack with the wrong nonce",
+      "intent": {
+        "v": 1,
+        "rid": "ack-3",
+        "kind": "ack",
+        "delivery": "ui-00000000-0000-4000-8000-000000000001",
+        "nonce": "ffffffffffffffffffffffffffffffff",
+        "thread": "thread-coordinator",
+        "by": "coordinator"
+      },
+      "refused": "ack"
+    },
+    {
+      "name": "ack from another thread",
+      "intent": {
+        "v": 1,
+        "rid": "ack-4",
+        "kind": "ack",
+        "delivery": "ui-00000000-0000-4000-8000-000000000001",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "thread": "thread-other",
+        "by": "coordinator"
+      },
+      "refused": "ack"
+    },
+    {
+      "name": "ack for an unknown delivery",
+      "intent": {
+        "v": 1,
+        "rid": "ack-5",
+        "kind": "ack",
+        "delivery": "summary@2026-12-01",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "thread": "thread-coordinator",
+        "by": "coordinator"
+      },
+      "refused": "ack"
+    },
+    {
+      "name": "ack with an ID that is not a delivery ID",
+      "intent": {
+        "v": 1,
+        "rid": "ack-6",
+        "kind": "ack",
+        "delivery": "summary@2026-13-01",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "thread": "thread-coordinator",
+        "by": "coordinator"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "a reaction: UI-only",
+      "intent": {
+        "v": 1,
+        "rid": "react-1",
+        "kind": "react",
+        "root": "work-1",
+        "re": "ask-1",
+        "react": "up",
+        "text": "",
+        "by": "agent"
+      },
+      "refused": "invalid"
+    }
+  ]
+}

@@ -219,12 +219,15 @@ async function checkNotWritable(check: Check) {
 }
 
 /** What `/devchat.json` may hold, and nothing else: a field outside it, such as a token, fails. */
-const appInfo = z.object({
+export const appInfo = z.object({
   app: z.literal('devchat'),
   version: z.string().regex(/^[0-9A-Za-z.+-]{1,64}$/),
   board: z.object({ reachable: z.boolean() }).strict(),
   epoch: z.number().int().optional(),
   inboxSchedulesCanceled: z.number().int().min(0),
+  contract: z.number().int().min(1),
+  t3: z.object({ state: z.enum(['off', 'connected', 'not-connected', 'mode-denied']), expiresAt: z.iso.datetime().optional() }).strict(),
+  push: z.object({ enabled: z.boolean() }).strict(),
 }).strict()
 
 async function checkApp(settings: InstallSettings, check: Check) {
@@ -236,7 +239,7 @@ async function checkApp(settings: InstallSettings, check: Check) {
     // The response is not printed: it could hold what this check guards against.
   }
   check('app: /devchat.json holds only the approved fields', response.status === 200 && info !== undefined,
-    info === undefined ? `HTTP ${response.status}, response outside the schema` : `version=${info.version}`)
+    info === undefined ? `HTTP ${response.status}, response outside the schema` : `version=${info.version}, contract=${info.contract}, t3=${info.t3.state}`)
   check('app: /devchat.json reports the board reachable with epoch 1', info?.board.reachable === true && info.epoch === 1,
     `reachable=${info?.board.reachable}, epoch=${info?.epoch}`)
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -7,12 +8,14 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { test, type TestContext } from 'node:test'
 import { board, BoardError, type Board, type MessageView } from '@vercel/board'
+import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
+import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
 import { foldState, isStateLabel } from '../src/server/fold.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { appMarker, boardMarker, type Intent } from '../src/shared/layout.ts'
-import { startBoardServer } from '../src/testing/index.ts'
+import { appMarker, boardMarker, refusalReasons, type Intent } from '../src/shared/layout.ts'
+import { createMemoryBoard, startBoardServer } from '../src/testing/index.ts'
 import { sha256, withoutDigest } from './digest.ts'
 import { foldFixture } from './fold-fixture.ts'
 
@@ -59,6 +62,10 @@ async function startHost(t: TestContext, { machines = {} }: { machines?: Labels 
     }
   }
   const rootLabels = async (rid: string) => withoutDigest(await owner.posted(`app:${rid}`)).labels
+  /** A user's root, as the UI route writes it. */
+  const userRoot = async (channel: string, labels: Labels, text: string) => {
+    await owner.post(channel, { id: `app:${labels.rid}`, text, labels: { by: 'user', ...labels } })
+  }
   const userReply = async (root: string, labels: Labels, text = 'From the user.') => {
     const target = await owner.posted(`app:${root}`)
     await owner.reply(target.id, { id: `app:${labels.rid}`, text, labels: { by: 'user', kind: 'answer', ...labels } })
@@ -70,7 +77,7 @@ async function startHost(t: TestContext, { machines = {} }: { machines?: Labels 
     return all
   }
   const applied = async () => (await owner.posted(appMarker.id)).labels.applied
-  return { server, owner, stateFile, writer, submit, canonical, rootLabels, userReply, messages, applied }
+  return { server, owner, stateFile, writer, submit, canonical, rootLabels, userRoot, userReply, messages, applied }
 }
 
 /** Board whose canonical post or reply with client ID `id` fails with `error` before it is written. */
@@ -102,15 +109,19 @@ const base = { v: 1, by: 'laptop-claude' } as const
 const work = (rid: string, extra: object = {}) => ({ ...base, rid, kind: 'work', channel: 'work', text: `Goal ${rid}.`, repo: 'example/project', ...extra })
 
 /** The intent an agent sends for a fixture post: the fixture is the canonical post it yields. */
-function intentFor(channel: 'todos' | 'work', { text, labels }: { text: string; labels: Labels }, root: string): Intent {
-  const { rid, by, re, kind, block, repo } = labels
+function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): Intent {
+  const { rid, by, re, kind, block, repo, dest } = labels
   assert.ok(rid && by)
   const pr = Object.entries(labels).find(([key]) => key.startsWith('pr.'))?.[1]
   const reply = { v: 1 as const, rid, by, root, ...(re ? { re } : {}) }
   switch (kind) {
-    case undefined: return channel === 'work'
-      ? { v: 1, rid, by, kind: 'work', channel, text, ...(repo ? { repo } : {}) }
-      : { v: 1, rid, by, kind: 'todo', channel, text, ...(repo ? { repo } : {}) }
+    case undefined:
+    case 'summary':
+      if (channel === 'msg') return { v: 1, rid, by, kind: 'msg', channel, text, ...(repo ? { repo } : {}), ...(kind ? { summary: 1 } : {}) }
+      return channel === 'work'
+        ? { v: 1, rid, by, kind: 'work', channel, text, ...(repo ? { repo } : {}) }
+        : { v: 1, rid, by, kind: 'todo', channel, text, ...(repo ? { repo } : {}) }
+    case 'queue': return { v: 1, rid, by, root, kind, text: '', ...(dest ? { dest } : {}) }
     case 'note': return { ...reply, kind, text, ...(pr ? { pr } : {}) }
     case 'ask': return { ...reply, kind, text, ...(block === '1' ? { block: 1 } : {}) }
     case 'done': case 'drop': return { ...reply, kind, text: '' }
@@ -119,13 +130,14 @@ function intentFor(channel: 'todos' | 'work', { text, labels }: { text: string; 
 }
 
 for (const { name, channel, steps } of foldFixture) {
-  test(`state writer: ${name}, each post through ingest (fixtures/fold.json: every §2 row but reaction and queue, the pending guard, a user reply sets ask=answered and turn, a reply reopens, an ask without block on a blocked item sets status=open)`, async (t) => {
+  test(`state writer: ${name}, each post through ingest (fixtures/fold.json: every §2 row, the pending guard, a user reply sets ask=answered and turn, a reply reopens, an ask without block on a blocked item sets status=open)`, async (t) => {
     const host = await startHost(t)
     const writer = host.writer()
     const rootRid = steps[0]?.post.labels.rid
     assert.ok(rootRid)
     for (const [index, { post, rootLabels }] of steps.entries()) {
-      if (post.labels.by === 'user') await host.userReply(rootRid, post.labels, post.text)
+      if (post.labels.by === 'user' && index === 0) await host.userRoot(channel, post.labels, post.text)
+      else if (post.labels.by === 'user') await host.userReply(rootRid, post.labels, post.text)
       else await host.submit(intentFor(channel, post, rootRid))
       await writer.pass()
       assert.deepEqual(await host.rootLabels(rootRid), rootLabels, `after step ${index + 1} (${post.labels.kind ?? 'root'}`
@@ -140,7 +152,7 @@ for (const { name, channel, steps } of foldFixture) {
   })
 }
 
-test('Ingest: kind=answer, by=user, a state field, a non-allowlisted repo, a missing root, and a message-root, queue, or ack intent get refused=<reason> and write nothing', async (t) => {
+test('Ingest: kind=answer, by=user, a state field, a non-allowlisted repo, a missing root, a message root or queue from a worker, a malformed ack, and a reaction get refused=<reason> and write nothing', async (t) => {
   const host = await startHost(t)
   const writer = host.writer()
   await host.submit(work('work-1'))
@@ -159,9 +171,10 @@ test('Ingest: kind=answer, by=user, a state field, a non-allowlisted repo, a mis
     ['repo', work('r-repo-shape', { repo: 'example/project/nested' })],
     ['root', { ...base, rid: 'r-missing', kind: 'note', root: 'work-404', text: 'Hi.' }],
     ['root', { ...base, rid: 'r-reply-target', kind: 'note', root: 'note-1', text: 'Hi.' }],
-    ['deferred', { ...base, rid: 'r-msg', kind: 'msg', channel: 'msg', text: 'Hi.' }],
-    ['deferred', { ...base, rid: 'r-queue', kind: 'queue', root: 'work-1', text: '' }],
-    ['deferred', { ...base, rid: 'r-ack', kind: 'ack', root: 'work-1', text: '' }],
+    ['profile', { ...base, rid: 'r-msg', kind: 'msg', channel: 'msg', text: 'Hi.' }],
+    ['profile', { ...base, rid: 'r-queue', kind: 'queue', root: 'msg-1', text: '' }],
+    ['invalid', { ...base, rid: 'r-ack', kind: 'ack', root: 'work-1', text: '' }],
+    ['invalid', { ...base, rid: 'r-react', kind: 'react', root: 'work-1', re: 'note-1', react: 'up', text: '' }],
     ['pr', { ...base, rid: 'r-pr', kind: 'note', root: 'work-1', text: 'PR.', pr: 'https://example.com/issues/3' }],
     ['profile', { ...base, rid: 'r-profile', kind: 'note', root: 'msg-1', text: 'Picked up.' }],
     ['json', 'not json'],
@@ -289,6 +302,15 @@ test('Ingest: an intent whose text has an @handle replays after a crash, though 
   assert.equal(await host.applied(), other)
   assert.equal((await host.rootLabels('todo-1')).status, 'open')
   assert.equal((await host.messages('todos')).length, 1)
+})
+
+test('Ingest: a canonical post without digest never matches, so its intent is refused as rid (devchat#6)', async (t) => {
+  const host = await startHost(t)
+  const intent = work('work-1')
+  await host.owner.post('work', { id: 'app:work-1', text: intent.text, labels: { rid: 'work-1', by: intent.by, repo: intent.repo } })
+  const id = await host.submit(intent)
+  await host.writer().pass()
+  assert.equal((await host.messages('inbox')).find((message) => message.id === id)?.labels.refused, 'rid')
 })
 
 test('Ingest: no intent sets the digest label', async (t) => {
@@ -452,8 +474,8 @@ async function assertAppliedCoversOnlyFolded(host: Awaited<ReturnType<typeof sta
     assert.ok(written, `applied covers an undecided intent: ${message.text}`)
     const { message: root, replies } = await host.owner.thread(written.re ?? written.id)
     const state = Object.fromEntries(Object.entries(root.labels).filter(([key]) => isStateLabel(key)))
-    const folds = replies.map((_, index) => foldState(replies.slice(0, index + 1).map(({ labels }) => labels)))
-    const covers = [foldState([]), ...folds].slice(replies.findIndex(({ id }) => id === written.id) + 1)
+    const folds = replies.map((_, index) => foldState({ root: root.labels, replies: replies.slice(0, index + 1).map(({ labels }) => labels) }))
+    const covers = [foldState({ root: root.labels, replies: [] }), ...folds].slice(replies.findIndex(({ id }) => id === written.id) + 1)
     assert.ok(covers.some((fold) => isDeepStrictEqual(fold, state)), `root labels lag behind applied: ${message.text}`)
   }
 }
@@ -584,5 +606,96 @@ test('Pending inbox schedules are canceled before each pass and counted in /devc
   await once(app, 'listening')
   t.after(() => app.close())
   const response = await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)
-  assert.deepEqual(await response.json(), { app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, inboxSchedulesCanceled: 1 })
+  const info: unknown = await response.json()
+  assert.deepEqual(info, {
+    app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, inboxSchedulesCanceled: 1, contract: 2, t3: { state: 'off' }, push: { enabled: false },
+  })
+  // devchat-host verify's strict schema: any field outside it fails the host check.
+  assert.deepEqual(appInfo.parse(info), info)
+})
+
+const post = z.object({ channel: z.string().optional(), parent: z.string().optional(), id: z.string(), text: z.string(), labels: z.record(z.string(), z.string()) })
+/** `fixtures/intents.json`, the intent contract shared with filip-stack (docs/layout.md). */
+const intentsFixture = z.object({
+  allowlist: z.array(z.string()),
+  board: z.array(post),
+  cases: z.array(z.object({
+    name: z.string(),
+    intent: z.record(z.string(), z.unknown()),
+    post: z.object({ channel: z.string(), root: z.string().nullable(), text: z.string(), labels: z.record(z.string(), z.string()) }).optional(),
+    rootLabels: z.record(z.string(), z.string()).optional(),
+    record: z.object({ id: z.string(), labels: z.record(z.string(), z.string()) }).optional(),
+    refused: z.enum(refusalReasons).optional(),
+  })),
+}).parse(JSON.parse(readFileSync(new URL('../fixtures/intents.json', import.meta.url), 'utf8')))
+
+/** Writes `posts` as the app would have, a reply under the post whose client ID `parent` names. */
+async function seed(handle: Board, posts: readonly z.infer<typeof post>[]) {
+  for (const { channel, parent, ...input } of posts) {
+    if (parent) await handle.reply((await handle.posted(parent)).id, input)
+    else await handle.post(channel ?? '', input)
+  }
+}
+
+for (const { name, intent, post: expected, rootLabels, record, refused } of intentsFixture.cases) {
+  test(`intents.json: ${name}`, async (t) => {
+    const memory = createMemoryBoard()
+    t.after(memory.close)
+    const { handle } = memory
+    const dir = await mkdtemp(join(tmpdir(), 'devchat-intents-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const writer = createStateWriter({ settings: { allowlist: intentsFixture.allowlist, machines: {} }, stateFile: join(dir, 'state.json'), openBoard: () => handle })
+    await seed(handle, intentsFixture.board)
+    await writer.pass()
+    const rid = String(intent.rid)
+    const submitted = await handle.post('inbox', { id: rid, text: JSON.stringify(intent) })
+    await writer.pass()
+    assert.equal((await handle.posted(rid)).labels.refused, refused, `${submitted.id} refused`)
+    const own = async (id: string) => handle.posted(id).catch((error: unknown) => {
+      if (error instanceof BoardError && error.code === 'post_not_found') return null
+      throw error
+    })
+    const written = await own(`app:${rid}`)
+    if (!expected) assert.equal(written, null, 'no post is written')
+    else {
+      assert.ok(written)
+      const parent = expected.root === null ? null : (await handle.posted(`app:${expected.root}`)).id
+      assert.equal(written.re, parent, 'the post is a root, or a reply under the expected root')
+      assert.deepEqual({ channel: written.channel, root: expected.root, text: written.text, labels: withoutDigest(written).labels },
+        { ...expected, labels: written.re === null ? { ...expected.labels, ...Object.fromEntries(Object.entries(written.labels).filter(([key]) => isStateLabel(key))) } : expected.labels })
+      assert.equal(written.labels.digest, sha256(expected.text))
+    }
+    if (rootLabels) {
+      const rootRid = expected?.root ?? rid
+      assert.deepEqual(withoutDigest(await handle.posted(`app:${rootRid}`)).labels, rootLabels)
+    }
+    if (record) assert.deepEqual((await handle.posted(record.id)).labels, record.labels)
+  })
+}
+
+test('Ack: a replay only sets done again; a worker note on a queued message clears ask once, and a second note changes nothing', async (t) => {
+  const memory = createMemoryBoard()
+  t.after(memory.close)
+  const { handle } = memory
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-ack-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const writer = createStateWriter({ settings: { allowlist: intentsFixture.allowlist, machines: {} }, stateFile: join(dir, 'state.json'), openBoard: () => handle })
+  await seed(handle, intentsFixture.board)
+  await writer.pass()
+  const queued = 'ui-00000000-0000-4000-8000-000000000002'
+  const delivery = 'ui-00000000-0000-4000-8000-000000000001'
+  const ack = { v: 1, rid: 'ack-1', kind: 'ack', delivery, nonce: '0123456789abcdef0123456789abcdef', thread: 'thread-coordinator', by: 'coordinator' }
+  await handle.post('inbox', { id: 'ack-1', text: JSON.stringify(ack) })
+  await handle.post('inbox', { id: 'ack-1-again', text: JSON.stringify({ ...ack, rid: 'ack-1-again' }) })
+  await handle.post('inbox', { id: 'note-1', text: JSON.stringify({ v: 1, rid: 'note-1', kind: 'note', root: queued, re: queued, text: 'Fixed.', by: 'agent' }) })
+  await writer.pass()
+  const afterFirst = withoutDigest(await handle.posted(`app:${queued}`)).labels
+  await handle.post('inbox', { id: 'note-2', text: JSON.stringify({ v: 1, rid: 'note-2', kind: 'note', root: queued, re: queued, text: 'Also this.', by: 'agent' }) })
+  await writer.pass()
+
+  for (const id of ['ack-1', 'ack-1-again', 'note-1', 'note-2']) assert.equal((await handle.posted(id)).labels.refused, undefined, id)
+  assert.equal((await handle.posted(`out:${delivery}`)).labels.done, '1')
+  assert.equal((await handle.thread((await handle.posted(`out:${delivery}`)).id)).replies.length, 0, 'an ack writes no post')
+  assert.deepEqual(afterFirst, { rid: queued, by: 'user', repo: 'example/project', status: 'open', dest: 'example/other' })
+  assert.deepEqual(withoutDigest(await handle.posted(`app:${queued}`)).labels, afterFirst)
 })

@@ -8,7 +8,21 @@ import { createBoardPort } from './board-port.ts'
 import { createUiRoute, type UiRouteOptions } from './ui-route.ts'
 
 type WriterStats = { inboxSchedulesCanceled: number }
-export type AppInfo = { app: 'devchat'; version: string; board: { reachable: boolean }; epoch?: number } & Partial<WriterStats>
+/** Whether the app's T3 token works (§13): `off` while no T3 connection is configured. */
+export type T3State = 'off' | 'connected' | 'not-connected' | 'mode-denied'
+export type AppInfo = {
+  app: 'devchat'
+  version: string
+  board: { reachable: boolean }
+  epoch?: number
+  /** The intent contract the app accepts: 2 from release 2. A client queues a release 2 write only under 2 or more. */
+  contract: number
+  t3: { state: T3State; expiresAt?: string }
+  push: { enabled: boolean }
+} & Partial<WriterStats>
+
+/** The release 2 contract: messages, queue, ack, and reactions. The bridge and push are not built yet, so both read off. */
+const release = { contract: 2, t3: { state: 'off' }, push: { enabled: false } } as const satisfies Pick<AppInfo, 'contract' | 't3' | 'push'>
 
 /**
  * The board client caches its owner token until it expires and never reads the file again, while
@@ -19,13 +33,13 @@ async function describe(openBoard: () => Board, version: string): Promise<Omit<A
   try {
     const marker = await createBoardPort(openBoard()).getPost(boardMarker.id)
     const epoch = Number(marker.labels.epoch)
-    return { app: 'devchat', version, board: { reachable: true }, ...(Number.isInteger(epoch) ? { epoch } : {}) }
+    return { app: 'devchat', version, board: { reachable: true }, ...(Number.isInteger(epoch) ? { epoch } : {}), ...release }
   } catch (error) {
     if (error instanceof BoardError && error.code === 'post_not_found') {
-      return { app: 'devchat', version, board: { reachable: true } }
+      return { app: 'devchat', version, board: { reachable: true }, ...release }
     }
     console.error('devchat: board unreachable:', error instanceof Error ? error.message : error)
-    return { app: 'devchat', version, board: { reachable: false } }
+    return { app: 'devchat', version, board: { reachable: false }, ...release }
   }
 }
 

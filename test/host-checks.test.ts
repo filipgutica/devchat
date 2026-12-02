@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import type { GrantView } from '@vercel/board'
 import { desiredGrants, lockProblems } from '../src/host/grants.ts'
 import { parseSelfName, parseServeStatus, planServe } from '../src/host/serve.ts'
-import { listFlags, mergeSettings, rootFileProblems, settingsSchema, type Settings } from '../src/host/settings.ts'
+import { blockFlags, installSettingsSchema, listFlags, mergeSettings, rootFileProblems, settingsSchema, type Settings } from '../src/host/settings.ts'
 import { parseUnitShow } from '../src/host/verify.ts'
 
 const settings: Settings = { login: 'user@example.com', host: 'host.example.ts.net', httpsPort: 8443, boardPort: 4100, appPort: 4101, allowlist: [], machines: {} }
@@ -146,6 +146,34 @@ test('install flags: an absent --allowlist or --machine keeps the installed valu
   assert.throws(() => listFlags({ machine: ['laptop'] }), /<name>=<T3 environment ID>/)
 })
 
+test('install flags: push, t3, and coordinator merge field by field, a rerun without them keeps them, and --t3-origin \'\' turns T3 off', () => {
+  const { allowlist: _allowlist, machines: _machines, ...ports } = settings
+  const merge = (flags: Parameters<typeof blockFlags>[0], current: Settings | null) => mergeSettings({ ...ports, ...blockFlags(flags) }, current)
+  const full = merge({ push: 'on', 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p-1', 'coordinator-model': 'claude-opus-5-5' }, settings)
+  assert.deepEqual(full, {
+    ...settings,
+    push: { enabled: true },
+    t3: { origin: 'http://127.0.0.1:37915', access: 'auto' },
+    coordinator: { projectId: 'p-1', model: 'claude-opus-5-5', summaryTime: '08:00' },
+  })
+  assert.deepEqual(merge({}, full), full)
+  assert.deepEqual(merge({ 't3-access': 'full-access', 'summary-time': '07:30', push: 'off' }, full),
+    { ...full, push: { enabled: false }, t3: { ...full.t3, access: 'full-access' }, coordinator: { ...full.coordinator, summaryTime: '07:30' } })
+  const { t3: _t3, ...withoutT3 } = full
+  assert.deepEqual(merge({ 't3-origin': '' }, full), withoutT3)
+  // The flags pass install's own schema first, as `devchat-host install` parses them.
+  assert.deepEqual(installSettingsSchema.parse({ ...ports, ...blockFlags({ 't3-origin': '' }) }).t3, { origin: '' })
+  // A partial block on a first install names the flag it misses; values outside their shape are refused.
+  assert.throws(() => merge({ 't3-access': 'auto' }, settings), /--t3-origin and --t3-access/)
+  assert.throws(() => merge({ 'summary-time': '07:30' }, settings), /--coordinator-project and --coordinator-model/)
+  assert.throws(() => blockFlags({ push: 'yes' }), /--push yes: use on or off/)
+  for (const flags of [{ 't3-origin': 'http://example.com:37915' }, { 't3-origin': 'https://127.0.0.1:37915' }, { 't3-origin': 'http://127.0.0.1:65536' },
+    { 't3-access': 'root' }, { 'summary-time': '24:00' }, { 'summary-time': '8:00' }]) {
+    assert.throws(() => merge({ 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p', 'coordinator-model': 'm', ...flags }, null),
+      Error, JSON.stringify(flags))
+  }
+})
+
 test('settings-merge, as the root script runs it, reads app.json only when root alone can change it', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'devchat-settings-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -156,7 +184,7 @@ test('settings-merge, as the root script runs it, reads app.json only when root 
   // A first install has no app.json.
   const first = await merge(join(dir, 'app.json'), { ...ports, allowlist: ['example'] })
   assert.deepEqual(JSON.parse(first.stdout), { ...ports, allowlist: ['example'], machines: {} })
-  assert.equal(first.stderr, '  allowlist: example; machines: empty\n')
+  assert.equal(first.stderr, '  allowlist: example; machines: empty; push: off; t3: none; coordinator: none\n')
   // One this account owns, or a link, is refused and named, and nothing is printed for root to write.
   const owned = join(dir, 'owned.json')
   await writeFile(owned, first.stdout)

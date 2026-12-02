@@ -360,6 +360,11 @@ test('A retried UI write replays: the same rid and body answer 200 with one post
   const repaired = await host.write({ rid: crashed, kind: 'work', text: 'A goal.' })
   assert.deepEqual([repaired.status, repaired.json().state], [200, { status: 'open' }])
   assert.equal((await host.posted(crashed)).labels.status, 'open')
+
+  // A post without `digest` was not written as this body, so it never matches (devchat#6).
+  const undigested = uiRid()
+  await host.owner.post('work', { id: `app:${undigested}`, text: 'A goal.', labels: { rid: undigested, by: 'user' } })
+  assert.equal((await host.write({ rid: undigested, kind: 'work', text: 'A goal.' })).status, 409)
 })
 
 test('Ingest refuses an intent whose rid is in the UI namespace, so no agent claims a UI rid', async (t) => {

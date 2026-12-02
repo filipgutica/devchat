@@ -1,6 +1,6 @@
 # Board layout
 
-The package root exports the channel names, label keys, and release 1 intent schema.
+The package root exports the channel names, label keys, the intent schema, and the delivery ID parser.
 The app is the only writer in `todos`, `work`, `msg`, and `sched`. Agents submit intents to `inbox`.
 
 | Channel | Board records | Labels |
@@ -10,12 +10,12 @@ The app is the only writer in `todos`, `work`, `msg`, and `sched`. Agents submit
 | `work` | Work roots and their notes, questions, and answers | Root labels `rid`, `status`, `repo`, `issue`, `pr.<n>`, `machine`, `env`, `thread`, `ask`, `turn`, `pushed`. Posts carry `by` and the applicable `kind`, `re`, `block`, `pr.<n>`, or `react`. |
 | `msg` | Message threads | `rid`, `status`, `repo`, `kind=summary`, `fwd`, `ask`, `turn`, `dest` |
 | `sched` | Schedule roots and replies | `rid`, `status`, `every`, `last`, `repo` |
-| `out` | Delivery roots with ID `out:<delivery id>` | `kind`, `src`, `root`, `re`, `date`, `to`, the root's routing labels, `dest`, `done`, `fwd` |
+| `out` | Delivery roots with ID `out:<delivery id>` | `rid` (the delivery ID), `kind`, `src`, `root`, `re`, `date`, `to`, `nonce`, the root's routing labels, `dest`, `done`, `fwd` |
 | `sys` | Board marker with ID `board` and machine markers with ID `machine:<name>` | `epoch`, `migrating` on the board marker. `mode`, `synced`, `private` on a machine marker. |
 | `guide/global`, `guide/gh/<owner>/<repo>` | Guidance roots and observation replies | Root labels `rid`, `state`, `act`, `subject`, `origin`, `generic`, `created`, `linked`, `trigger.<event>`, `superseded-by`, `pin`, `used.<machine>`, `mig.<n>`. Observation labels `signal`, `src`, `ctx`, `counts`. |
 | `dream` | Nightly runs with ID `dream:<date>` and their replies | `run`, `done` |
 
-## Release 1 intents
+## Intents
 
 Submit one label-free root in `inbox`. Put the JSON intent in the post text and use the intent's `rid` as its Board client ID. Repeat the same ID and payload when you retry. A `rid` identifies a devchat post across Board restores. The app gives the canonical post the client ID `app:<rid>`.
 
@@ -29,13 +29,20 @@ A new root has `channel`. A reply has `root`, the target root's `rid`.
 | `work` | `channel: "work"` | `repo`, `machine`, `thread`, `issue` |
 | `note` | `root` | `re`, `pr` as a URL |
 | `ask` | `root` | `re`, `block: 1` |
-| `done`, `drop` | `root` | `re`. Use an empty string for `text`; the app writes the canonical reply with the fixed text `Resolved.` or `Dropped.`, because Board refuses a post with no text. |
+| `done`, `drop` | `root` | `re`. Use an empty string for `text`; the app writes the canonical reply with the fixed text `Resolved.` or `Dropped.`, because Board refuses a post with no text. Under a message root the coordinator's `done` may carry its closing text instead. |
+| `msg` | `channel: "msg"` | `repo`, `summary: 1` for the morning summary. Only `by: "coordinator"`. |
+| `queue` | `root`, a user's message root | `dest: "<owner>/<repo>"`. `text` is empty; the app writes `Queued.`. Only `by: "coordinator"`. |
+| `ack` | `delivery`, a delivery ID | `nonce`, 32 lowercase hex characters, and `thread`, the T3 thread the ack comes from. No `text`. Only `by: "coordinator"`. |
+
+`fixtures/intents.json` pins one accepted example of each kind with the post and root labels it yields, the refused examples with their reason, and the client command that sends each kind (one intent per call).
+
+In `msg` only the coordinator posts, with one exception: once a thread holds a queue post, any profile may post a note, question, or resolve there, so the worker that picks the message up answers it. A queue applies only to a message root the user wrote (`by=user`); its `dest` must be allowlisted like a root's `repo`, and the root's own `repo` never changes. A reaction (`react`) is UI-only: an intent with that kind is `invalid`.
 
 A `rid` uses letters, digits, and `.`, `_`, `:`, `-`, at most 196 characters (Board reads `|` in a label query as OR). Every field the app copies into a label (`by`, `repo`, `machine`, `thread`, `issue`, `pr`) is 1 to 256 characters with no control characters and no lone surrogates, Board's label-value rule. `text` is at most 10,000 characters, not blank, with no NUL and no lone surrogates, Board's message-text rule.
 
 `re` names the post that the reply handles. For a new root, the router supplies any applicable provenance fields. The app derives `env` from `machine`. The schema refuses `env`, the reserved user profile, state fields such as `status`, and other fields outside the table. The app checks the target, the repo allowlist, and the pending-reply rule during ingest.
 
-Release 1 refuses `msg`, `queue`, `ack`, and reactions (`react`). The app writes user answers with `by=user` and `kind=answer`.
+The app writes user answers with `by=user` and `kind=answer`.
 
 ## Ingest
 
@@ -44,21 +51,24 @@ The app's state writer reads `inbox` in log order from the app marker's `applied
 - Every canonical post, an intent's or a UI write's, carries `digest`: the SHA-256, in hex, of the exact text the app asked Board to write. Board rewrites a known `@handle` in the text it stores, so a replay compares `digest`, not the stored text. Only the app's canonical write sets it; no intent or UI write carries labels.
 - A new root carries `rid`, `by`, and the routing labels `repo`, `machine`, `env`, and `thread`, set once; a work item also carries `issue`. The app sets `env` from the host's machine map (`devchat-host install --machine <name>=<T3 environment ID>`) and leaves it unset for a machine the map does not name.
 - A reply carries `rid`, `by`, `kind`, and the applicable `re`, `block=1`, or `pr.<n>`, where `<n>` is the number at the end of the `pr` URL's `/pull/<n>` path.
-- After each post, the app folds the thread from its root and writes `status`, `ask`, `turn`, and `pr.<n>` on the root. A root deleted on the board keeps no labels, so its fold writes nothing.
+- A message root carries `rid`, `by`, `repo`, and `kind=summary` for the morning summary. A queue reply carries `kind=queue` and `dest`.
+- An ack writes no post: the app sets `done=1` on the record `out:<delivery>`, so a replay only sets it again.
+- After each post, the app folds the thread from its root and writes `status`, `ask`, `turn`, `dest`, and `pr.<n>` on the root. A root deleted on the board keeps no labels, so its fold writes nothing.
 - After each page of `inbox` posts, the app sets `applied` on its marker to the message ID of the last post in the page: a decided intent, a refused one, or the marker itself. Every intent up to `applied` has its canonical post and root labels, or `refused`. A message ID is the board's log index (F2): to learn whether `applied` covers a post, compare the two IDs as integers, never as strings (`'9'` sorts after `'10'`).
 
 | `refused` | Why |
 | --- | --- |
 | `reply` | The post is a reply; an intent is a root. |
 | `json` | The text is not JSON. |
-| `deferred` | `kind` is `msg`, `queue`, `ack`, or `react`, which arrive in release 2. |
-| `invalid` | The intent does not match the release 1 schema: for example `kind=answer`, `by=user`, a state field such as `status`, or text or a label value Board cannot store. Also an intent whose canonical post Board refuses with a 400. |
+| `deferred` | Release 1 only: `kind` was `msg`, `queue`, `ack`, or `react`. Release 2 refuses none as deferred. |
+| `invalid` | The intent does not match the schema: for example `kind=answer`, `kind=react`, `by=user`, a state field such as `status`, or text or a label value Board cannot store. Also a `done` with text outside `msg`, and an intent whose canonical post Board refuses with a 400. |
 | `rid` | The `rid` already names another post: a different channel, parent, kind, text, or label, or a deleted post. Also a new post whose `rid` starts with `ui-`, ignoring case: the UI route's namespace. An intent whose own canonical post already exists still replays. Also a canonical post whose client ID Board reports another author holds (`409 duplicate_id`). |
-| `repo` | `repo` is not `<owner>/<repo>` with its owner on the host allowlist (`devchat-host install --allowlist <owner,...>`). An empty allowlist refuses every `repo`. |
-| `root` | No todo, work, or message root has the `rid` that `root` names, or that root is deleted. |
-| `profile` | A reply in `msg` comes from a profile other than `coordinator`. |
+| `repo` | `repo`, or a queue's `dest`, is not a name GitHub allows for `<owner>/<repo>` (so no space, `\|`, or `.` or `..` repo) with its owner on the host allowlist (`devchat-host install --allowlist <owner,...>`). An empty allowlist refuses every `repo`. |
+| `root` | No todo, work, or message root has the `rid` that `root` names, or that root is deleted. A queue whose root is not a message the user wrote. |
+| `profile` | A message root, queue, or ack from a profile other than `coordinator`, or a reply in `msg` from another profile while the thread holds no queue post. |
 | `pr` | The `pr` URL does not end in `/pull/<n>`. |
 | `pending` | A resolve while a user reply is pending, without `re` naming it (`turn`). |
+| `ack` | The ack names no delivery record, or its `nonce` or `thread` differs from the record's `nonce` or `to`. |
 
 The package root exports these reasons as `refusalReasons`.
 
@@ -85,14 +95,34 @@ The reads `GET /api/ui/needs-you`, `channels`, `threads?channel=todos|work[&repo
 ## Shared fixtures
 
 - `@filipgutica/devchat/fixtures/guard.json` contains cases with `name`, `text`, and two expectations: `general`, for the guard every new text passes (Field Guide's new-text patterns), and `workLane`, for the stricter work-lane guard of release 3, which also refuses URLs, file paths, code spans, and ticket keys. The fixture contains synthetic input.
+- `@filipgutica/devchat/fixtures/intents.json` contains `allowlist`, the `board` the cases start from (posts with `channel` or `parent`, client `id`, `text`, and `labels`), `commands`, the client command behind each intent kind, and `cases`. A case has `name`, `intent`, and one outcome: `post`, the canonical post (`channel`, `root` as the root's `rid` or null, `text`, `labels` without `digest`), with `rootLabels` when the root changes; `record`, a delivery record's labels after an ack; or `refused`, the reason.
+- `@filipgutica/devchat/fixtures/delivery.json` contains delivery IDs (`ids.valid`, `ids.invalid`), `records` (builder input and the record it gives), `envelope` (line 1 for an ID), and `verify` cases. A `verify` case has the `posts` to seed, the `delivery`, the caller's `thread` (null outside T3), this machine's `outbox` state for an ack (`none`, `queued`, `sent` and not decided by `applied`, or `refused`), `claimed` and `resume`, and the outcome: `exit`, the `reason` on exit 1, and on exit 0 the values `prints` names.
 - `@filipgutica/devchat/fixtures/fold.json` contains cases with `name`, `channel`, and ordered `steps`. Each step has a canonical `post` with `text` and Board `labels`. The first post is the root and later posts are replies to it. After each post, compare the full root label map against `rootLabels`. A key absent from that map must be unset.
 
 An agent note opens a thread and clears `ask` and `turn`. An agent question opens an ask and points `turn` at the question. With `block=1`, it sets `status=blocked`. A user reply sets `ask=answered` and points `turn` at the reply; it leaves `status` as it is, unless the thread is resolved. While that answer is pending, an agent note or question changes the root only when its `re` equals `turn`. A resolve also needs that reference while an answer is pending.
 
 A resolve clears `ask` and `turn` and sets `status` to `done` or `dropped`. The next note, question, or user reply reopens the thread before the app applies that post's state changes.
 
+A morning summary root (`kind=summary`) starts as `status=done`. The coordinator's queue on a user's message root with no `ask` sets `ask=answered`, points `turn` at the root, sets `dest` as the queue post has it, and reopens a `done` or `dropped` root, since the queued work is still to do; the pending guard skips a queue while `ask=answered`. A worker's note with `re` naming the root clears `ask` and leaves `dest`. A reaction the app accepted is stored as `kind=answer` and folds as a user reply; any other reaction is `kind=react` and changes no root label.
+
+## Deliveries
+
+A delivery ID is a message's `rid`, `summary@<YYYY-MM-DD>` for a morning summary, or `<rid>@<YYYY-MM-DD>` for a schedule's occurrence (release 4). A `rid` holds no `@`, so no message's ID equals a summary's or a schedule's; a schedule's `rid` is at most 185 characters, so `out:<id>` fits Board's 200. `parseDeliveryId` and `deliveryId` are the one parser for the record, the envelope, and the ack.
+
+The app writes the record root `out:<delivery id>` in `out` before each send (`deliveryRecord` in `@filipgutica/devchat/testing` builds it). Its text is `devchat delivery.`, or for a summary the one line `Post the morning summary: devchat msg post --summary "<text>" --for <id> --profile coordinator`. Its labels are `rid` (the delivery ID), `kind` (`order`, `answer`, `summary`), `src`, `root`, `re`, `date`, `to`, `nonce`, and copies of the root's `repo`, `machine`, `env`, `thread`, and `dest`; then `done=1` after an ack. The envelope's line 1 is exactly `[devchat delivery] id=<delivery id>`, and only that line is contract.
+
+`devchat msg verify <id>` reads as the tailnet login and checks, in this order: a caller with no `T3CODE_THREAD_ID` (`no-thread`); exactly one root in `out` with `rid=<id>`, found by `GET /threads?channel=out&label=rid=<id>` (`unknown`); `to` is the caller's thread (`other-thread`); no `done` (`done`); no ack for it in this machine's outbox, queued or sent and not yet decided by `applied` (`ack-pending`); no claim from an earlier exit 0, unless `--resume` (`claimed`). A summary then passes. Otherwise it reads the thread whose root has `rid` equal to the record's `root`, in `work` or `msg`, with every reply, since a label query finds a thread only by its root and latest reply. `src` must be the user's post (`by=user`): the root itself, in `msg`, for an `order`, a `kind=answer` reply for an `answer`; `re`, when set, a question (`kind=ask`) in that thread. Any of those failing is `src`.
+
+The `nonce` guards against agent error, as the spec's threat model does (§13): an ack sent with a delivery ID copied from an envelope, which never went through `verify`, carries no nonce and suppresses nothing. It is not a secret: every tailnet client can read the record.
+
+Pickup scope: a root's `dest` when set, else its `repo`.
+
+## `/devchat.json`
+
+The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the intent contract: 2 from release 2; a client queues a release 2 write only under 2 or more), `t3.state` (`off`, `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when connected), and `push.enabled`. `devchat-host verify` refuses any other field.
+
 ## Test helpers
 
-Import `createMemoryBoard` or `startBoardServer` from `@filipgutica/devchat/testing`. Call `close()` on the memory board or `stop()` on the server after each test. The server generates an owner token in its temporary config directory and provides a loopback HTTP client with a fake tailnet login.
+Import `createMemoryBoard`, `startBoardServer`, the state writer (`createStateWriter`), the fold (`foldState`, `stateChange`, `isStateLabel`), or the delivery record builder (`deliveryRecord`, `envelopeLine`) from `@filipgutica/devchat/testing`. Call `close()` on the memory board or `stop()` on the server after each test. The server generates an owner token in its temporary config directory and provides a loopback HTTP client with a fake tailnet login.
 
 Use Node 24 for Board integration tests, as CI does. The package requires Node 22.20 or later: Board 0.56.1 fails to write posts on the tested Node 22.18.0 and 22.19.0 releases because their SQLite binding rejects its numbered parameters. The Board integration tests pass on Node 22.20.0.

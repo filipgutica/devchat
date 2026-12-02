@@ -79,6 +79,24 @@ grep -q 'Done: 0 change(s).' <<<"$kept"
 "$bin" install --no-expose "${settings[@]}" --allowlist '' --machine ''
 [ "$(lists)" = '[[],{}]' ] || die "empty flags wrote $(lists)"
 
+section 'install keeps push, t3, and coordinator without their flags, and saves the settings before a change once per version'
+if out=$("$bin" install --no-expose "${settings[@]}" --summary-time 07:30 2>&1); then die 'install accepted a summary time with no coordinator'; fi
+grep -q -- '--coordinator-project and --coordinator-model' <<<"$out"
+backup=/etc/devchat/app.json.pre-0.0.0-development
+[ "$(sudo stat -c '%U:%G %a' "$backup")" = 'root:devchat 640' ] || die "install did not save $backup as root:devchat 640"
+saved=$(sudo sha256sum "$backup")
+blocks() { sudo cat /etc/devchat/app.json | node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => { const s = JSON.parse(t); console.log(JSON.stringify([s.push, s.t3, s.coordinator])) })'; }
+"$bin" install --no-expose "${settings[@]}" --push on --t3-origin http://127.0.0.1:37915 --t3-access auto \
+  --coordinator-project project-1 --coordinator-model model-1
+all='[{"enabled":true},{"origin":"http://127.0.0.1:37915","access":"auto"},{"projectId":"project-1","model":"model-1","summaryTime":"08:00"}]'
+[ "$(blocks)" = "$all" ] || die "install wrote $(blocks)"
+kept=$("$bin" install --no-expose "${settings[@]}")
+grep -q 'Done: 0 change(s).' <<<"$kept"
+[ "$(blocks)" = "$all" ] || die "a rerun without the flags wrote $(blocks)"
+"$bin" install --no-expose "${settings[@]}" --t3-origin '' --push off --summary-time 07:30
+[ "$(blocks)" = '[{"enabled":false},null,{"projectId":"project-1","model":"model-1","summaryTime":"07:30"}]' ] || die "--t3-origin '' wrote $(blocks)"
+[ "$(sudo sha256sum "$backup")" = "$saved" ] || die 'a later install replaced the saved settings'
+
 section 'a board restart mints a new owner token, and the app keeps working'
 app_pid=$(main_pid devchat-app.service)
 board_pid=$(main_pid devchat-board.service)

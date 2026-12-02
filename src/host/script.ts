@@ -129,6 +129,8 @@ export type InstallOptions = {
   sourceUid: number
   sourceGid: number
   expose: boolean
+  /** The package version install deploys: a changed `app.json` is first saved as `app.json.pre-<version>`. */
+  version: string
 }
 
 /** Every path install writes, checked before its first write. */
@@ -139,7 +141,9 @@ const rootOwnedPaths = [
 const accountOwnedPaths = [stateDir, configHome, hostPaths.exportDir]
 
 /** The root script `devchat-host install` runs with one `sudo` (runbook step 3). */
-export function installSteps({ settings, nodeSource, modulesSource, sourceUid, sourceGid, expose }: InstallOptions): Step[] {
+export function installSteps({ settings, nodeSource, modulesSource, sourceUid, sourceGid, expose, version }: InstallOptions): Step[] {
+  if (!/^[0-9A-Za-z.+-]{1,64}$/.test(version)) throw new Error(`not a package version: ${version}`)
+  const backup = `${configFile}.pre-${version}`
   const units = renderUnits(settings)
   const url = boardUrl(settings)
   const setRoutes = `run tailscale serve --bg --https=${settings.httpsPort} --set-path=/api/board ${url} || return 1
@@ -162,7 +166,7 @@ ${expose ? `command -v tailscale >/dev/null || fail 'missing tailscale'\n` : ''}
 [ -d "$MODULES_SRC/@filipgutica/devchat" ] && [ -d "$MODULES_SRC/@vercel/board" ] || fail "no installed package in $MODULES_SRC"
 # The services must not run from a tree another account can swap: /opt and every destination
 # are root-owned, not group- or world-writable, and not symlinks. Install never changes /opt itself.
-${rootOwnedPaths.map((path) => `safe_path ${path}`).join('\n')}
+${[...rootOwnedPaths, backup, `${backup}.tmp`].map((path) => `safe_path ${path}`).join('\n')}
 ${accountOwnedPaths.map((path) => `safe_path ${path} ${stateDir} ${account}`).join('\n')}
 unchanged 'prerequisites and destinations'
 ensure_dir ${optDir} root root 755
@@ -223,7 +227,7 @@ if [ -f ${node} ] && cmp -s "$staged" ${node} && [ "$(owner_mode ${node})" = roo
 else run mv -f "$staged" ${node}; applied "${node} (Node $version)"; RESTART=1; fi`,
     },
     {
-      title: `Copy the server package to ${appDir}: regular files and directories only, root-owned, not group- or world-writable`,
+      title: `Copy the server package to ${appDir}: regular files and directories only, root-owned, not group- or world-writable; merge the settings with its CLI before it replaces the installed one`,
       bash: `install -d -o root -g root -m 700 "$STAGE/app" "$STAGE/app/node_modules"
 # tar stores links as links and follows none; .bin holds npm's command links, which the units do not use.
 "\${AS_SOURCE[@]}" tar -C "$MODULES_SRC" --exclude=.bin -cf - . \\
@@ -232,6 +236,17 @@ odd=$(find "$STAGE/app" ! -type f ! -type d -print -quit)
 [ -z "$odd" ] || fail "refusing the package: \${odd#"$STAGE/app/"} is not a regular file or directory"
 chown -R root:root "$STAGE/app"
 chmod -R u+rwX,go+rX,go-w,ug-s "$STAGE/app"
+# The settings this package will run with, merged by its own CLI before it replaces the installed
+# one: a merge it refuses leaves the installed package and settings as they were. Earlier steps may
+# already have created the account or replaced Node; a rerun with complete flags finishes. Only the service account and root
+# can read app.json: the merge keeps its allowlist, machine map, and blocks where the flags left them
+# out. It prints the settings on stdout and, on stderr, which fd 3 sends to this script's output,
+# what it wrote.
+exec 3>&1
+SETTINGS=$("\${AS_DEVCHAT[@]}" ${node} "$STAGE/app/node_modules/@filipgutica/devchat/dist/host/cli.js" \\
+  settings-merge --config ${configFile} --update ${shq(JSON.stringify(settings))} 2>&3) \\
+  || fail 'could not merge the settings: the installed package and app.json are unchanged (earlier steps may have created the account or replaced Node); rerun with complete flags'
+exec 3>&-
 if [ -d ${appDir} ] && diff -rq --no-dereference "$STAGE/app" ${appDir} >/dev/null \\
   && [ -z "$(find ${appDir} \\( ! -user root -o ! -group root -o -perm /022 -o ! -type f ! -type d \\) -print -quit)" ]; then
   rm -rf "$STAGE/app"; unchanged '${appDir}'
@@ -245,13 +260,17 @@ fi`,
       title: `Write the app's settings to ${configFile} (root:${account} 640), ${describeLists(settings)}`,
       bash: `# Readable, so install can check the recorded routes before its sudo prompt; app.json stays 640.
 ensure_dir ${configDir} root root 755
-# Only the service account and root can read app.json: the merge keeps its allowlist and machine map
-# where the flags left them out. It prints the settings on stdout and, on stderr, which fd 3 sends to
-# this script's output, the allowlist and machine map it wrote.
-exec 3>&1
-SETTINGS=$(${hostCliRun} settings-merge --config ${configFile} --update ${shq(JSON.stringify(settings))} 2>&3) \\
-  || fail 'could not read the installed settings'
-exec 3>&-
+# $SETTINGS: merged by the package step above.
+# The rollback pair: the settings an older app reads, saved once per version before a change.
+# Only the first change is saved, so a later rerun with other flags keeps the pre-upgrade copy.
+if [ -f ${configFile} ] && ! cmp -s ${configFile} - <<<"$SETTINGS"; then
+  if [ -e ${backup} ]; then unchanged '${backup} kept'
+  else
+    # Copied whole before it is named, so an interrupted copy never becomes the kept one.
+    run install -o root -g ${account} -m 640 ${configFile} ${backup}.tmp
+    run mv -f ${backup}.tmp ${backup}; applied '${backup}'
+  fi
+fi
 ensure_file ${configFile} root ${account} 640 <<<"$SETTINGS"
 if [ "$FILE_CHANGED" = 1 ]; then RESTART=1; fi`,
     },
@@ -365,7 +384,7 @@ run systemctl daemon-reload`,
       bash: `if [ -e ${optDir} ]; then run rm -rf ${optDir}; applied '${optDir} removed'; else unchanged '${optDir} absent'; fi
 # The route record stays until tailscale confirmed devchat's routes gone.
 if [ -e ${routesFile} ]; then
-  run rm -f ${configFile}
+  run rm -f ${configFile} ${configFile}.pre-*
   port=$(find ${routesFile} -maxdepth 0 -type f -user root ! -perm /022 -exec sed -n 's/^{"httpsPort":\\([0-9]*\\),.*/\\1/p' {} \\;)
   printf '  kept %s: devchat routes were not confirmed removed. %s\\n' ${routesFile} \\
     "$([ -n "$port" ] && printf 'Remove them with: %s' "${removalCommands('$port')}" || printf 'Check tailscale serve status.')"

@@ -1,18 +1,23 @@
 type Labels = Record<string, string>
 
 /** The root labels the fold owns: every other root label is set once, when the root is written. */
-export const isStateLabel = (key: string) => key === 'status' || key === 'ask' || key === 'turn' || key.startsWith('pr.')
+export const isStateLabel = (key: string) => key === 'status' || key === 'ask' || key === 'turn' || key === 'dest'
+  || key.startsWith('pr.')
 
 /**
- * A root's state labels from its replies' labels, in board log order: the §2 fold table without
- * the reaction and queue rows (release 2). A new root reads as `status=open`.
+ * A root's state labels from its own labels and its replies' labels, in board log order: the §2
+ * fold table. A new root reads as `status=open`, a morning summary (`kind=summary`) as `status=done`.
  *
- * Pending guard: while `ask=answered`, an agent's note, question, or resolve changes the root only
- * when its `re` equals `turn`. Ingest refuses such a resolve, so it never reaches the log; the fold
- * still skips one, so the log alone gives the state.
+ * Pending guard: while `ask=answered`, an agent's note, question, resolve, or queue changes the root
+ * only when its `re` equals `turn`. Ingest refuses such a resolve, so it never reaches the log; the
+ * fold still skips one, so the log alone gives the state.
+ *
+ * Reactions: an accepted one is stored as `kind=answer` and folds as a user reply; any other is
+ * `kind=react` and changes no root label. A queue applies only to the user's message root while it
+ * has no `ask`, and reopens it when resolved; ingest refuses one on any other root.
  */
-export function foldState(replies: readonly Labels[]): Labels {
-  const state: Labels = { status: 'open' }
+export function foldState({ root, replies }: { root: Labels; replies: readonly Labels[] }): Labels {
+  const state: Labels = { status: root.kind === 'summary' ? 'done' : 'open' }
   const clearAsk = () => {
     delete state.ask
     delete state.turn
@@ -39,6 +44,15 @@ export function foldState(replies: readonly Labels[]): Labels {
         state.ask = 'open'
         state.turn = post.rid
         state.status = post.block === '1' ? 'blocked' : 'open'
+        break
+      case 'queue':
+        if (root.by !== 'user' || root.rid === undefined || state.ask !== undefined) break
+        // Queued work is pending: a queue on a resolved message reopens it, as a reply does.
+        if (state.status === 'done' || state.status === 'dropped') state.status = 'open'
+        state.ask = 'answered'
+        state.turn = root.rid
+        if (post.dest === undefined) delete state.dest
+        else state.dest = post.dest
         break
       case 'done':
       case 'drop':

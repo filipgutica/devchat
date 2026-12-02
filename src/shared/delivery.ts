@@ -1,0 +1,61 @@
+import { z } from 'zod'
+import { channels, deliveryId, labelValue, rid } from './layout.ts'
+
+/**
+ * A delivery record (§13): the root `out:<delivery id>` in `out`, which only the app writes. The
+ * record, not the envelope, is the order: the coordinator acts only on what `devchat msg verify`
+ * reads from it. It holds no user text.
+ */
+export const deliveryKinds = ['order', 'answer', 'summary'] as const
+export type DeliveryKind = typeof deliveryKinds[number]
+
+/** The record's text: a constant, or for a summary the one call the coordinator may make. */
+export const deliveryText = (id: string, kind: DeliveryKind) => (kind === 'summary'
+  ? `Post the morning summary: devchat msg post --summary "<text>" --for ${id} --profile coordinator`
+  : 'devchat delivery.')
+
+/** Line 1 of the envelope the bridge sends; the only line of it that is contract. */
+export const envelopeLine = (id: string) => `[devchat delivery] id=${deliveryId.parse(id)}`
+
+const routing = {
+  repo: labelValue.optional(),
+  machine: labelValue.optional(),
+  env: labelValue.optional(),
+  thread: labelValue.optional(),
+  dest: labelValue.optional(),
+}
+
+/**
+ * A record's labels as the app writes them: the delivery ID as `rid`, `kind`, the message (`src`),
+ * its root, the ask it answers (`re`), the date, the coordinator thread (`to`), a random `nonce`,
+ * and copies of the root's routing labels and `dest`. A summary has no `src`, `root`, or `re`.
+ * `done=1` follows an accepted ack; a summary record gets `fwd` once its pointer is sent. The app
+ * adds `digest`, as on every post it writes.
+ */
+export const deliveryLabelsSchema = z.strictObject({
+  rid: deliveryId,
+  kind: z.enum(deliveryKinds),
+  src: rid.optional(),
+  root: rid.optional(),
+  re: rid.optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  to: labelValue,
+  nonce: z.string().regex(/^[0-9a-f]{32}$/),
+  ...routing,
+  done: z.literal('1').optional(),
+  fwd: labelValue.optional(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+}).refine(({ kind, src, root, re }) => (kind === 'summary'
+  ? src === undefined && root === undefined && re === undefined
+  : src !== undefined && root !== undefined && (kind === 'answer' || re === undefined)),
+'A summary has no src, root, or re; an order or answer has src and root, and only an answer has re')
+export type DeliveryLabels = z.infer<typeof deliveryLabelsSchema>
+
+export type DeliveryInput = Omit<DeliveryLabels, 'rid' | 'done' | 'fwd' | 'digest'> & { id: string }
+
+/** The record the app posts for a delivery: its client ID, channel, text, and labels. */
+export function deliveryRecord({ id, ...labels }: DeliveryInput) {
+  const parsed = deliveryLabelsSchema.parse({ rid: id, ...labels })
+  const defined = Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => entry[1] !== undefined))
+  return { id: `out:${id}`, channel: channels.out, text: deliveryText(id, parsed.kind), labels: defined }
+}
