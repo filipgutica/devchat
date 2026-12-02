@@ -60,7 +60,7 @@ export const migrationReceipt = { channel: channels.sys, kind: 'migration-receip
  * Client IDs of a plan's posts in `sys`. They are stable, so a writer that reads before an earlier
  * writer's post has landed posts the same post again, which Board replays, and never a second one.
  */
-export const migrationIds = {
+const migrationIds = {
   receipt: (plan: string) => `migration-receipt:${plan}`,
   sourceList: (plan: string) => `migration-sources:${plan}`,
   source: (plan: string, source: string) => `migration:${plan}:${source}`,
