@@ -77,23 +77,24 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     }
   }
 
-  /**
-   * What waits on the user, each with its thread for the summary record only, and the open work
-   * quiet for 3 days, from root labels alone.
-   */
-  async function todaysItems(port: BoardPort) {
+  /** What waits on the user (`ask=open` or `status=blocked`), each with its thread for the summary record only. */
+  async function waitingItems(port: BoardPort) {
     const waiting = new Map<string, { item: BriefItem; thread: Thread }>()
-    for (const channel of waitingChannels) {
-      for (const label of ['ask=open', 'status=blocked']) {
-        for (const thread of await allThreads(port, { channel, label: [label] })) {
-          const { ask, status } = thread.message.labels
-          // An answer the user gave since moves a blocked item off the user's list, as in Needs you.
-          if (ask === 'answered' || waiting.has(thread.message.id)) continue
-          const shown = item(thread, status === 'blocked' ? 'blocked' : 'question open')
-          if (shown) waiting.set(thread.message.id, { item: shown, thread })
-        }
+    const queries = waitingChannels.flatMap((channel) => ['ask=open', 'status=blocked'].map((label) => ({ channel, label: [label] })))
+    for (const query of queries) {
+      for (const thread of await allThreads(port, query)) {
+        const { ask, status } = thread.message.labels
+        // An answer the user gave since moves a blocked item off the user's list, as in Needs you.
+        if (ask === 'answered' || waiting.has(thread.message.id)) continue
+        const shown = item(thread, status === 'blocked' ? 'blocked' : 'question open')
+        if (shown) waiting.set(thread.message.id, { item: shown, thread })
       }
     }
+    return [...waiting.values()]
+  }
+
+  /** The open work with no post for 3 days or more. */
+  async function quietItems(port: BoardPort) {
     const quiet: BriefItem[] = []
     for (const thread of await allThreads(port, { channel: channels.work })) {
       const { status } = thread.message.labels
@@ -102,9 +103,18 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
       const shown = item(thread, status === 'blocked' ? 'blocked' : 'open')
       if (shown) quiet.push(shown)
     }
+    return quiet
+  }
+
+  /**
+   * What waits on the user, each with its thread for the summary record only, and the open work
+   * quiet for 3 days, from root labels alone.
+   */
+  async function todaysItems(port: BoardPort) {
+    const [waiting, quiet] = [await waitingItems(port), await quietItems(port)]
     // The longest wait first, so a capped list keeps the oldest items.
     const byAge = (a: BriefItem, b: BriefItem) => b.days - a.days || a.rid.localeCompare(b.rid)
-    return { waiting: [...waiting.values()].sort((a, b) => byAge(a.item, b.item)), quiet: quiet.sort(byAge) }
+    return { waiting: waiting.sort((a, b) => byAge(a.item, b.item)), quiet: quiet.sort(byAge) }
   }
 
   /** Whether an `out` record still waits for an ack: a delivery over a day old, not a summary, with no `done` or `undeliverable`, on the allowlist. */
