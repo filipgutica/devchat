@@ -2367,6 +2367,29 @@ test('While Save is in flight the edit field is read-only, so a keystroke then c
   expect([...(await guidance(host, 'guide/global')).keys()]).toContain(draft)
 })
 
+test('While a Guidance save is in flight every other action waits, so its answer cannot close a draft opened since', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  const other = guideItem(page, 'Run the full test suite before you open a pull request.')
+  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
+  await page.getByRole('textbox', { name: 'Edit guidance' }).fill('Write the commit subject in the imperative mood, briefly.')
+  let release = () => {}
+  const held = new Promise<void>((done) => { release = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.getByRole('button', { name: 'Save' }).click()
+  for (const name of ['Edit', 'Retire', 'Unpin']) await expect(other.getByRole('button', { name })).toBeDisabled()
+  await expect(guideItem(page, 'Ask before running a database migration.').getByRole('button', { name: 'Undo' })).toBeDisabled()
+  release()
+  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  // Once the save answers, the other record's actions come back, and a draft opened there stays open.
+  await other.getByRole('button', { name: 'Edit' }).click()
+  await expect(other.getByRole('textbox', { name: 'Edit guidance' })).toHaveValue('Run the full test suite before you open a pull request.')
+})
+
 test('A Guidance read that fails alone says so, and keeps the records it already showed', async ({ page, host }) => {
   await host.seedGuidance()
   await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))

@@ -97,7 +97,8 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
     if (!outcome.ok && !outcome.settled) unsettled.current.set(key, body)
     else unsettled.current.delete(key)
     if (outcome.ok) {
-      if (write.kind === 'guide-edit') setEditing(null)
+      // Close only this save's own draft: another record's editor may have opened since.
+      if (write.kind === 'guide-edit') setEditing((open) => (open?.rid === rid ? null : open))
       await load()
       setFocusRid(outcome.record.labels.rid ?? rid)
       await onSaved(done)
@@ -124,7 +125,7 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
   const retired = records.filter((record) => record.labels.state === 'withdrawn' || record.labels.state === 'archived').sort(byPinThenAge)
   const replaced = records.filter((record) => record.labels.state === 'superseded').sort(byPinThenAge)
   const item = (record: GuideRecord) => (
-    <GuideItem key={record.id} record={record} offline={offline} busy={busy === record.labels.rid} notice={notices[record.labels.rid!]}
+    <GuideItem key={record.id} record={record} offline={offline} busy={busy === record.labels.rid} locked={busy !== null} notice={notices[record.labels.rid!]}
       editing={editing !== null && editing.rid === record.labels.rid ? editing.text : null}
       onDraft={(text) => setEditing((open) => open && { ...open, text })}
       onCancel={() => {
@@ -193,7 +194,10 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
 type GuideItemProps = {
   record: GuideRecord
   offline: boolean
+  /** This record's write is in flight. */
   busy: boolean
+  /** Any write is in flight: every action waits for it, so its answer meets the page it was sent from. */
+  locked: boolean
   notice: string | undefined
   /** The draft while this record is being edited, else null. */
   editing: string | null
@@ -207,12 +211,12 @@ type GuideItemProps = {
 }
 
 /** One record: its text, its state, subject, origin, and pin, and the actions its state allows. */
-function GuideItem({ record, offline, busy, notice, editing, onDraft, onEdit, onCancel, onSave, onRetire, onUndo, onPin }: GuideItemProps) {
+function GuideItem({ record, offline, busy, locked, notice, editing, onDraft, onEdit, onCancel, onSave, onRetire, onUndo, onPin }: GuideItemProps) {
   const { labels } = record
   const rid = labels.rid!
   const state = labels.state ?? ''
   const pinned = labels.pin === '1'
-  const disabled = offline || busy
+  const disabled = offline || locked
   return (
     <li className="guide-record" aria-busy={busy || undefined}>
       <p id={textId(rid)} className="guide-text" tabIndex={-1}>{record.text}</p>
