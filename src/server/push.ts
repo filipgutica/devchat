@@ -7,15 +7,15 @@ import { createBoardPort } from './board-port.ts'
 import { allThreads, findOwn, setLabelsUnlessDeleted } from './writer.ts'
 
 /** The only texts a push carries (§14): never a question, repo, or machine. */
-export const pushText = {
+const pushText = {
   blocked: 'An agent is waiting on you',
-  /** S2.4's token reminder sends this one. */
+  /** The T3 token reminder's text (S2.4 sends it). */
   reconnect: 'Reconnect devchat to T3',
 } as const
 export type PushText = typeof pushText[keyof typeof pushText]
 
 /** The VAPID subject: the public project URL (§14), so a push service can reach the project, not the user. */
-export const vapidSubject = 'https://github.com/filipgutica/devchat'
+const vapidSubject = 'https://github.com/filipgutica/devchat'
 export const maxSubscriptions = 20
 const maxEndpoint = 2048
 
@@ -27,7 +27,7 @@ const isPushHost = (host: string) => host === 'fcm.googleapis.com' || host === '
  * The endpoint as the URL parser normalizes it, or null unless it is `https` on port 443 at a push
  * service on the list, with no user information, and at most 2,048 characters before and after.
  */
-export function pushEndpoint(raw: string) {
+function pushEndpoint(raw: string) {
   if (raw.length > maxEndpoint || !URL.canParse(raw)) return null
   const url = new URL(raw)
   // The parser drops an explicit default port, so an empty port is 443.
