@@ -262,10 +262,26 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       return 'settled'
     }
     if (record.undeliverable) return 'settled'
+    return forward({
+      port, state, id, record,
+      text: (key) => envelope({ id, key, message: live.shown, root: live.root, replies: live.replies }),
+      mark: (to) => setLabelsUnlessDeleted(port, message.id, { set: { fwd: to } }),
+    })
+  }
+
+  /**
+   * Sends the envelope of a delivery whose record is written and usable, or settles it from its
+   * earlier tries: the part of a delivery a message and the morning summary share. `mark` records
+   * that T3 took it (`fwd`); `text` builds the envelope for an attempt key.
+   */
+  async function forward({ port, state, id, record, text, mark: setFwd }: {
+    port: BoardPort; state: BridgeState; id: string; record: { id: string; to: string }
+    text: (key: string) => string; mark: (to: string) => Promise<void>
+  }): Promise<Outcome> {
     const { to } = record
     const save = () => writeBridgeState(stateFile, state)
     const mark = async () => {
-      await setLabelsUnlessDeleted(port, message.id, { set: { fwd: to } })
+      await setFwd(to)
       delete state.attempts[id]
       await save()
       return 'settled' as const
@@ -306,7 +322,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       else delete attempt.unchecked
       if (check === 'unknown' || !attempt.resend) return hold(attempt)
     }
-    return sendTry({ id, to, live, state, attempt: attempt ?? { tries: [], resends: 0 }, mark, gone, hold })
+    return sendTry({ id, to, text, state, attempt: attempt ?? { tries: [], resends: 0 }, mark, gone, hold })
   }
 
   /**
@@ -314,8 +330,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
    * failure removes only this try: with earlier tries still unresolved, or a resend the user asked
    * for, the delivery stays held and the request stays queued; otherwise it is retried next run.
    */
-  async function sendTry({ id, to, live, state, attempt, mark, gone, hold }: {
-    id: string; to: string; live: NonNullable<Awaited<ReturnType<typeof liveMessage>>>; state: BridgeState; attempt: Attempt
+  async function sendTry({ id, to, text, state, attempt, mark, gone, hold }: {
+    id: string; to: string; text: (key: string) => string; state: BridgeState; attempt: Attempt
     mark: () => Promise<Outcome>; gone: () => Promise<Outcome>; hold: (attempt: Attempt) => Promise<Outcome>
   }): Promise<Outcome> {
     const resent = attempt.resend === true
@@ -326,7 +342,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     state.attempts[id] = attempt
     await writeBridgeState(stateFile, state)
     try {
-      await t3.send({ threadId: to, message: envelope({ id, key: sent.key, message: live.shown, root: live.root, replies: live.replies }), clientRequestId: id })
+      await t3.send({ threadId: to, message: text(sent.key), clientRequestId: id })
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       if (error.kind === 'uncertain') {
