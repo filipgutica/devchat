@@ -662,17 +662,35 @@ test('The T3 reminder pushes once per token: each device once, a failed one agai
   await push.run()
   assert.deepEqual({ first: host.sentTo(1), second: host.sentTo(2), pushed: (await host.labels('work-1')).pushed }, { first: 2, second: 3, pushed: 'ask-1' })
 
-  // A new token has a new expiry: one more reminder each.
+  // A new token has a new expiry: one more reminder each, and the old token's records go.
   due = 'reconnect@2027-01-29T12:00:00.000Z'
   await push.run()
   await push.run()
   assert.deepEqual({ first: host.sentTo(1), second: host.sentTo(2) }, { first: 3, second: 4 })
+  const reminders = async () => {
+    const stored = JSON.parse(await readFile(host.file, 'utf8')) as { decided: string[]; subscriptions: StoredSubscription[] }
+    return { decided: stored.decided, delivered: [...new Set(stored.subscriptions.flatMap(({ delivered }) => delivered))] }
+  }
+  assert.deepEqual(await reminders(), { decided: [due], delivered: [due] })
 
-  // Once no reminder is due, push.json keeps no trace of it.
+  // Once it is no longer due, as after a reconnect check, push.json keeps its decision for the token.
   due = null
   await push.run()
-  const stored = JSON.parse(await readFile(host.file, 'utf8')) as { decided: string[]; subscriptions: StoredSubscription[] }
-  assert.deepEqual({ decided: stored.decided, delivered: stored.subscriptions.flatMap(({ delivered }) => delivered) }, { decided: [], delivered: [] })
+  assert.deepEqual(await reminders(), { decided: ['reconnect@2027-01-29T12:00:00.000Z'], delivered: ['reconnect@2027-01-29T12:00:00.000Z'] })
+})
+
+test('The T3 reminder stays decided for its token across a pass with T3 off and a restart: turning T3 on again sends no second one', async (t) => {
+  const host = await startHost(t)
+  const reminder = async () => 'reconnect@2026-12-30T12:00:00.000Z'
+  const push = await host.push({ reminder })
+  await push.subscribe(subscription(1))
+  await push.run()
+  assert.equal(host.sentTo(1), 1)
+  // T3 turned off: the app starts with no reminder, and t3.json stays on disk.
+  await (await host.push()).run()
+  // T3 on again with the same token.
+  await (await host.push({ reminder })).run()
+  assert.equal(host.sentTo(1), 1)
 })
 
 test('A crash after the reminder reached a device, before push.json recorded it, sends that device one more and no other', async (t) => {
@@ -684,11 +702,17 @@ test('A crash after the reminder reached a device, before push.json recorded it,
   // Device 2's answer never comes back: the app dies with its send out.
   const held = holdSend()
   host.answer = (endpoint) => (endpoint === subscription(2).endpoint ? held.send() : 201)
-  void push.run()
+  const abandoned = push.run()
   await held.reached
-  // Device 1's answer came, and push.json records it before the crash.
-  for (let tries = 0; !(await host.stored())[0]?.delivered.length && tries < 200; tries += 1) await delay(5)
+  // Device 1's answer came, and push.json records it before the crash: wait for that record on disk,
+  // however long the machine takes, so the next app never starts before it.
+  const recorded = async () => (await host.stored()).find(({ endpoint }) => endpoint === subscription(1).endpoint)?.delivered.length
+  while (!await recorded()) await delay(5)
   host.answer = () => 201
   await (await host.push({ reminder })).run()
+  // The dead app's pass ends here, before the test's folder goes: its held send fails, and it records nothing.
+  held.answer(500)
+  await abandoned
+  // Only device 2, whose send was out at the crash, hears it again: S2.3's crash rule, one more to that device.
   assert.deepEqual({ first: host.sentTo(1), second: host.sentTo(2) }, { first: 1, second: 2 })
 })

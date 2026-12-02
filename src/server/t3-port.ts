@@ -10,6 +10,13 @@ export type T3State = 'off' | 'connected' | 'not-connected' | 'mode-denied'
 /** From this long before the token expires, the UI asks the user to reconnect and one push says so (P4). */
 export const reconnectBefore = 3 * 24 * 60 * 60 * 1000
 
+/**
+ * The reconnect reminder's key for a token: `reconnect@<expiresAt>`, which each approval sets from the
+ * time T3 issued the token, so it names one token and holds nothing of it. No rid holds `@`, so push
+ * tells it from a turn by this prefix.
+ */
+export const reminderPrefix = 'reconnect@'
+
 /** A connection that is configured: whether its token works. */
 export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string }
 

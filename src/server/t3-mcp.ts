@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { t3Access, t3Origin } from '../host/settings.ts'
 import { readPrivateFile, writePrivateFile } from './private-file.ts'
-import { reconnectBefore, T3Error, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
+import { reconnectBefore, reminderPrefix, T3Error, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
 
 /** The only tools the app calls (§13): start, send, and show. Nothing else reaches T3 but `initialize` and `ping`. */
 export const t3Tools = { launch: 't3_thread_launch', send: 't3_thread_send', read: 't3_thread_read' } as const
@@ -400,7 +400,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, fe
     /** The reconnect reminder's key, `reconnect@<expiresAt>`, from 3 days before the saved token expires; null before, or with no token. */
     async reminder() {
       const token = await savedToken()
-      return token && now().getTime() >= Date.parse(token.expiresAt) - reconnectBefore ? `reconnect@${token.expiresAt}` : null
+      return token && now().getTime() >= Date.parse(token.expiresAt) - reconnectBefore ? `${reminderPrefix}${token.expiresAt}` : null
     },
   }
 }

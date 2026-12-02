@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { channels } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
 import { readPrivateFile, writePrivateFile } from './private-file.ts'
+import { reminderPrefix } from './t3-port.ts'
 import { allThreads, findOwn, setLabelsUnlessDeleted } from './writer.ts'
 
 /** The only texts a push carries (§14): never a question, repo, or machine. */
@@ -187,7 +188,8 @@ type PushOptions = {
   openBoard?: () => Board
   /**
    * The T3 token reminder due now (§14, P4): its key, `reconnect@<expiresAt>`, from 3 days before the
-   * token expires, or null. A new token has a new key, so each token is reminded of once.
+   * token expires, or null. A new token has a new key, so each token is reminded of once. Without
+   * it, as while T3 is off, push sends no reminder and keeps the records of the last one.
    */
   reminder?: () => Promise<string | null>
 }
@@ -205,8 +207,10 @@ type PushOptions = {
  * accepts no subscription and sends nothing.
  *
  * The T3 reminder (`reminder`) rides the same pass and the same records: its key takes the place of a
- * turn in `delivered` and `decided`, which keep it while it is due. Once every kept subscription has it,
- * `decided` holds it and no device is sent it again, also after a restart; a crash before a device's
+ * turn in `delivered` and `decided`. Once every kept subscription has it, `decided` holds it and no
+ * pass sends it again, also after a restart or a pass with T3 off. The records of a token's key go
+ * only once another token's key is due, so turning T3 off and on again with the same token sends no
+ * second reminder. The crash rule above holds for it too: a crash between a device's 2xx and its
  * record sends that device one more. No rid holds `@`, so the key never names a turn.
  */
 export async function createPush({ enabled, file, send = sendWebPush, deadline = sendDeadline, openBoard = () => board(), reminder }: PushOptions) {
@@ -342,15 +346,17 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
     }
     // Only a turn some subscription still waits for needs its record. This drops the turns of items
     // now pushed, no longer blocked, or gone, so `delivered` holds at most one turn per waiting item.
-    // Every decided turn still waiting was labeled above, so `decided` empties. The due reminder's key
-    // stays in both: it has no label to hold its decision.
-    const kept = (key: string) => waiting.has(key) || key === due
+    // Every decided turn still waiting was labeled above, so `decided` empties. A reminder's key stays
+    // in both, since it has no label to hold its decision, until another token's key is due: a pass
+    // with T3 off or no reminder due yet can't tell that its token changed, so it drops nothing.
+    const reminderKept = (key: string) => key.startsWith(reminderPrefix) && (due === null || key === due)
+    const kept = (key: string) => waiting.has(key) || reminderKept(key)
     await change((current) => {
       const subscriptions = current.subscriptions.map((one) => {
         const delivered = one.delivered.filter(kept)
         return delivered.length === one.delivered.length ? one : { ...one, delivered }
       })
-      const decided = current.decided.filter((key) => key === due)
+      const decided = current.decided.filter(reminderKept)
       const unchanged = decided.length === current.decided.length && subscriptions.every((one, index) => one === current.subscriptions[index])
       return { next: unchanged ? null : { ...current, subscriptions, decided }, result: undefined }
     })
