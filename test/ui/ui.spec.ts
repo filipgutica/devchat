@@ -1663,6 +1663,8 @@ test('A page at an address the host does not take says so without naming the hos
 const bottomOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().bottom)
 const topOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().top)
 const phone = { width: 375, height: 812 }
+/** Two edges meet, to the device pixel: WebKit's iPhone at 3x can round a sticky edge by a fraction. */
+const expectEdge = (actual: number, expected: number) => expect(Math.abs(actual - expected), `${actual} ≈ ${expected}`).toBeLessThanOrEqual(1)
 
 test('On a phone the bottom bar goes to Needs you, the last channel, or the drawer in one tap, and its count follows the board', async ({ page, host }) => {
   await host.seed()
@@ -1728,23 +1730,23 @@ for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: 
     const bar = page.getByRole('navigation', { name: 'Switch view' })
     await expect(bar).toBeVisible()
     // An empty channel still puts its composer at the foot, right on the bar, and the bar at the screen's edge.
-    expect(await bottomOf(bar)).toBe(phone.height)
-    expect(await bottomOf(foot)).toBe(await topOf(bar))
+    expectEdge(await bottomOf(bar), phone.height)
+    expectEdge(await bottomOf(foot), await topOf(bar))
 
     await composer(page, label).focus()
     await expect(bar).toBeHidden()
-    expect(await bottomOf(foot)).toBe(phone.height)
+    expectEdge(await bottomOf(foot), phone.height)
     // Above the keyboard: the inset a visual-viewport resize sets lifts the composer by as much.
-    expect(await foot.evaluate((element) => {
+    expectEdge(await foot.evaluate((element) => {
       document.documentElement.style.setProperty('--keyboard-inset', '300px')
       const bottom = element.getBoundingClientRect().bottom
       document.documentElement.style.setProperty('--keyboard-inset', '0px')
       return bottom
-    })).toBe(phone.height - 300)
+    }), phone.height - 300)
 
     await page.getByRole('heading', { name: '#global', level: 1 }).click()
     await expect(bar).toBeVisible()
-    expect(await bottomOf(foot)).toBe(await topOf(bar))
+    expectEdge(await bottomOf(foot), await topOf(bar))
   })
 }
 
@@ -1757,9 +1759,9 @@ test('On a phone a long list scrolls behind the pinned composer, and its last ro
   const bar = page.getByRole('navigation', { name: 'Switch view' })
   await page.evaluate(() => window.scrollTo(0, 0))
   expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(phone.height)
-  expect(await bottomOf(foot)).toBe(await topOf(bar))
+  expectEdge(await bottomOf(foot), await topOf(bar))
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
-  expect(await bottomOf(foot)).toBe(await topOf(bar))
+  expectEdge(await bottomOf(foot), await topOf(bar))
   const last = rows(page, 'Open todos in #global').last()
   await expect(last).toContainText('Todo 30.')
   expect(await bottomOf(last)).toBeLessThanOrEqual(await topOf(foot))
@@ -1773,9 +1775,9 @@ test('On a phone the reply composer of an open thread sits above the bottom bar 
   const reply = page.locator('.thread-pane > .composer')
   const bar = page.getByRole('navigation', { name: 'Switch view' })
   await expect(reply.getByRole('textbox')).toBeVisible()
-  expect(await bottomOf(bar)).toBe(phone.height)
-  expect(await bottomOf(reply)).toBe(await topOf(bar))
+  expectEdge(await bottomOf(bar), phone.height)
+  expectEdge(await bottomOf(reply), await topOf(bar))
   await reply.getByRole('textbox').focus()
   await expect(bar).toBeHidden()
-  expect(await bottomOf(reply)).toBe(phone.height)
+  expectEdge(await bottomOf(reply), phone.height)
 })

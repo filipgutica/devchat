@@ -181,8 +181,8 @@ async function readWrite(request: IncomingMessage, guard: Guard): Promise<{ writ
  * The UI route (§12): the browser's one way to write, and the reads its views need, under
  * `/api/ui/`. `tailscale serve` is the only way in, and it forwards the browser's `Host` unchanged:
  * `<host>:<https port>`, or `<host>` on 443. So every request must carry exactly that `Host` and the
- * configured `Tailscale-User-Login`, each once. A write must also be a same-origin JSON POST from
- * the devchat origin. Each write is guarded, then made by the state writer with `by=user`.
+ * configured `Tailscale-User-Login`, each once; only the dev host also takes its `loopbackAliases`. A
+ * write must also be a same-origin JSON POST whose `Origin` is the devchat origin at that `Host`. Each write is guarded, then made by the state writer with `by=user`.
  *
  * Write contract (`userWriteSchema`): the browser makes a new rid, `ui-<lowercase UUID>`, for each
  * write and resends the same body with it on a retry. A retry of a write the app already made
