@@ -509,10 +509,17 @@ test('A message whose first try failed before its record was written reads as wa
   await host.bridge().run()
   await host.write({ kind: 'msg', rid: ui(1), text: 'The day has no coordinator thread yet.' })
   // Starting the day's thread fails, so no record is written and the message waits to be retried.
+  // One process: its last run tells the read whether T3 is connected.
+  const bridge = host.bridge()
   host.fake.failNext({ kind: 'definite' })
-  await host.bridge().run()
+  await bridge.run()
   assert.deepEqual(await host.records(), [])
-  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(1)]: 'waiting' })
-  await host.bridge().run()
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(2)]), { [ui(1)]: 'waiting' })
+  // While T3 is not connected the UI shows no delivery state, so the read skips the scan past the cursor.
+  host.fake.failAll('not-connected')
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), {})
+  host.fake.failAll(null)
+  await bridge.run()
   assert.equal((await host.posted(ui(1))).labels.fwd, await host.coordinatorThread('2026-12-02'))
 })

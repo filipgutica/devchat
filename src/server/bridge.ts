@@ -351,7 +351,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   /**
    * Where each delivery stands, for the UI: see `DeliveryState`. Without a record a message waits
    * when a retry of it is pending or it is past the cursor, where a run that stopped early left it.
-   * A message from before first enable is behind the cursor with no record, so it is left out.
+   * A message from before first enable is behind the cursor with no record, so it is left out. While
+   * T3 is not connected the UI shows no state, and runs leave the cursor behind, so no scan runs then.
    */
   async function deliveries(rids: string[]) {
     const port = createBoardPort(openBoard())
@@ -368,7 +369,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       const attempt = state.attempts[id]
       found[id] = record.labels.undeliverable ? 'undeliverable' : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'waiting'
     }
-    if (unrecorded.length === 0) return found
+    if (unrecorded.length === 0 || status.state !== 'connected') return found
     const waiting = new Set(state.pending.map(({ rid }) => rid))
     for (const channel of messageChannels) {
       for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
