@@ -25,8 +25,8 @@ importers:
         specifier: 21.2.2
         version: 21.2.2
       '@filipgutica/design-system':
-        specifier: 1.0.47
-        version: 1.0.47
+        specifier: 1.0.48
+        version: 1.0.48
       '@playwright/test':
         specifier: 1.65.1
         version: 1.65.1
@@ -199,8 +199,8 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@filipgutica/design-system@1.0.47':
-    resolution: {integrity: sha512-Jg6LGddsCw6vUv8DrkhNEPIMoapNagMFZwe0c40T8oYLO2RifEG45NMo8fE7VMqnPxtgeUDA4Lk8eV1buQGYQg==}
+  '@filipgutica/design-system@1.0.48':
+    resolution: {integrity: sha512-KPP9MZa2niXGc1L1IsRuZGx21ApdguAk3Oxc+a9aSpqiC5yY+u2VEMkbakGa81A6DmB03kCWSs60ETYXGWm2Eg==}
     engines: {node: '>=22.12'}
 
   '@napi-rs/wasm-runtime@1.2.6':
@@ -2329,7 +2329,7 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@filipgutica/design-system@1.0.47':
+  '@filipgutica/design-system@1.0.48':
     dependencies:
       jsonc-parser: 3.3.1
 
