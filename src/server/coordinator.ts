@@ -143,7 +143,7 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
         return { item, text: thread.message.labels.ask === 'open' && turn ? turn.text : thread.message.text }
       })
       const limit = boardTextLimit - deliveryText(`summary@${date}`, 'summary').length - 1
-      return summaryState({ waiting: texts, quiet: quiet.length, limit })
+      return summaryState({ allowlist, waiting: texts, quiet: quiet.length, limit })
     },
   }
 }

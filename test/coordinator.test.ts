@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { board, type Board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
-import { briefRules } from '../src/server/brief.ts'
+import { brief, briefRules, summaryState, type BriefItem } from '../src/server/brief.ts'
 import { createBridge } from '../src/server/bridge.ts'
 import { createCoordinator } from '../src/server/coordinator.ts'
 import { T3Error, type T3Message } from '../src/server/t3-port.ts'
@@ -741,4 +741,47 @@ test('The brief: the fixed rules, then state from labels alone that names no rep
     '- work-3 · work · example/project · blocked · 4 days since its last post',
   ])
   for (const brief of [today, later]) assert.doesNotMatch(brief ?? '', /secret|other\//i)
+})
+
+/**
+ * Repo names in the text the app puts into the brief's state and the summary state: each form names
+ * `other/secret`, whose owner is off the allowlist, and comes out as `[another repo]`, with the
+ * punctuation around it kept. An allowlisted name, prose with a slash, a pair of numbers, and a path
+ * of three or more segments stay as they are.
+ */
+const redacted = [
+  ['https://github.com/other/secret/pull/3', '[another repo]'],
+  ['github.com/other/secret', '[another repo]'],
+  ['other/secret', '[another repo]'],
+  ['Other/Secret', '[another repo]'],
+  ['OTHER/SECRET', '[another repo]'],
+  ['other/secret.', '[another repo].'],
+  ['other/secret,', '[another repo],'],
+  ['(other/secret)', '([another repo])'],
+  ['(https://github.com/other/secret).', '([another repo]).'],
+] as const
+const kept = ['example/project', 'Example/Project.', 'https://github.com/example/project/pull/3', 'and/or', 'CSV/JSON', '12/02', 'src/server/brief.ts', '@other/secret']
+
+test('The brief\'s state and the summary state name no repo off the allowlist, in any form, and keep allowlisted names and prose', () => {
+  const item = (machine: string): BriefItem => ({ rid: 'work-1', channel: 'work', repo: 'example/project', machine, state: 'question open', days: 0 })
+  for (const [form, shown] of [...redacted, ...kept.map((one) => [one, one] as const)]) {
+    const state = brief({ date: '2026-12-02', allowlist: ['example'], machines: { [form]: 'env-1' }, waiting: [item(form)], quiet: [] }).slice(briefRules.length)
+    assert.ok(state.includes(`- Machines and their linked T3 environments: ${shown}=env-1`), `${form}: ${state}`)
+    assert.ok(state.includes(`- work-1 · work · example/project · ${shown} · question open`), `${form}: ${state}`)
+    const summary = summaryState({ allowlist: ['example'], waiting: [{ item: item('laptop'), text: `Port the fix from ${form} now?` }], quiet: 0, limit: 2000 })
+    assert.ok(summary.includes(` · ${JSON.stringify(`Port the fix from ${shown} now?`)}`), `${form}: ${summary}`)
+  }
+})
+
+test('The summary record: an allowlisted item whose text names a repo off the allowlist shows it as [another repo]', async (t) => {
+  const host = await startHost(t, { summaryTime: '08:00' })
+  await host.submit(
+    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Port the fix from other/secret.', repo: 'example/project' },
+    { ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Port the fix from other/secret.' },
+  )
+  await firstEnable(host)
+
+  const record = await summaryRecord(host)
+  assert.ok(record.includes('- work-1 · work · example/project · question open · 0 days since its last post · "Port the fix from [another repo]."'), record.join('\n'))
+  assert.doesNotMatch(record.join('\n'), /secret/i)
 })
