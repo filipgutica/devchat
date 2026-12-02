@@ -149,7 +149,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
    * the thread (`role: 'user'`; the agent may quote one) at or after a try, whose last line carries
    * that try's key, reading back a page at a time to the oldest try. Line 1 alone proves nothing:
    * another sender, or an older send, can repeat it. `unknown` when a page does not move back past
-   * the last or its time cannot be read, so a misbehaving read ends rather than loops.
+   * the last or any of its times cannot be read, so a misbehaving read ends rather than loops, and
+   * an unreadable time never counts as proof the envelope is absent.
    */
   async function sentSince(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
     const since = new Map(tries.map(({ at, key }) => [attemptLine(key), Date.parse(at)]))
@@ -163,8 +164,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       if (messages.some(shows)) return 'found'
       const oldest = messages[0]
       if (!oldest) return 'absent'
+      // Any time it cannot read might hide the envelope, so the page proves nothing absent.
+      if (messages.some(({ createdAt }) => Number.isNaN(Date.parse(createdAt)))) return 'unknown'
       const oldestAt = Date.parse(oldest.createdAt)
-      if (Number.isNaN(oldestAt) || (beforePosition !== undefined && oldest.position >= beforePosition)) return 'unknown'
+      if (beforePosition !== undefined && oldest.position >= beforePosition) return 'unknown'
       if (oldestAt < oldestTry) return 'absent'
       beforePosition = oldest.position
     }

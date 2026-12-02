@@ -1013,3 +1013,34 @@ test('Send again checks its rid first: a rid bound to one delivery conflicts on 
   assert.equal(await bridge.resend(ui(2), ui(900)), 'conflict')
   assert.equal(await bridge.resend(ui(2), ui(901)), 'sent')
 })
+
+test('A read that shows the earlier envelope with a time it cannot parse, on a page whose oldest time it can, ends as a failed check and sends nothing', async (t) => {
+  const delivery = ui(1)
+  const prefix = envelopeLine(delivery)
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async read(input) {
+        const { messages } = await port.read(input)
+        return { messages: messages.map((message) =>
+          message.text.startsWith(prefix) ? { ...message, createdAt: 'not a time' } : message) }
+      },
+    }),
+  })
+  const bridge = host.bridge()
+  await bridge.run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: delivery, text: 'T3 took it; the answer was lost.' })
+  host.fake.failNext({ kind: 'lost' })
+  await bridge.run()
+  assert.deepEqual(host.delivered(to), [delivery])
+  assert.equal(await bridge.resend(delivery, ui(900)), 'resend')
+  host.fake.changeNamespace()
+  await bridge.run()
+  const actual = {
+    accepted: host.fake.accepted.send,
+    fwd: (await host.posted(delivery)).labels.fwd,
+    deliveries: await bridge.deliveries([delivery]),
+  }
+  assert.deepEqual(actual, { accepted: 1, fwd: undefined, deliveries: { [delivery]: 'checking' } })
+})
