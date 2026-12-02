@@ -49,6 +49,19 @@ export async function findOwn(port: BoardPort, id: string) {
   }
 }
 
+/**
+ * Each thread with the post its `turn` names, the question that waits or the user's answer, which a
+ * Needs you row and the morning summary show. A later reply can follow it: the pending guard skips an
+ * agent's note that does not answer the user (§2), so `last` is not always the turn.
+ */
+export async function withTurn<T extends { message: MessageView; last: MessageView | null }>(port: BoardPort, threads: T[]) {
+  return Promise.all(threads.map(async (thread) => {
+    const { turn } = thread.message.labels
+    const post = !turn ? null : thread.last?.labels.rid === turn ? thread.last : await findOwn(port, `app:${turn}`)
+    return { ...thread, turn: post && !post.deleted ? post : null }
+  }))
+}
+
 /** Every page of a channel's messages after `after` (Board's `'0'` is the start), oldest first. */
 export async function* channelPages(port: BoardPort, channel: string, after: string) {
   for (let page = await port.readChannel(channel, { after }); page.messages.length > 0;

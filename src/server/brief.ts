@@ -2,8 +2,8 @@
  * The coordinator's brief (§13): the first message of each day's coordinator thread. The fixed
  * rules come first and never change with the board; today's state follows, built by the app from
  * board labels only, so no agent's text reaches it (R13) and it names no repo off the allowlist (R14).
- * The morning summary record's state (`summaryState`) reuses its item lines, with each item's first
- * line, which `verify` prints below its data line.
+ * The morning summary record's state (`summaryState`) reuses its item lines, with the first line of
+ * each item's open question, else of its root, which `verify` prints below its data line.
  */
 
 /** The fixed rules. The commands match the filip-stack client's `devchat msg` reference. */
@@ -105,11 +105,12 @@ function quotedFirstLine(text: string) {
 
 /**
  * The board state a morning summary record carries below its first line (§13): each item waiting on
- * the user as the brief shows it, with its root's first line, then the counts, in at most `limit`
- * characters. Items that do not fit are cut, longest wait last, and a line says how many.
+ * the user as the brief shows it, with the first line of its open question, else of its root, then
+ * the counts, in at most `limit` characters. Items that do not fit are cut, longest wait last, and a
+ * line says how many.
  */
 export function summaryState({ waiting, quiet, limit }: { waiting: { item: BriefItem; text: string }[]; quiet: number; limit: number }) {
-  const header = 'Waiting on the user, from board labels and each item\'s first line:'
+  const header = 'Waiting on the user, from board labels and each item\'s open question, or its first line:'
   const count = (state: BriefItem['state']) => waiting.filter(({ item }) => item.state === state).length
   const counts = `Counts: question open ${count('question open')} · blocked ${count('blocked')} · quiet for 3 days or more ${quiet}`
   const lines = waiting.map(({ item, text }) => `${itemLine(item)} · ${quotedFirstLine(text)}`)

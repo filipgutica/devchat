@@ -7,7 +7,7 @@ import { boardTextLimit, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { brief, summaryState, type BriefItem } from './brief.ts'
 import type { T3Port } from './t3-port.ts'
-import { isAllowlisted } from './writer.ts'
+import { isAllowlisted, withTurn } from './writer.ts'
 
 /** The day's coordinator thread, once T3 started it. Kept apart from the bridge's state, which a new `epoch` resets. */
 const stateSchema = z.object({ date: z.string(), threadId: z.string() })
@@ -84,11 +84,11 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
   }
 
   /**
-   * What waits on the user, each with its root's text for the summary record only, and the open work
+   * What waits on the user, each with its thread for the summary record only, and the open work
    * quiet for 3 days, from root labels alone.
    */
   async function todaysItems(port: BoardPort) {
-    const waiting = new Map<string, { item: BriefItem; text: string }>()
+    const waiting = new Map<string, { item: BriefItem; thread: Thread }>()
     for (const channel of waitingChannels) {
       for (const label of ['ask=open', 'status=blocked']) {
         for (const thread of await allThreads(port, { channel, label: [label] })) {
@@ -96,7 +96,7 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
           // An answer the user gave since moves a blocked item off the user's list, as in Needs you.
           if (ask === 'answered' || waiting.has(thread.message.id)) continue
           const shown = item(thread, status === 'blocked' ? 'blocked' : 'question open')
-          if (shown) waiting.set(thread.message.id, { item: shown, text: thread.message.text })
+          if (shown) waiting.set(thread.message.id, { item: shown, thread })
         }
       }
     }
@@ -134,9 +134,16 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
      * `summary.state`. It fits beside the record's first line in Board's text limit.
      */
     async summaryState(date: string) {
-      const { waiting, quiet } = await todaysItems(createBoardPort(openBoard()))
+      const port = createBoardPort(openBoard())
+      const { waiting, quiet } = await todaysItems(port)
+      // An item with an open question shows the question's first line, any other its root's.
+      const turns = await withTurn(port, waiting.map(({ thread }) => thread))
+      const texts = waiting.map(({ item, thread }, n) => {
+        const turn = turns[n]?.turn
+        return { item, text: thread.message.labels.ask === 'open' && turn ? turn.text : thread.message.text }
+      })
       const limit = boardTextLimit - deliveryText(`summary@${date}`, 'summary').length - 1
-      return summaryState({ waiting, quiet: quiet.length, limit })
+      return summaryState({ waiting: texts, quiet: quiet.length, limit })
     },
   }
 }
