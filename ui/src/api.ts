@@ -94,11 +94,17 @@ export async function readT3State(): Promise<T3State> {
 /** The most messages one deliveries read asks about, as the UI route allows. */
 export const maxDeliveries = 50
 
-/** Each delivery's state by message rid, for the messages the bridge took up; the others are absent. */
-export async function readDeliveries(rids: string[]): Promise<Record<string, DeliveryState>> {
-  if (rids.length === 0) return {}
+/**
+ * Each delivery's state by message rid, for the messages the bridge took up (the others are
+ * absent), and how many Send again requests the bridge has sent for each held one.
+ */
+export type DeliveryRead = { deliveries: Record<string, DeliveryState>; resends: Record<string, number> }
+
+export async function readDeliveries(rids: string[]): Promise<DeliveryRead> {
+  if (rids.length === 0) return { deliveries: {}, resends: {} }
   const query = new URLSearchParams(rids.slice(0, maxDeliveries).map((rid) => ['rid', rid]))
-  return (await read<{ deliveries: Record<string, DeliveryState> }>(`deliveries?${query}`)).deliveries
+  const body = await read<Partial<DeliveryRead>>(`deliveries?${query}`)
+  return { deliveries: body.deliveries ?? {}, resends: body.resends ?? {} }
 }
 
 /** Up to this many pages of a channel list, 50 threads each. */
@@ -150,7 +156,8 @@ export function newRid() {
  * as a network failure, a 503, or another server error, leaves the outcome unknown.
  */
 export type WriteOutcome =
-  | { ok: true }
+  /** `state` is what the app says came of it, such as `used` for a Send again already sent. */
+  | { ok: true; state?: string }
   | { ok: false; settled: boolean; message: string }
 
 /** The answers that refuse a body for good: an invalid write, a rid conflict, or the text guard. */
@@ -180,7 +187,11 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
   } catch {
     return { ok: false, settled: false, message: `Not sent: devchat can't be reached. ${kept} is kept; retry when it's back.` }
   }
-  if (response.status === 200 || response.status === 201) return { ok: true }
+  if (response.status === 200 || response.status === 201) {
+    const body: unknown = await response.json().catch(() => null)
+    const state = typeof body === 'object' && body !== null && 'state' in body && typeof body.state === 'string' ? body.state : undefined
+    return { ok: true, ...(state ? { state } : {}) }
+  }
   if (response.status === 503) {
     return { ok: false, settled: false, message: `Not sent: devchat's text guard isn't loaded, so it refuses every write until the host is fixed. ${kept} is kept; retry then.` }
   }

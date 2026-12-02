@@ -1496,6 +1496,42 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(row.getByRole('button', { name: 'Send again' })).toHaveCount(0)
   })
 
+  test('A lost Send again that the bridge sent and lost again between two polls is not replayed: the next click is a new request', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Lost in flight.')
+    await composer(page, 'Message #global').press('Enter')
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
+    await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
+    const requests: string[] = []
+    page.on('request', (request) => {
+      const body = request.postDataJSON() as { kind?: string; rid?: string } | null
+      if (request.url().endsWith('/api/ui/posts') && body?.kind === 'resend') requests.push(body.rid ?? '')
+    })
+    host.dropNextWriteResponse()
+    await row.getByRole('button', { name: 'Send again' }).click()
+    await expect(row.getByRole('alert')).toBeVisible()
+    // Before the next poll the bridge sends that request, and its answer is lost too.
+    host.t3?.failNext({ kind: 'ok' }, { kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
+    await row.getByRole('button', { name: 'Send again' }).click()
+    await expect(row.locator('.delivery')).toHaveText('Sending again')
+    expect(requests).toHaveLength(2)
+    expect(requests[1]).not.toBe(requests[0])
+    const before = host.t3?.calls.send ?? 0
+    await host.pass()
+    expect(host.t3?.calls.send).toBe(before + 1)
+  })
+
   test('A failed deliveries read keeps the last delivery lines and the rest of the page', async ({ page, host }) => {
     await page.clock.install()
     await host.pass()

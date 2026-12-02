@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, type DeliveryState, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
+import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, type DeliveryRead, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
 import { DeliveriesInView, isUserMessage } from './delivery.tsx'
 import { authorName, byOf, clock } from './format.ts'
 import { AppNavigation } from './app-navigation.tsx'
@@ -46,7 +46,7 @@ export function App() {
   const [needsYou, setNeedsYou] = useState<NeedsYou>()
   const [repos, setRepos] = useState<string[]>([])
   const [t3, setT3] = useState<T3State>('off')
-  const [deliveryStates, setDeliveryStates] = useState<Record<string, DeliveryState>>({})
+  const [deliveryRead, setDeliveryRead] = useState<DeliveryRead>({ deliveries: {}, resends: {} })
   const [list, setList] = useState<{ key: string; threads: ThreadSummary[] | null }>()
   /** The open thread as last read, and the stamp of that read's finish. */
   const [thread, setThread] = useState<{ rid: string; value: Thread | null; readAt: number }>()
@@ -90,7 +90,7 @@ export function App() {
       )).catch(() => undefined)
       // A newer read started meanwhile: its answer is the one to show.
       if (run !== latest.current) return
-      if (states) setDeliveryStates(states)
+      if (states) setDeliveryRead(states)
       setNeedsYou(needs)
       setRepos(channels.repos)
       setT3(coordinator)
@@ -176,7 +176,7 @@ export function App() {
   const summaries = [...(needsYou?.open ?? []), ...(needsYou?.answered ?? []), ...(threads ?? [])]
   const posts = [...summaries.flatMap(({ message, last, turn }) => [message, last, turn]), ...(thread ? [thread.value?.root, ...(thread.value?.replies ?? [])] : [])]
   const authors = [...new Set(posts.flatMap((post) => (post ? [authorName(byOf(post))] : [])))]
-  const deliveries = useMemo(() => ({ t3, states: deliveryStates, offline, onSaved }), [t3, deliveryStates, offline, onSaved])
+  const deliveries = useMemo(() => ({ t3, states: deliveryRead.deliveries, resends: deliveryRead.resends, offline, onSaved }), [t3, deliveryRead, offline, onSaved])
 
   return (
     <>

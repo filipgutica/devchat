@@ -16,7 +16,7 @@ export type UiRouteOptions = {
   /** Runs after each write the route made: main wakes the ingest loop (§12). */
   onWrite?: () => void
   /** The bridge, when T3 is configured: it takes "Send again" and says where each delivery stands. */
-  bridge?: Pick<Bridge, 'resend' | 'deliveries'>
+  bridge?: Pick<Bridge, 'resend' | 'deliveries' | 'resends'>
 }
 
 /** The channels the route reads and writes. No query reaches any other channel. */
@@ -224,8 +224,11 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     if (parsed.write.kind === 'resend') {
       // No post: the bridge sends the held delivery again, once per request rid, with a new try.
       const outcome = bridge ? await bridge.resend(parsed.write.delivery, parsed.write.rid) : 'refused'
-      if (outcome === 'refused') return json(response, 409, { error: 'refused', refused: 'delivery' })
-      json(response, outcome === 'resend' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome === 'replay' ? 'resend' : outcome })
+      if (outcome === 'refused' || outcome === 'conflict') {
+        return json(response, 409, { error: 'refused', refused: outcome === 'refused' ? 'delivery' : 'conflict' })
+      }
+      // A replay answers what came of the request: still queued, already sent again, or delivered.
+      json(response, outcome === 'resend' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome === 'queued' ? 'resend' : outcome })
       return void onWrite?.()
     }
     const result = await writer.writeUser(parsed.write)
@@ -245,7 +248,7 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     if (rids.length === 0 || rids.length > maxDeliveries || !rids.every((one) => uiRid.safeParse(one).success)) {
       return [400, { error: `rid must name 1 to ${maxDeliveries} UI messages` }]
     }
-    return [200, { deliveries: bridge ? await bridge.deliveries(rids) : {} }]
+    return [200, bridge ? { deliveries: await bridge.deliveries(rids), resends: await bridge.resends() } : { deliveries: {}, resends: {} }]
   }
 
   /** Answers a request under `/api/ui/`. */

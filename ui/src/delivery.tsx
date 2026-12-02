@@ -1,5 +1,5 @@
 import { Button } from '@ui-sdk/react/button'
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useRef, useState } from 'react'
 import { newRid, sendWrite, type DeliveryState, type Message, type T3State } from './api.ts'
 import { Icon } from './icons.tsx'
 
@@ -11,10 +11,12 @@ export type Deliveries = {
   t3: T3State
   /** By message rid: only the messages the bridge took up (`GET /api/ui/deliveries`). */
   states: Record<string, DeliveryState>
+  /** By message rid: how many Send again requests the bridge has sent for each held delivery. */
+  resends: Record<string, number>
   offline: boolean
   onSaved: (announcement: string) => Promise<void>
 }
-export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', states: {}, offline: false, onSaved: async () => {} })
+export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', states: {}, resends: {}, offline: false, onSaved: async () => {} })
 
 /** Whether the bridge forwards this kind of post: the user's message root in `msg`, or the user's answer in `msg` or `work`. */
 export const isUserMessage = (message: Message) => message.labels.by === 'user'
@@ -51,25 +53,26 @@ export function Delivery({ message }: { message: Message }) {
   const deliveries = useContext(DeliveriesInView)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** A Send again request whose answer was lost: a new click sends it again, never a new one. */
-  const unsettled = useRef<string | null>(null)
+  /**
+   * A Send again request whose answer was lost, with how many resends the bridge had sent then. A
+   * new click sends the same request while that count stands; once it rises, the bridge sent the
+   * request, even if no poll saw it queued, so the click is a new request.
+   */
+  const unsettled = useRef<{ request: string; resends: number } | null>(null)
   const text = deliveryText(message, deliveries)
-  // Once the line moves on, the bridge took that request: a later held spell needs a new one.
-  useEffect(() => {
-    if (text !== 'Delivery uncertain') unsettled.current = null
-  }, [text])
   if (!text) return null
   const rid = message.labels.rid
   async function sendAgain() {
     if (!rid) return
     setBusy(true)
     setError(null)
-    const request = unsettled.current ?? newRid()
-    unsettled.current = request
+    const resends = deliveries.resends[rid] ?? 0
+    const request = unsettled.current?.resends === resends ? unsettled.current.request : newRid()
+    unsettled.current = { request, resends }
     const outcome = await sendWrite({ kind: 'resend', rid: request, delivery: rid })
     if (outcome.ok || outcome.settled) unsettled.current = null
     setBusy(false)
-    if (outcome.ok) await deliveries.onSaved('Sending again')
+    if (outcome.ok) await deliveries.onSaved(resendAnnouncement(outcome.state))
     else setError(outcome.message)
   }
   return (
@@ -83,6 +86,13 @@ export function Delivery({ message }: { message: Message }) {
       {error && <span role="alert">{error}</span>}
     </>
   )
+}
+
+/** What the page announces for a Send again the app took, by what the app says came of it. */
+function resendAnnouncement(state: string | undefined) {
+  if (state === 'used') return 'That Send again already went; T3 has not confirmed it yet'
+  if (state === 'sent') return 'Sent to the coordinator'
+  return 'Sending again'
 }
 
 /** A post's own links line with its delivery line, for a post shown alone; nothing when it has no delivery line. */

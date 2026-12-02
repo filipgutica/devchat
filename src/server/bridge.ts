@@ -34,8 +34,13 @@ const bridgeStateSchema = z.object({
     resend: z.literal(true).optional(),
     /** The last read for the tries failed, so a queued resend waits for T3 to check them first. */
     unchecked: z.literal(true).optional(),
-    /** The rid of every Send again request taken, so a replay of one asks for nothing more. */
-    requests: z.array(z.string()).default([]),
+    /**
+     * The rid of the latest Send again request taken for this delivery, and no other delivery's:
+     * a replay of it asks for nothing more. A click while one is queued keeps no rid of its own.
+     */
+    request: z.string().optional(),
+    /** How many Send again requests the bridge has sent, so the UI can tell its request went. */
+    resends: z.number().int().nonnegative().default(0),
   })),
   /**
    * Deliveries whose `to` thread was confirmed gone while a try was unresolved: T3 may have shown
@@ -285,7 +290,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       else delete attempt.unchecked
       if (check === 'unknown' || !attempt.resend) return hold(attempt)
     }
-    return sendTry({ id, to, live, state, attempt: attempt ?? { tries: [], requests: [] }, mark, gone, hold })
+    return sendTry({ id, to, live, state, attempt: attempt ?? { tries: [], resends: 0 }, mark, gone, hold })
   }
 
   /**
@@ -298,6 +303,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     mark: () => Promise<Outcome>; gone: () => Promise<Outcome>; hold: (attempt: Attempt) => Promise<Outcome>
   }): Promise<Outcome> {
     const resent = attempt.resend === true
+    if (resent) attempt.resends += 1
     const sent: Try = { at: now().toISOString(), key: randomBytes(16).toString('hex') }
     attempt.tries.push(sent)
     delete attempt.resend
@@ -445,23 +451,36 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
 
   /**
    * The user's "Send again" for a held delivery (UI route `resend`), as request `request`: the next
-   * run sends it with a new try, to the record's `to`. `replay` for a request already taken, which
-   * asks for nothing more; `sent` when the message already carries `fwd`; `refused` for a delivery
-   * that is not held.
+   * run sends it with a new try, to the record's `to`. What came of it:
+   * - `resend`: taken; the next run sends it.
+   * - `queued`: a replay of the queued request, or another click while one is queued; nothing more is asked.
+   * - `used`: a replay of a request the bridge already sent; nothing more is asked.
+   * - `sent`: the message already carries `fwd`.
+   * - `conflict`: the rid names another delivery's request.
+   * - `refused`: the delivery is not held, or the state file is from another epoch.
    */
-  async function resend(delivery: string, request: string): Promise<'resend' | 'replay' | 'sent' | 'refused'> {
+  async function resend(delivery: string, request: string): Promise<'resend' | 'queued' | 'used' | 'sent' | 'conflict' | 'refused'> {
     const port = createBoardPort(openBoard())
     const message = await findOwn(port, `app:${delivery}`)
     if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
     const state = await currentState(port)
-    const attempt = state?.attempts[delivery]
-    if (!state || !attempt) return 'refused'
-    if (attempt.requests.includes(request)) return 'replay'
-    if (!(attempt.held || attempt.resend)) return 'refused'
-    attempt.requests.push(request)
+    if (!state) return 'refused'
+    if (Object.entries(state.attempts).some(([id, other]) => id !== delivery && other.request === request)) return 'conflict'
+    const attempt = state.attempts[delivery]
+    if (!attempt) return 'refused'
+    if (attempt.resend) return 'queued'
+    if (attempt.request === request) return 'used'
+    if (!attempt.held) return 'refused'
+    attempt.request = request
     attempt.resend = true
     await writeBridgeState(stateFile, state)
     return 'resend'
+  }
+
+  /** How many Send again requests the bridge has sent per delivery still held, under the current epoch. */
+  async function resends() {
+    const state = await currentState(createBoardPort(openBoard()))
+    return Object.fromEntries(Object.entries(state?.attempts ?? {}).filter(([, attempt]) => attempt.resends > 0).map(([id, attempt]) => [id, attempt.resends]))
   }
 
   /** A recorded delivery's state, from its record's labels and the bridge's attempt. */
@@ -556,6 +575,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     run: () => exclusive(run),
     deliveries,
     resend: (delivery: string, request: string) => exclusive(() => resend(delivery, request)),
+    resends,
     /** The T3 connection as the last run found it, for `/devchat.json`. */
     status: (): T3Status => status,
   }
