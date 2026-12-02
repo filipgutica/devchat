@@ -166,10 +166,15 @@ export async function startUiHost({
      */
     async seed() {
       if (bridge) {
-        await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000004', text: 'Draft the release notes for 0.3.', repo: 'example/devchat' })
-        // First enable starts after every post on the board, so the bridge never sends that one.
-        await passes
-        await rm(bridgeStateFile, { force: true })
+        // A message from before the bridge was on: first enable starts after every post on the board,
+        // so the bridge never sends it. The write and the reset run as one task in the pass queue, so
+        // no bridge run reads the channel between them.
+        const early = passes.then(async () => {
+          await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000004', text: 'Draft the release notes for 0.3.', repo: 'example/devchat' })
+          await rm(bridgeStateFile, { force: true })
+        })
+        passes = early.catch(() => {})
+        await early
         await pass()
       }
       const agent = { v: 1, by: 'laptop-claude' } as const

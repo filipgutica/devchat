@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { board } from '@vercel/board'
@@ -27,11 +30,15 @@ test('checkVb passes a refusal and fails an allowed write, for an authenticated 
 
 test('checkApp fails, and does not throw, when the app does not answer (devchat#10)', async () => {
   const results: CheckResult[] = []
-  // Port 9 (discard) has no listener on a test machine, so the connection is refused.
-  await checkApp({ appPort: 9 }, (name, ok, detail) => { results.push({ name, ok, detail }) })
+  // A port that just had a listener and has none now, so the connection is refused.
+  const closed = createServer().listen(0, '127.0.0.1')
+  await once(closed, 'listening')
+  const appPort = (closed.address() as AddressInfo).port
+  await new Promise((done) => closed.close(done))
+  await checkApp({ appPort }, (name, ok, detail) => { results.push({ name, ok, detail }) })
   assert.deepEqual(results.map(({ name, ok }) => [name, ok]), [
     ['app: /devchat.json holds only the approved fields', false],
     ['app: /devchat.json reports the board reachable with epoch 1', false],
   ])
-  assert.match(results[0]?.detail ?? '', /^not answering/)
+  assert.match(results[0]?.detail ?? '', /^not answering \(fetch failed\)/)
 })

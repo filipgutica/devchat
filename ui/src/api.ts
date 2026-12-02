@@ -1,3 +1,4 @@
+import type { T3State } from '../../src/server/t3-port.ts'
 import type { UserWrite } from '../../src/shared/layout.ts'
 
 /** A board post as the UI route answers it; the fields the UI reads. */
@@ -19,7 +20,7 @@ export type NeedsYou = { open: ThreadSummary[]; answered: ThreadSummary[] }
 export type Tab = 'messages' | 'todos' | 'work'
 const tabChannel = { messages: 'msg', todos: 'todos', work: 'work' } as const satisfies Record<Tab, string>
 /** Whether the app's T3 token works, as `/devchat.json` says (§13): `off` while no coordinator is configured. */
-export type T3State = 'off' | 'connected' | 'not-connected' | 'mode-denied'
+export type { T3State }
 
 /** The host can't be reached: the network failed, or `tailscale serve` found no app behind it. */
 export class Unreachable extends Error {
