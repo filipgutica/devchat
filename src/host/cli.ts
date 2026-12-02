@@ -26,7 +26,7 @@ const usage = `usage: devchat-host <command> [options]
               [--board-port 4100] [--app-port 4101] [--allowlist <owner,...>]
               [--machine <name>=<T3 environment ID>]... [--push on|off]
               [--t3-origin http://127.0.0.1:<port>] [--t3-access <level>]
-              [--coordinator-project <id>] [--coordinator-model <slug>] [--summary-time <HH:MM>]
+              [--coordinator-project <id>] [--coordinator-model <instance>/<model>] [--summary-time <HH:MM>]
               [--node <path>] [--no-expose] [--dry-run]
               Without a flag, install keeps the installed value; an empty --allowlist or
               --machine clears it, and --t3-origin '' turns the T3 connection off. Levels:
