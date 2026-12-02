@@ -117,7 +117,8 @@ const reply = {
 // (refused `profile`); the schema checks only that each field fits a label value.
 
 // A work-lane todo (`work: 1`, release 3) comes from a repo the router keeps off the board (§5):
-// it names no `repo` and no `thread`, so nothing of that repo or its session reaches the board.
+// it names no `repo`, `thread`, or `machine` (so the app derives no `env`), so nothing of that repo,
+// its session, or the work machine reaches the board.
 const todoIntent = z.strictObject({
   ...base,
   ...provenance,
@@ -125,8 +126,8 @@ const todoIntent = z.strictObject({
   channel: z.literal(channels.todos),
   text,
   work: z.literal(1).optional(),
-}).refine((todo) => todo.work === undefined || (todo.repo === undefined && todo.thread === undefined),
-  'A work-lane todo has no repo and no thread')
+}).refine((todo) => todo.work === undefined || (todo.repo === undefined && todo.thread === undefined && todo.machine === undefined),
+  'A work-lane todo has no repo, thread, or machine')
 
 export const intentSchema = z.discriminatedUnion('kind', [
   todoIntent,

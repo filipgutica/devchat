@@ -340,6 +340,34 @@
       "refused": "invalid"
     },
     {
+      "name": "work-lane todo with a machine",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "work": 1,
+        "rid": "todo-work-4",
+        "machine": "laptop"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "work-lane todo with an env",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "work": 1,
+        "rid": "todo-work-5",
+        "env": "env-1"
+      },
+      "refused": "invalid"
+    },
+    {
       "name": "msg post: the coordinator's message root",
       "intent": {
         "v": 1,

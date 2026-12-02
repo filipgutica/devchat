@@ -25,7 +25,7 @@ A new root has `channel`. A reply has `root`, the target root's `rid`.
 
 | Kind | Target | Optional fields |
 | --- | --- | --- |
-| `todo` | `channel: "todos"` | `repo`, `machine`, `thread`; or, for a work-lane todo (release 3), `work: 1` with no `repo` and no `thread`. The app writes `work=1` on the root. |
+| `todo` | `channel: "todos"` | `repo`, `machine`, `thread`; or, for a work-lane todo (release 3), `work: 1` with no `repo`, `thread`, or `machine` (so the app derives no `env`). The app writes `work=1` on the root. |
 | `work` | `channel: "work"` | `repo`, `machine`, `thread`, `issue` |
 | `note` | `root` | `re`, `pr` as a URL |
 | `ask` | `root` | `re`, `block: 1` |
