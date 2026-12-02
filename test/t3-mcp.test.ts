@@ -63,6 +63,8 @@ async function startStub(t: TestContext) {
     archived: new Set<string>(),
     /** The next MCP request in a session gets this HTTP status and nothing else. */
     httpFail: 0,
+    /** The next initialize names the session with these `mcp-session-id` values, each a session the stub then serves. */
+    sessionIds: undefined as string[] | undefined,
     /**
      * The next send is performed, then T3 drops every session and the token, and answers 404, as its
      * pre-response hook can after the call ran: the client's new session then meets a 401.
@@ -84,7 +86,7 @@ async function startStub(t: TestContext) {
     tools: () => [...new Set(log.flatMap(({ method, tool }) => (method ? [tool ? `${method}:${tool}` : method] : [])))].sort(),
   }
 
-  const send = (response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
+  const send = (response: ServerResponse, status: number, body: unknown, headers: Record<string, string | string[]> = {}) => {
     const text = typeof body === 'string' ? body : JSON.stringify(body)
     stub.sent.push(text)
     response.writeHead(status, { 'content-type': 'application/json', ...headers }).end(text)
@@ -155,8 +157,11 @@ async function startStub(t: TestContext) {
     }
     if (message.method === 'initialize') {
       const id = `session-${sessions.size + 1}-${log.length}`
-      sessions.add(id)
-      return send(response, 200, { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'T3 Code', version: 'stub' } } }, { 'mcp-session-id': id })
+      const ids = stub.sessionIds ?? [id]
+      stub.sessionIds = undefined
+      // Each value, and the values joined as a client that reads one header would, is a session the stub serves.
+      for (const one of [...ids, ids.join(', ')]) sessions.add(one)
+      return send(response, 200, { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'T3 Code', version: 'stub' } } }, { 'mcp-session-id': ids.length === 1 ? ids[0] ?? id : ids })
     }
     if (typeof session !== 'string' || !sessions.has(session)) return send(response, stub.lostSession, { error: 'unknown session' })
     if (message.method === 'notifications/initialized') return void response.writeHead(202).end()
@@ -343,6 +348,20 @@ test('A send to an archived thread is a definite refusal: T3 refuses it before d
   await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'c' }), (error) => error instanceof T3Error && error.kind === 'uncertain')
 })
 
+test('An mcp-session-id sent twice, with a space or a character past ASCII, or over 1024 characters is refused, and no call goes out under it', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  for (const ids of [['session-a', 'session-b'], ['session a'], ['session-\u00e9'], ['s'.repeat(1025)]]) {
+    stub.sessionIds = ids
+    const calls = stub.log.length
+    await assert.rejects(client.read({ threadId: 'thread-1', limit: 1 }), (error) => error instanceof T3Error && error.message === 'T3 sent an MCP session ID devchat does not accept', ids.join(' | ').slice(0, 40))
+    assert.deepEqual(stub.log.slice(calls).map(({ method }) => method), ['initialize'], 'nothing after the initialize')
+  }
+  // A well-formed one is used.
+  stub.sessionIds = ['S-1024'.padEnd(1024, '~')]
+  await assert.rejects(client.read({ threadId: 'thread-1', limit: 1 }), (error) => error instanceof T3Error && error.message === 'T3 refused the call: the thread does not exist')
+})
+
 test('An expired token or one for another origin or level is never sent; the reminder is due from 3 days before expiry', async (t) => {
   const clock = { now: new Date('2026-12-02T12:00:00Z') }
   const { stub, client, tokenFile, saved } = await startClient(t, { now: () => clock.now })
@@ -428,7 +447,7 @@ test('T3 on port 80 writes iss without the port: the client compares origins in 
     const target = new URL(url)
     target.port = stubPort
     const sent = request(target, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, signal }, (response) => resolve({
-      status: response.statusCode ?? 0, header: (name) => [response.headers[name]].flat()[0], body: response, close: () => response.destroy(),
+      status: response.statusCode ?? 0, headers: (name) => response.headersDistinct[name] ?? [], body: response, close: () => response.destroy(),
     }))
     sent.on('error', reject)
     sent.end(body)

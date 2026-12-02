@@ -52,8 +52,11 @@ function afterLostSession(error: unknown) {
 const definite = (message: string, state?: T3Status['state']) => new T3Error(message, { kind: 'definite', ...(state ? { state } : {}) })
 const uncertain = (message: string) => new T3Error(message, { kind: 'uncertain' })
 
-/** One HTTP answer, as the client reads it: its status, a header, and its body's bytes, which `close` stops. */
-type T3Answer = { status: number; header: (name: string) => string | undefined; body: AsyncIterable<Uint8Array>; close: () => void }
+/**
+ * One HTTP answer, as the client reads it: its status, each value a header came with (a header sent
+ * twice has two, never joined), and its body's bytes, which `close` stops.
+ */
+type T3Answer = { status: number; headers: (name: string) => string[]; body: AsyncIterable<Uint8Array>; close: () => void }
 /** Posts `body` and answers once the headers arrive; `signal` ends the request, answer included. Tests pass a fake. */
 type T3Post = (url: string, headers: Record<string, string>, body: string, signal: AbortSignal) => Promise<T3Answer>
 
@@ -68,7 +71,7 @@ const postDirect: T3Post = (url, headers, body, signal) => new Promise((resolve,
   const sent = httpRequest(url, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, agent: direct, signal }, (response) => {
     resolve({
       status: response.statusCode ?? 0,
-      header: (name) => [response.headers[name]].flat()[0],
+      headers: (name) => response.headersDistinct[name] ?? [],
       body: response,
       close: () => response.destroy(),
     })
@@ -201,7 +204,7 @@ function rpcMessage(text: string, id: number) {
 async function readAnswer(answer: T3Answer, id: number) {
   const tooLarge = () => uncertain('T3 sent an answer too large to read')
   try {
-    if (!answer.header('content-type')?.startsWith('text/event-stream')) {
+    if (!answer.headers('content-type')[0]?.startsWith('text/event-stream')) {
       const message = rpcMessage(await readText(answer, maxAnswer, tooLarge), id)
       if (message) return message
       throw uncertain('T3 sent an answer devchat cannot read')
@@ -330,7 +333,10 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
   /** A new MCP session: `initialize`, then `notifications/initialized`. T3 names the session in a header. */
   async function initialize(token: TokenFile) {
     const { response } = await request(token, null, 'initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'devchat', version } })
-    const sessionId = response.header('mcp-session-id') ?? null
+    // One visible-ASCII value, as MCP defines it, or none: a session ID goes back to T3 in a header.
+    const ids = response.headers('mcp-session-id')
+    const [sessionId = null] = ids
+    if (ids.length > 1 || (sessionId !== null && !/^[\x21-\x7e]{1,1024}$/.test(sessionId))) throw definite('T3 sent an MCP session ID devchat does not accept')
     await request(token, sessionId, 'notifications/initialized', {}, true)
     return sessionId
   }
