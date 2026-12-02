@@ -194,7 +194,8 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
     created: today,
     guard,
   })
-  const moved = async () => ({ outcome: 'refused', refused: 'stale', message: `${rid} changed since this edit wrote it`, record: await reread(port, channel, rid, 'edit') }) as const
+  // The replacement as it is now, or the edited record when it is no longer a record (a client deleted or relabeled it).
+  const moved = async () => ({ outcome: 'refused', refused: 'stale', message: `${rid} changed since this edit wrote it`, record: await guideRecord(port, channel, rid) ?? edited }) as const
   if (result.outcome === 'unchanged') {
     // Both writes landed. The replacement must still be as this request left it.
     const intact = existing !== null && existing.labels.state === 'active' && existing.labels.edit === write.rid && existing.labels.act === recorded?.[2]
@@ -210,7 +211,11 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
   }
   // The replacement's `act` once this request's write to it lands (or landed, on a retry).
   const act = result.post?.labels.act ?? result.activate?.set?.act ?? existing?.labels.act
-  if (recorded ? act !== recorded[2] : existing?.labels.edit === write.rid || act === undefined) return moved()
+  // A retry goes on only toward the act its receipt holds. A first attempt finds no record this
+  // request wrote: one with `edit=<request ID>` and no receipt was not written in this order.
+  const retryMoved = recorded !== null && act !== recorded[2]
+  const writtenWithoutReceipt = recorded === null && existing?.labels.edit === write.rid
+  if (retryMoved || writtenWithoutReceipt || act === undefined) return moved()
   if (!recorded) await port.reply(edited.message.id, { id: `app:${write.rid}`, text: editReceiptText(rid, act!), labels: { kind: 'guide-edit' } })
   const stale = async () => ({ outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record: await reread(port, channel, target, 'edit') }) as const
   if (result.post) {

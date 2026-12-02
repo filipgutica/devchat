@@ -1302,6 +1302,29 @@ test('A retry of an edit that landed is stale once its replacement moved; while 
   assert.deepEqual([receipt.text, receipt.labels], [`Edited to ${b} at act 1.`, { kind: 'guide-edit' }])
 })
 
+test('A retry of an interrupted edit whose replacement is no longer a record is stale, and posts no new one', async (t) => {
+  const race = labelRace()
+  const host = await startGuideHost(t, { readBoard: race.openBoard })
+  const c = guideFixture.capture.edits.find(({ name }) => name.includes('active inferred record'))!
+  const channel = c.edited.channel
+  const a = c.edited.labels.rid!
+  const b = c.result.rid!
+  await host.postRecord(channel, 'Edited record.', c.edited.labels)
+  const replacement = await host.postRecord(channel, c.existing!.text, c.existing!.labels)
+  // The edit posts its receipt (B at act 2), then stops on its activation of B.
+  const body = { kind: 'guide-edit', rid: uiRid(), channel, target: a, act: c.request.act, text: c.text }
+  race.next(async () => { throw new Error('the app stopped before the activation') })
+  assert.equal((await host.write(body)).status, 500)
+  // The client deletes its own B; the browser retries.
+  const deleted = await host.asClient(`/messages/${replacement.id}/delete`, { method: 'POST', body: {} })
+  assert.equal(deleted.status, 200, deleted.body)
+  const retry = await host.write(body)
+  assert.equal(retry.status, 409, JSON.stringify(retry.json()))
+  assert.equal(retry.json<GuideWriteBody>().refused, 'stale')
+  assert.deepEqual(await host.labelsOf(channel, a), c.edited.labels)
+  assert.deepEqual(await host.roots(channel, b), [])
+})
+
 test('A retry of an edit that stopped after its receipt writes the edit, once', async (t) => {
   const host = await startGuideHost(t)
   const [edit] = guideFixture.capture.edits
