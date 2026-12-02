@@ -482,6 +482,44 @@
       "reason": "other-thread"
     },
     {
+      "name": "a record the bridge could not deliver (undeliverable=to-missing): only its gone to thread could verify it",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-yesterday",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "undeliverable": "to-missing"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "other-thread"
+    },
+    {
       "name": "the caller runs outside a T3 thread",
       "posts": [
         {

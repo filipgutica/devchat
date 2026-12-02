@@ -37,10 +37,13 @@ export type T3Port = {
 export class T3Error extends Error {
   readonly kind: 'definite' | 'uncertain'
   readonly state: T3Status['state'] | undefined
-  constructor(message: string, { kind, state }: { kind: T3Error['kind']; state?: T3Status['state'] }) {
+  /** `thread-missing`: T3 answered that the thread does not exist, a definite failure that a retry cannot fix. */
+  readonly reason: 'thread-missing' | undefined
+  constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: 'thread-missing' }) {
     super(message)
     this.name = 'T3Error'
     this.kind = kind
     this.state = state
+    this.reason = reason
   }
 }

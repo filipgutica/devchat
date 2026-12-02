@@ -383,3 +383,54 @@ for (const [name, offset] of [['a stale message from before the attempt', -60_00
     assert.equal(host.fake.accepted.send, fwd === undefined ? 0 : 1, `fwd=${fwd}, sends=${host.fake.accepted.send}`)
   })
 }
+
+test('A record whose to thread is gone, as a read confirms, is marked undeliverable=to-missing, and later deliveries go on', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const yesterday = await host.coordinatorThread('2026-12-02')
+  await host.submit(...askedWork)
+  // A timeout never proves the thread gone.
+  host.fake.failNext({ kind: 'lost' })
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Sent before the thread went.' })
+  await host.bridge().run()
+  assert.equal((await host.records())[0]?.undeliverable, undefined)
+
+  await host.write({ kind: 'msg', rid: ui(2), text: 'Its thread is gone.' })
+  host.fake.removeThread(yesterday)
+  await host.bridge().run()
+  const [, gone] = await host.records()
+  assert.equal(gone?.rid, ui(2))
+  assert.equal(gone?.to, yesterday, 'the record keeps its to')
+  assert.equal(gone?.undeliverable, 'to-missing')
+  assert.equal((await host.posted(ui(2))).labels.fwd, undefined)
+
+  // The next day: a new message goes to that day's thread; the dead record is not written again.
+  host.clock.now = new Date(host.clock.now.getTime() + day)
+  await host.write({ kind: 'answer', rid: ui(3), root: ui(2), text: 'A reply in the same thread.' })
+  await host.bridge().run()
+  const records = await host.records()
+  assert.deepEqual(records.map(({ rid }) => rid), [ui(1), ui(2), ui(3)])
+  assert.ok((await host.posted(ui(3))).labels.fwd)
+  assert.equal(records[1]?.undeliverable, 'to-missing')
+})
+
+test('A definite failure in one thread holds only that thread: its later reply waits, another thread goes, and both arrive in order next run', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.submit(...askedWork)
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'First in the work thread.' },
+    { kind: 'answer', rid: ui(2), root: 'work-1', text: 'Second in the work thread.' },
+    { kind: 'msg', rid: ui(3), text: 'Another thread.' },
+  )
+  // A tool error: definite, and the thread is still there.
+  host.fake.failNext({ kind: 'definite' })
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(to), [ui(3)])
+  assert.equal((await host.records()).find(({ rid }) => rid === ui(1))?.undeliverable, undefined)
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(to), [ui(3), ui(1), ui(2)])
+  await host.bridge().run()
+  assert.equal(host.fake.accepted.send, 3)
+})

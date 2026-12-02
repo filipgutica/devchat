@@ -12,13 +12,16 @@ import { channelPages, findOwn, readWholeThread, setLabelsUnlessDeleted, withDig
 const messageChannels = [channels.work, channels.msg] as const
 
 /**
- * The bridge's own state, beside the writer's: the `epoch` it ran under, a Board read cursor per
- * message channel up to which every post is forwarded or not a message, and each delivery it sent
- * without knowing T3's answer (`attempts`, by delivery ID, with the time just before the send).
+ * The bridge's own state, beside the writer's: the `epoch` it ran under; a Board read cursor per
+ * message channel up to which every post is settled or `pending`; the messages a definite failure
+ * left to retry, in log order, with the Board ID of their root (`pending`); and each delivery it
+ * sent without knowing T3's answer (`attempts`, by delivery ID, with the time just before the send
+ * and the attempt key the envelope carries).
  */
 const bridgeStateSchema = z.object({
   epoch: z.string().nullable(),
   cursor: z.record(z.string(), z.string()),
+  pending: z.array(z.object({ rid: z.string(), root: z.string() })).default([]),
   attempts: z.record(z.string(), z.object({ at: z.iso.datetime(), key: attemptKey })),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
@@ -124,7 +127,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     if (existing) {
       const { to } = existing.labels
       const usable = !existing.deleted && existing.channel === channels.out && existing.re === null && to !== undefined
-      return usable ? { id: existing.id, to } : null
+      return usable ? { id: existing.id, to, undeliverable: existing.labels.undeliverable !== undefined } : null
     }
     const date = localDate(now())
     const to = await coordinatorThread(date)
@@ -141,45 +144,96 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       ...Object.fromEntries(Object.entries({ repo, machine, env, thread, dest }).filter(([, value]) => value !== undefined)),
     })
     const posted = await port.post(channel, withDigest(record))
-    return { id: posted.id, to }
+    return { id: posted.id, to, undeliverable: false }
   }
 
-  /** Forwards one post if it is a message not yet forwarded. A T3 failure throws, so the run stops before it. */
-  async function deliver(port: BoardPort, state: BridgeState, message: MessageView) {
-    const { labels } = message
-    const isMessage = message.re === null ? message.channel === channels.msg : labels.kind === 'answer'
-    if (message.deleted || labels.by !== 'user' || labels.fwd !== undefined || !isMessage || labels.rid === undefined) return
-    const id = labels.rid
+  /** Whether `message` may be a message to the coordinator, from its own labels alone. */
+  const isCandidate = (message: MessageView) => !message.deleted && message.labels.by === 'user'
+    && message.labels.fwd === undefined && message.labels.rid !== undefined
+    && (message.re === null ? message.channel === channels.msg : message.labels.kind === 'answer')
+
+  /**
+   * Whether T3 confirms the thread is gone: a read that answers `thread-missing`. Any other
+   * failure, a timeout among them, proves nothing; a connection failure ends the run.
+   */
+  async function threadMissing(threadId: string) {
+    try {
+      await t3.read({ threadId, limit: 1 })
+      return false
+    } catch (error) {
+      if (!(error instanceof T3Error) || error.state) throw error
+      return error.reason === 'thread-missing'
+    }
+  }
+
+  /**
+   * Forwards one post if it is a message not yet forwarded. `settled`: forwarded, not a message, or
+   * never deliverable. `retry`: a definite failure that a later run retries; later messages of its
+   * thread wait for it. A connection failure throws, so the run stops before the message.
+   */
+  async function deliver(port: BoardPort, state: BridgeState, message: MessageView): Promise<'settled' | 'retry'> {
+    if (!isCandidate(message)) return 'settled'
+    const id = message.labels.rid ?? ''
     // The thread as it is now: the page above may predate a deletion. A message that is gone, whose
     // root is gone, or whose bound question is no live question in its thread cannot pass `verify`.
     const { root, replies } = await readWholeThread(port, message.re ?? message.id)
     const shown = message.re === null ? root : replies.find((reply) => reply.id === message.id)
     const asked = shown?.labels.re === undefined
       || replies.some((reply) => !reply.deleted && reply.labels.rid === shown.labels.re && reply.labels.kind === 'ask')
-    if (root.deleted || !shown || shown.deleted || !asked) return
+    if (root.deleted || !shown || shown.deleted || shown.labels.fwd !== undefined || !asked) return 'settled'
     const record = await recordFor(port, id, shown, root)
-    if (!record) return void console.error(`devchat: bridge: out:${id} is not a record the app can use; message ${id} is not forwarded`)
+    if (!record) {
+      console.error(`devchat: bridge: out:${id} is not a record the app can use; message ${id} is not forwarded`)
+      return 'settled'
+    }
+    if (record.undeliverable) return 'settled'
     const { to } = record
     const mark = async () => {
       await setLabelsUnlessDeleted(port, message.id, { set: { fwd: to } })
       delete state.attempts[id]
       await writeBridgeState(stateFile, state)
+      return 'settled' as const
+    }
+    // The record keeps its `to` and is never written again: only a read that confirms the thread is
+    // gone marks it, so a later run skips it and the thread's later messages go on.
+    const gone = async () => {
+      await port.setLabels(record.id, { set: { undeliverable: 'to-missing' } })
+      delete state.attempts[id]
+      await writeBridgeState(stateFile, state)
+      console.error(`devchat: bridge: the coordinator thread of out:${id} is gone; it is not delivered`)
+      return 'settled' as const
+    }
+    /** What a T3 failure other than a lost connection means for this message. */
+    const failed = async (error: unknown) => {
+      if (!(error instanceof T3Error) || error.state) throw error
+      if (error.kind === 'definite' && await threadMissing(to)) return gone()
+      console.error(`devchat: bridge: T3 ${error.kind === 'definite' ? 'refused' : 'did not answer'} out:${id}; retrying next run: ${error.message}`)
+      return 'retry' as const
     }
 
     // Uncertain: an earlier send may have reached T3. A read that fails holds the message.
     const attempt = state.attempts[id]
-    if (attempt && await sentSince(to, attempt)) return mark()
+    if (attempt) {
+      let found: boolean
+      try {
+        found = await sentSince(to, attempt)
+      } catch (error) {
+        return failed(error)
+      }
+      if (found) return mark()
+    }
     const key = randomBytes(16).toString('hex')
     state.attempts[id] = { at: now().toISOString(), key }
     await writeBridgeState(stateFile, state)
     try {
       await t3.send({ threadId: to, message: envelope({ id, key, message: shown, root, replies }), clientRequestId: id })
     } catch (error) {
+      // A definite failure sent nothing; a lost answer keeps its attempt for reconciliation.
       if (error instanceof T3Error && error.kind === 'definite') {
         delete state.attempts[id]
         await writeBridgeState(stateFile, state)
       }
-      throw error
+      return failed(error)
     }
     // A send that went through proves the connection; the status check's `expiresAt` still holds.
     if (status.state !== 'connected') status = { state: 'connected' }
@@ -189,7 +243,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   /**
    * One run. On first enable, with no state or under a new `epoch`, the cursor starts at each
    * channel's head: nothing older is forwarded, so release 1 replies get no record and pending
-   * roots stay pending. A T3 failure stops the run and keeps the cursor before the message.
+   * roots stay pending. Then the messages a definite failure left, then the posts after the cursor,
+   * in log order. A message that must be retried holds the later messages of its own thread, which
+   * wait behind it in `pending`, so two replies to one root arrive in order; other threads go on.
+   * A connection failure stops the run and keeps the cursor before the message.
    */
   async function run() {
     const port = createBoardPort(openBoard())
@@ -198,16 +255,29 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     if (state === null || state.epoch !== epoch) {
       const cursor: Record<string, string> = {}
       for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
-      state = { epoch, cursor, attempts: {} }
+      state = { epoch, cursor, pending: [], attempts: {} }
       await writeBridgeState(stateFile, state)
     }
     try {
       status = await t3.status()
       if (status.state !== 'connected') return
+      const held = new Set<string>()
+      for (const item of [...state.pending]) {
+        if (held.has(item.root)) continue
+        const message = await findOwn(port, `app:${item.rid}`)
+        if (message && await deliver(port, state, message) === 'retry') held.add(item.root)
+        else state.pending = state.pending.filter((other) => other !== item)
+        await writeBridgeState(stateFile, state)
+      }
       for (const channel of messageChannels) {
         for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
           for (const message of page.messages) {
-            await deliver(port, state, message)
+            const root = message.re ?? message.id
+            const waits = held.has(root) && isCandidate(message)
+            if (waits || await deliver(port, state, message) === 'retry') {
+              held.add(root)
+              state.pending.push({ rid: message.labels.rid ?? '', root })
+            }
             state.cursor[channel] = message.id
             await writeBridgeState(stateFile, state)
           }

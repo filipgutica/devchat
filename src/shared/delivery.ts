@@ -54,6 +54,8 @@ export const deliveryLabelsSchema = z.strictObject({
   ...routing,
   done: z.literal('1').optional(),
   fwd: labelValue.optional(),
+  /** Set by the bridge only when a read confirms the `to` thread is gone; the record keeps its `to`. */
+  undeliverable: z.literal('to-missing').optional(),
   digest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).refine(({ kind, src, root, re }) => (kind === 'summary'
   ? src === undefined && root === undefined && re === undefined
@@ -61,7 +63,7 @@ export const deliveryLabelsSchema = z.strictObject({
 'A summary has no src, root, or re; an order or answer has src and root, and only an answer has re')
 export type DeliveryLabels = z.infer<typeof deliveryLabelsSchema>
 
-export type DeliveryInput = Omit<DeliveryLabels, 'rid' | 'done' | 'fwd' | 'digest'> & { id: string }
+export type DeliveryInput = Omit<DeliveryLabels, 'rid' | 'done' | 'fwd' | 'digest' | 'undeliverable'> & { id: string }
 
 /** The record the app posts for a delivery: its client ID, channel, text, and labels. */
 export function deliveryRecord({ id, ...labels }: DeliveryInput) {

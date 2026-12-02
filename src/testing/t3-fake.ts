@@ -23,13 +23,14 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     if (always) return { kind: 'definite', state: always }
     return next.shift() ?? null
   }
+  const missing = (threadId: string) => new T3Error(`no thread ${threadId}`, { kind: 'definite', reason: 'thread-missing' })
   const thrown = (failed: Failure) => (failed.kind === 'lost'
     ? new T3Error('the answer was lost', { kind: 'uncertain' })
     : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) }))
 
   function add(threadId: string, role: T3Message['role'], text: string) {
     const list = threads.get(threadId)
-    if (!list) throw new T3Error(`no thread ${threadId}`, { kind: 'definite' })
+    if (!list) throw missing(threadId)
     position += 1
     const message = { id: `m${position}`, position, role, text, createdAt: now().toISOString() }
     list.push(message)
@@ -76,7 +77,9 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
       calls.read += 1
       const failed = failure()
       if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
-      const list = (threads.get(threadId) ?? []).filter((message) => beforePosition === undefined || message.position < beforePosition)
+      const all = threads.get(threadId)
+      if (!all) throw missing(threadId)
+      const list = all.filter((message) => beforePosition === undefined || message.position < beforePosition)
       return { messages: list.slice(-Math.min(limit, pageSize)) }
     },
     async status() {
@@ -98,6 +101,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     failNext: (...failures: Failure[]) => { next.push(...failures) },
     /** Every call fails with this state until `failAll(null)`. */
     failAll: (state: T3Status['state'] | null) => { always = state },
+    /** Deletes a thread: a send to it or a read of it fails as `thread-missing`. */
+    removeThread: (threadId: string) => { threads.delete(threadId) },
     /** A new token session: `clientRequestId`s seen before no longer dedupe. */
     changeNamespace: () => { namespace += 1 },
   }
