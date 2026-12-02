@@ -17,7 +17,7 @@ import {
   blockFlags, boardUrl, defaultPorts, describeLists, hostPaths, installSettingsSchema, listFlags, mergeSettings, readSettings, rootFileProblems,
   settingsSchema, unitNames, type InstallSettings,
 } from './settings.ts'
-import { verifyHost } from './verify.ts'
+import { inactiveApp, unitState, verifyHost } from './verify.ts'
 
 const usage = `usage: devchat-host <command> [options]
 
@@ -165,10 +165,7 @@ function tailscale(...args: string[]) {
 const appInfo = z.object({ board: z.object({ reachable: z.boolean() }) }).passthrough()
 
 async function status(appPort: number, waitSeconds: number) {
-  for (const unit of [unitNames.board, unitNames.app, unitNames.exportTimer]) {
-    const state = spawnSync('systemctl', ['is-active', unit], { encoding: 'utf8' }).stdout.trim() || 'unknown'
-    console.log(`${unit}: ${state}`)
-  }
+  for (const unit of [unitNames.board, unitNames.app, unitNames.exportTimer]) console.log(`${unit}: ${unitState(unit)}`)
   const deadline = Date.now() + waitSeconds * 1000
   while (true) {
     let line: string
@@ -183,7 +180,11 @@ async function status(appPort: number, waitSeconds: number) {
     }
     if (ready || Date.now() > deadline) {
       console.log(line)
-      return ready ? 0 : 1
+      // Checked last, so a waited-for start counts: an app that answers but whose unit is not active
+      // (run by hand, say) still fails, since systemd would not restart it.
+      const problem = inactiveApp(unitState(unitNames.app))
+      if (problem) console.log(problem)
+      return ready && !problem ? 0 : 1
     }
     await sleep(1_000)
   }

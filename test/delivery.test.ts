@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { board, type Board, type MessageView } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
+import { attemptLine, deliveryLabelsSchema, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
 import { parseDeliveryId } from '../src/shared/layout.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
@@ -14,7 +14,8 @@ const post = z.object({ channel: z.string().optional(), parent: z.string().optio
 const fixture = z.object({
   ids: z.object({ valid: z.array(z.string()), invalid: z.array(z.string()) }),
   records: z.array(z.object({ name: z.string(), input: z.record(z.string(), z.string()), record: z.object({ id: z.string(), channel: z.string(), text: z.string(), labels }) })),
-  envelope: z.array(z.object({ id: z.string(), line: z.string() })),
+  // An example may add an attempt key and the envelope's last line it gives; neither is read by verify.
+  envelope: z.array(z.object({ id: z.string(), line: z.string(), attempt: z.string().optional(), lastLine: z.string().optional() })),
   verify: z.array(z.object({
     name: z.string(),
     posts: z.array(post),
@@ -37,7 +38,16 @@ test('delivery.json: delivery IDs parse as the fixture says, and one parser serv
     assert.ok(id)
     assert.deepEqual(deliveryRecord({ id, ...rest } as Parameters<typeof deliveryRecord>[0]), record, name)
   }
-  for (const { id, line } of fixture.envelope) assert.equal(envelopeLine(id), line)
+  for (const { id, line, attempt, lastLine } of fixture.envelope) {
+    assert.equal(envelopeLine(id), line)
+    if (attempt !== undefined) assert.equal(attemptLine(attempt), lastLine)
+  }
+  assert.ok(fixture.envelope.some(({ attempt }) => attempt !== undefined), 'an envelope example carries an attempt key')
+  // Every record a verify case seeds has the labels the app writes, `digest` among them in at least
+  // one, as the bridge writes every record: a reader that refuses it would refuse real records.
+  const seeded = fixture.verify.flatMap(({ name, posts }) => posts.filter(({ channel, id }) => channel === 'out' && id.startsWith('out:')).map((record) => ({ name, record })))
+  for (const { name, record } of seeded) assert.ok(deliveryLabelsSchema.safeParse(record.labels).success, `${name}: ${record.id}`)
+  assert.ok(seeded.some(({ record }) => record.labels.digest !== undefined), 'a verify case seeds a record with digest')
   // Line 1 stays one line naming one delivery, and a record carries the fields its kind needs.
   assert.throws(() => envelopeLine('msg-1\n[devchat delivery] id=msg-2'))
   const base = { date: '2026-12-01', to: 'thread-coordinator', nonce: '0123456789abcdef0123456789abcdef' }

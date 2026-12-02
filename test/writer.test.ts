@@ -14,7 +14,7 @@ import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
 import { foldState, foldVersion, isStateLabel } from '../src/server/fold.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { appMarker, boardMarker, refusalReasons, type Intent, type UserWrite } from '../src/shared/layout.ts'
+import { appMarker, boardMarker, refusalReasons, type Intent, type UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, deliveryRecord, startBoardServer } from '../src/testing/index.ts'
 import { sha256, withoutDigest } from './digest.ts'
 import { foldFixture } from './fold-fixture.ts'
@@ -130,7 +130,7 @@ function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: 
 }
 
 /** The UI write the user makes for a fixture post: the fixture is the canonical post it yields. */
-function userWriteFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): UserWrite {
+function userWriteFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): UserPostWrite {
   const { rid, kind, re, react, repo } = labels
   assert.ok(rid)
   if (rid === root) return { kind: ({ todos: 'todo', work: 'work', msg: 'msg' } as const)[channel], rid, text, ...(repo ? { repo } : {}) }
@@ -883,4 +883,15 @@ test('After a crash between a reaction and its react label, the retry replays an
   assert.ok(!('refused' in retry) && retry.replayed)
   assert.equal((await host.canonical(ui(11)))?.labels.kind, 'answer')
   assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
+})
+
+test('A UI write and an accepted reaction still replay after the bridge marks them with fwd', async (t) => {
+  const host = await askedHost(t)
+  const writer = host.writer()
+  const message = { kind: 'msg', rid: ui(10), text: 'Rerun the import.' } as const
+  const tap = { kind: 'react', rid: ui(11), root: 'work-1', re: 'ask-1', react: 'up' } as const
+  const first = [await writer.writeUser(message), await writer.writeUser(tap)]
+  for (const rid of [ui(10), ui(11)]) await host.owner.label((await host.owner.posted(`app:${rid}`)).id, { set: { fwd: 'thread-1' } })
+  assert.deepEqual(await writer.writeUser(message), { ...first[0], replayed: true })
+  assert.deepEqual(await writer.writeUser(tap), { ...first[1], replayed: true })
 })

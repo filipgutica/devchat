@@ -1,3 +1,5 @@
+import type { DeliveryState } from '../../src/shared/delivery.ts'
+import type { T3State } from '../../src/server/t3-port.ts'
 import type { UserWrite } from '../../src/shared/layout.ts'
 
 /** A board post as the UI route answers it; the fields the UI reads. */
@@ -15,7 +17,13 @@ export type Message = {
 export type ThreadSummary = { message: Message; replies: number; last: Message | null; turn?: Message | null }
 export type Thread = { root: Message; replies: Message[] }
 export type NeedsYou = { open: ThreadSummary[]; answered: ThreadSummary[] }
-export type Tab = 'todos' | 'work'
+/** A channel's tabs, each a board channel: Messages lists `msg`. */
+export type Tab = 'messages' | 'todos' | 'work'
+const tabChannel = { messages: 'msg', todos: 'todos', work: 'work' } as const satisfies Record<Tab, string>
+/** Whether the app's T3 token works, as `/devchat.json` says (§13): `off` while no coordinator is configured. */
+export type { T3State }
+/** Where a delivery the bridge took up stands (`GET /api/ui/deliveries`, docs/layout.md "UI route"). */
+export type { DeliveryState }
 
 /** The host can't be reached: the network failed, or `tailscale serve` found no app behind it. */
 export class Unreachable extends Error {
@@ -68,6 +76,37 @@ export async function readThread(rid: string): Promise<Thread | null> {
   }
 }
 
+/** The app's T3 state from `/devchat.json`, which the app serves beside the UI route. */
+export async function readT3State(): Promise<T3State> {
+  let response: Response
+  try {
+    response = await fetch('/devchat.json', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+  } catch {
+    throw new Unreachable()
+  }
+  if (isUnreachable(response.status)) throw new Unreachable()
+  if (!response.ok) throw new ReadError(response.status, `devchat refused a read (${response.status}): ${await errorText(response)}`)
+  const body: unknown = await response.json()
+  const state = typeof body === 'object' && body !== null && 't3' in body && typeof body.t3 === 'object' && body.t3 !== null && 'state' in body.t3 ? body.t3.state : undefined
+  return state === 'connected' || state === 'not-connected' || state === 'mode-denied' ? state : 'off'
+}
+
+/** The most messages one deliveries read asks about, as the UI route allows. */
+export const maxDeliveries = 50
+
+/**
+ * Each delivery's state by message rid, for the messages the bridge took up (the others are
+ * absent), and how many Send again requests the bridge has sent for each held one.
+ */
+export type DeliveryRead = { deliveries: Record<string, DeliveryState>; resends: Record<string, number> }
+
+export async function readDeliveries(rids: string[]): Promise<DeliveryRead> {
+  if (rids.length === 0) return { deliveries: {}, resends: {} }
+  const query = new URLSearchParams(rids.slice(0, maxDeliveries).map((rid) => ['rid', rid]))
+  const body = await read<Partial<DeliveryRead>>(`deliveries?${query}`)
+  return { deliveries: body.deliveries ?? {}, resends: body.resends ?? {} }
+}
+
 /** Up to this many pages of a channel list, 50 threads each. */
 const maxPages = 10
 
@@ -79,7 +118,7 @@ export async function readChannel({ tab, repo, resolved }: { tab: Tab; repo: str
   const threads: ThreadSummary[] = []
   let before: string | null = null
   for (let page = 0; page < maxPages; page++) {
-    const query = new URLSearchParams({ channel: tab })
+    const query = new URLSearchParams({ channel: tabChannel[tab] })
     if (repo) query.set('repo', repo)
     if (resolved) query.set('resolved', '1')
     if (before) query.set('before', before)
@@ -117,7 +156,8 @@ export function newRid() {
  * as a network failure, a 503, or another server error, leaves the outcome unknown.
  */
 export type WriteOutcome =
-  | { ok: true }
+  /** `state` is what the app says came of it, such as `used` for a Send again already sent. */
+  | { ok: true; state?: string }
   | { ok: false; settled: boolean; message: string }
 
 /** The answers that refuse a body for good: an invalid write, a rid conflict, or the text guard. */
@@ -130,6 +170,8 @@ const refusals: Record<string, string> = {
   re: 'Not saved: the question changed while you wrote. Read the new question, then send again.',
   root: 'Not saved: this thread is no longer on the board.',
   invalid: 'Not saved: the board refused this text.',
+  delivery: 'Not sent again: this message is no longer waiting to be sent again.',
+  stop: 'Not stopped: T3 is no longer refusing this message.',
 }
 
 /** Sends one UI write (§12, docs/layout.md "UI route"). The browser adds `Origin` and `Sec-Fetch-Site`. */
@@ -146,7 +188,11 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
   } catch {
     return { ok: false, settled: false, message: `Not sent: devchat can't be reached. ${kept} is kept; retry when it's back.` }
   }
-  if (response.status === 200 || response.status === 201) return { ok: true }
+  if (response.status === 200 || response.status === 201) {
+    const body: unknown = await response.json().catch(() => null)
+    const state = typeof body === 'object' && body !== null && 'state' in body && typeof body.state === 'string' ? body.state : undefined
+    return { ok: true, ...(state ? { state } : {}) }
+  }
   if (response.status === 503) {
     return { ok: false, settled: false, message: `Not sent: devchat's text guard isn't loaded, so it refuses every write until the host is fixed. ${kept} is kept; retry then.` }
   }
@@ -158,7 +204,9 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
     const why = reason.detail ? ` (${reason.detail})` : ''
     return { ok: false, settled: true, message: `Not saved: the text guard refused this text${why}. Remove that part and send again.` }
   }
-  const message = (reason.refused && refusals[reason.refused]) ?? `Not saved: devchat refused this write (${response.status}).`
+  // A Stop trying the bridge refuses is not a Send again: its own words.
+  const refused = body.kind === 'stop' && reason.refused === 'delivery' ? 'stop' : reason.refused
+  const message = (refused && refusals[refused]) ?? `Not saved: devchat refused this write (${response.status}).`
   return { ok: false, settled: settles.has(response.status), message }
 }
 

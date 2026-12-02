@@ -17,6 +17,16 @@ export const deliveryText = (id: string, kind: DeliveryKind) => (kind === 'summa
 /** Line 1 of the envelope the bridge sends; the only line of it that is contract. */
 export const envelopeLine = (id: string) => `[devchat delivery] id=${deliveryId.parse(id)}`
 
+/** A send's attempt key: 32 lowercase hex characters the bridge makes before each send. */
+export const attemptKey = z.string().regex(/^[0-9a-f]{32}$/)
+
+/**
+ * The envelope's last line: the attempt key, by which the bridge finds its own send in the `to`
+ * thread after an answer was lost. It is not a secret and grants nothing: `verify` and `ack` never
+ * read it.
+ */
+export const attemptLine = (key: string) => `devchat-attempt: ${attemptKey.parse(key)}`
+
 const routing = {
   repo: labelValue.optional(),
   machine: labelValue.optional(),
@@ -44,6 +54,16 @@ export const deliveryLabelsSchema = z.strictObject({
   ...routing,
   done: z.literal('1').optional(),
   fwd: labelValue.optional(),
+  /**
+   * `to-missing`: set by the bridge only when a read confirms the `to` thread is gone. `given-up`:
+   * the user chose Stop trying while T3 refused every send. Either way the record keeps its `to`.
+   */
+  undeliverable: z.enum(['to-missing', 'given-up']).optional(),
+  /**
+   * Set with `undeliverable`, in the same update, when T3 may have taken a try first: the delivery
+   * could not be confirmed either way. A reader ignores it.
+   */
+  unconfirmed: z.literal('1').optional(),
   digest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).refine(({ kind, src, root, re }) => (kind === 'summary'
   ? src === undefined && root === undefined && re === undefined
@@ -51,7 +71,7 @@ export const deliveryLabelsSchema = z.strictObject({
 'A summary has no src, root, or re; an order or answer has src and root, and only an answer has re')
 export type DeliveryLabels = z.infer<typeof deliveryLabelsSchema>
 
-export type DeliveryInput = Omit<DeliveryLabels, 'rid' | 'done' | 'fwd' | 'digest'> & { id: string }
+export type DeliveryInput = Omit<DeliveryLabels, 'rid' | 'done' | 'fwd' | 'digest' | 'undeliverable' | 'unconfirmed'> & { id: string }
 
 /** The record the app posts for a delivery: its client ID, channel, text, and labels. */
 export function deliveryRecord({ id, ...labels }: DeliveryInput) {
@@ -59,3 +79,19 @@ export function deliveryRecord({ id, ...labels }: DeliveryInput) {
   const defined = Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => entry[1] !== undefined))
   return { id: `out:${id}`, channel: channels.out, text: deliveryText(id, parsed.kind), labels: defined }
 }
+
+/**
+ * Where a delivery the bridge took up stands, beyond `fwd` on the message:
+ * - `waiting`: not sent yet; its record is written, a definite failure left it to retry, or a run stopped before it.
+ * - `confirming`: a try is sent and T3 has not answered yet; the bridge holds it once a run finds its fate unknown.
+ * - `uncertain`: held; a send's fate is unknown.
+ * - `sending`: the user asked to send it again.
+ * - `checking`: the user asked to send it again, and the last read for its earlier tries failed, so
+ *   the resend waits until T3 can check them.
+ * - `refused`: T3 refuses its send; the bridge retries each run, and the user may Stop trying.
+ * - `undeliverable`: its `to` thread is gone.
+ * - `given-up`: the user stopped trying while T3 refused it.
+ * - `given-up-unconfirmed`: the same, while a try T3 may have taken was never confirmed.
+ * - `unconfirmed`: its `to` thread is gone, and a try T3 may have shown before then was never confirmed.
+ */
+export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed'

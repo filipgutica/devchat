@@ -44,3 +44,42 @@ test('exportBoard writes every post keyed by rid, private to the service account
   assert.equal(Object.getPrototypeOf(written.records), Object.prototype)
   assert.deepEqual(written.duplicates, [{ rid: 'work-1', id: second }])
 })
+
+test('exportBoard keys a delivery record as out:<delivery id>, beside the message it delivers', async (t) => {
+  const { handle, close } = createMemoryBoard()
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-export-'))
+  t.after(async () => {
+    close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  await handle.post('msg', { text: 'Rerun the import.', labels: { rid: 'msg-1' } })
+  await handle.post('out', { id: 'out:msg-1', text: 'devchat delivery.', labels: { rid: 'msg-1' } })
+  await handle.post('out', { id: 'out:summary@2026-12-02', text: 'Post the morning summary.', labels: { rid: 'summary@2026-12-02' } })
+  const { file, duplicates } = await exportBoard(handle, dir)
+  assert.equal(duplicates, 0)
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(file, 'utf8')).records).sort(), ['msg-1', 'out:msg-1', 'out:summary@2026-12-02'])
+})
+
+test('exportBoard keeps out:<delivery id> for the delivery record when a post\'s rid is the same text, read before or after it', async (t) => {
+  const { handle, close } = createMemoryBoard()
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-export-'))
+  t.after(async () => {
+    close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  // An agent's rid may be any layout rid, `out:msg-1` among them; `msg` is read before `out`, `work` after.
+  const before = await handle.post('msg', { text: 'Rid like a key.', labels: { rid: 'out:msg-1' } })
+  const after = await handle.post('work', { text: 'Rid like a key.', labels: { rid: 'out:msg-2' } })
+  await handle.post('msg', { text: 'Rerun the import.', labels: { rid: 'msg-1' } })
+  await handle.post('msg', { text: 'And the export.', labels: { rid: 'msg-2' } })
+  const one = await handle.post('out', { id: 'out:msg-1', text: 'devchat delivery.', labels: { rid: 'msg-1' } })
+  const two = await handle.post('out', { id: 'out:msg-2', text: 'devchat delivery.', labels: { rid: 'msg-2' } })
+  const { file } = await exportBoard(handle, dir)
+  const written = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(written.records['out:msg-1'].id, one.id)
+  assert.equal(written.records['out:msg-2'].id, two.id)
+  assert.equal(written.records[`#${before.id}`].id, before.id)
+  assert.equal(written.records[`#${after.id}`].id, after.id)
+  assert.deepEqual(written.duplicates.sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id)),
+    [{ rid: 'out:msg-1', id: before.id }, { rid: 'out:msg-2', id: after.id }].sort((a, b) => a.id.localeCompare(b.id)))
+})

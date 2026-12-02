@@ -1,11 +1,16 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, open, test } from './fixtures.ts'
 
+// The seed's coordinator runs over an in-memory T3, so Messages shows its delivery lines.
+test.use({ hostOptions: { t3: 'connected' } })
+
 const screens = [
   { name: 'Needs you', hash: '#/needs-you', ready: 'You answered' },
   { name: 'answered disclosure', hash: '#/needs-you', ready: 'You answered' },
   { name: 'Todos', hash: '#/repo/example/devchat', ready: 'Write the release notes' },
   { name: 'Work', hash: '#/repo/example/devchat?tab=work', ready: 'devchat: build the web UI' },
+  { name: 'Messages', hash: '#/repo/example/devchat?tab=messages', ready: 'Sent to the coordinator' },
+  { name: 'a message thread', hash: '#/repo/example/devchat?tab=messages&thread=ui-00000000-0000-4000-8000-000000000005', ready: 'Started a thread' },
   { name: 'resolved Work', hash: '#/repo/example/devchat?tab=work&resolved=1', ready: 'Add a local seed' },
   { name: 'the thread pane with Markdown', hash: '#/repo/example/devchat?tab=work&thread=seed-work-1', ready: 'Local board checks' },
   { name: 'search results', hash: '#/search?q=backup', ready: 'match “backup”' },
@@ -46,6 +51,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
     }
   })
 }
+
+test('Axe finds no WCAG 2.2 A or AA violation in the empty Needs you, whose foot is the coordinator composer', async ({ page, host }) => {
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 })
+    await open(page, host, '#/needs-you')
+    await expect(page.getByRole('textbox', { name: 'Message the coordinator' })).toBeVisible()
+    const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']).analyze()
+    expect(violations.map(({ id, nodes }) => `${width}px: ${id} ${nodes.map((node) => node.target.join(' ')).join(', ')}`)).toEqual([])
+  }
+})
 
 test('The keyboard reaches every control in order, each with a visible focus ring', async ({ page, host }) => {
   await host.seed()

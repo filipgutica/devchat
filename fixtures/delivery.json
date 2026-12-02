@@ -118,6 +118,12 @@
     {
       "id": "summary@2026-12-01",
       "line": "[devchat delivery] id=summary@2026-12-01"
+    },
+    {
+      "id": "ui-00000000-0000-4000-8000-000000000002",
+      "line": "[devchat delivery] id=ui-00000000-0000-4000-8000-000000000002",
+      "attempt": "0123456789abcdef0123456789abcdef",
+      "lastLine": "devchat-attempt: 0123456789abcdef0123456789abcdef"
     }
   ],
   "verify": [
@@ -146,7 +152,8 @@
             "date": "2026-12-01",
             "to": "thread-coordinator",
             "nonce": "0123456789abcdef0123456789abcdef",
-            "repo": "example/project"
+            "repo": "example/project",
+            "digest": "5d540589235b103207e8e755c368a857ba9fdf345e98cfd69ee00a9102fe07c0"
           }
         }
       ],
@@ -463,6 +470,121 @@
             "to": "thread-yesterday",
             "nonce": "0123456789abcdef0123456789abcdef",
             "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "other-thread"
+    },
+    {
+      "name": "a record the bridge could not deliver (undeliverable=to-missing): only its gone to thread could verify it",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-yesterday",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "undeliverable": "to-missing"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "other-thread"
+    },
+    {
+      "name": "a record whose thread went before its delivery was confirmed (undeliverable=to-missing, unconfirmed=1): verify ignores unconfirmed",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-yesterday",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "undeliverable": "to-missing",
+            "unconfirmed": "1"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "other-thread"
+    },
+    {
+      "name": "a record the user stopped trying to deliver (undeliverable=given-up): verify reads it as any record, so only its to thread could verify it",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-yesterday",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "undeliverable": "given-up"
           }
         }
       ],

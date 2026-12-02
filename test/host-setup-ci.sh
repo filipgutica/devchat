@@ -197,6 +197,21 @@ systemctl is-active devchat-app.service
 "$bin" status --wait 30
 "$bin" verify --no-expose "${settings[@]}"
 
+section 'starting the board starts the app, and status and verify flag an app that is not running (devchat#10)'
+sudo systemctl stop devchat-board.service
+if systemctl is-active --quiet devchat-app.service; then die 'stopping the board left the app running'; fi
+sudo systemctl start devchat-board.service
+for _ in $(seq 60); do systemctl is-active --quiet devchat-app.service && break; sleep 0.5; done
+systemctl is-active --quiet devchat-app.service || die 'starting the board did not start the app'
+"$bin" status --wait 30
+sudo systemctl stop devchat-app.service
+if out=$("$bin" status 2>&1); then die 'status passed with the app stopped'; fi
+grep -q '^devchat-app.service is inactive: nothing applies intents' <<<"$out" || die "status did not flag the stopped app: $out"
+if out=$("$bin" verify --no-expose "${settings[@]}" 2>&1); then die 'verify passed with the app stopped'; fi
+grep -q '^FAIL devchat-app.service is active' <<<"$out" || die "verify did not flag the stopped app: $out"
+sudo systemctl start devchat-app.service
+"$bin" status --wait 30
+
 section 'the installed app serves the web UI'
 # The package ships dist/ui, and the app serves it at / with its policy; the page loads its script.
 page=$(curl -fsS -D "$RUNNER_TEMP/ui-headers" http://127.0.0.1:4101/)

@@ -49,6 +49,9 @@ test('install closes the default grants before the board serves the tailnet, and
   const lock = index(/lock it, on loopback only/)
   const boardStart = index(/^Start devchat-board/)
   const grants = index(/the tailnet login's grant/)
+  // The board's Wants= starts the app with the board, before the grant step. That is safe: nothing is
+  // exposed before the last step, and the app's first pass after the marker folds again from the start.
+  // The app step stays last of the three, to wait for /devchat.json.
   assert.ok(lock > 0 && lock < boardStart && boardStart < grants && grants < index(/^Start devchat-app/))
   assert.equal(index(/expose both on the tailnet/), steps.length - 1)
   const plan = renderPlan(steps)
@@ -144,6 +147,8 @@ test('the units run root-owned files as the service account, with no access to a
   assert.match(board, /^ExecStart=\/opt\/devchat\/bin\/node \/opt\/devchat\/app\/node_modules\/@vercel\/board\/dist\/cli\.mjs serve --port 4100 --dir \/var\/lib\/devchat\/board --no-open --no-inspect --tailscale host\.example\.ts\.net --tailscale host\.example\.ts\.net:8443$/m)
   for (const line of ['Restart=always', 'RuntimeMaxSec=14d']) assert.ok(board.includes(`\n${line}\n`), line)
   for (const line of ['Requires=devchat-board.service', 'PartOf=devchat-board.service', 'Restart=always']) assert.ok(app.includes(`\n${line}\n`), line)
+  // Starting the board starts the app (devchat#10); stopping it stops the app through PartOf=.
+  assert.ok(board.includes('\nWants=devchat-app.service\n'))
   for (const [name, text] of Object.entries(units)) {
     if (!name.endsWith('.service')) continue
     for (const line of ['User=devchat', 'ProtectHome=yes', 'Environment=XDG_CONFIG_HOME=/var/lib/devchat/config']) {

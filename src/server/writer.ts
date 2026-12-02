@@ -4,7 +4,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type RefusalReason, type UserWrite,
+  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type RefusalReason, type UserPostWrite,
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
@@ -50,7 +50,7 @@ export async function findOwn(port: BoardPort, id: string) {
 }
 
 /** Every page of a channel's messages after `after` (Board's `'0'` is the start), oldest first. */
-async function* channelPages(port: BoardPort, channel: string, after: string) {
+export async function* channelPages(port: BoardPort, channel: string, after: string) {
   for (let page = await port.readChannel(channel, { after }); page.messages.length > 0;
     page = await port.readChannel(channel, { after: page.cursor })) {
     yield page
@@ -70,7 +70,7 @@ export async function readWholeThread(port: BoardPort, rootId: string) {
 }
 
 /** A label write that skips a post deleted on the board: it keeps no labels, so none are left to write. */
-async function setLabelsUnlessDeleted(port: BoardPort, id: string, change: Parameters<BoardPort['setLabels']>[1]) {
+export async function setLabelsUnlessDeleted(port: BoardPort, id: string, change: Parameters<BoardPort['setLabels']>[1]) {
   try {
     await port.setLabels(id, change)
   } catch (error) {
@@ -138,7 +138,7 @@ type PlannedPost = { channel: string; parent: string | null; text: string; label
  * hex. Board rewrites a known `@handle` in the text it stores, so a replay compares this label, not
  * the stored text. Only the app's canonical write sets it: no intent or UI write carries labels.
  */
-const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => ({
+export const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => ({
   ...post,
   labels: { ...post.labels, digest: createHash('sha256').update(post.text).digest('hex') },
 })
@@ -150,11 +150,13 @@ const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => (
  * labels, and a post without `digest` was not written as `post`, so neither is.
  */
 function isWrittenAs(written: MessageView, post: PlannedPost) {
-  // Labels the app sets on a post after writing it: a root's state and `env`, and the `react` the
-  // fold sets on a post the user reacted to, a root or a reply the user did not write. The user's
-  // replies take no reaction, so a reaction's `react` is the one it was written with.
+  // Labels the app sets on a post after writing it: a root's state and `env`, the `react` the fold
+  // sets on a post the user reacted to, a root or a reply the user did not write, and the `fwd` the
+  // bridge sets on a message it forwarded. The user's replies take no reaction, so a reaction's
+  // `react` is the one it was written with.
   const later = (key: string) => (written.re === null && (isStateLabel(key) || key === 'env'))
     || (key === 'react' && (written.re === null || written.labels.by !== 'user'))
+    || key === 'fwd'
   const fixed = (labels: Labels) => Object.fromEntries(Object.entries(labels).filter(([key]) => !later(key)))
   return !written.deleted && written.channel === post.channel && written.re === post.parent
     && isDeepStrictEqual(fixed(written.labels), fixed(post.labels))
@@ -378,7 +380,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /** The post a UI write stands for, or `root` when it names no root it may go under. */
-  async function plannedUserPost(port: BoardPort, write: Exclude<UserWrite, { kind: 'react' }>): Promise<PlannedPost | 'root'> {
+  async function plannedUserPost(port: BoardPort, write: Exclude<UserPostWrite, { kind: 'react' }>): Promise<PlannedPost | 'root'> {
     if (!('root' in write)) {
       const channel = { todo: channels.todos, work: channels.work, msg: channels.msg }[write.kind]
       return withDigest({ channel, parent: null, text: write.text, labels: definedLabels({ rid: write.rid, by: 'user', repo: write.repo }) })
@@ -392,7 +394,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /** Why a new UI write is refused: `repo` off the allowlist, or `re` not a question in its thread. */
-  async function checkNewUserPost(port: BoardPort, write: Exclude<UserWrite, { kind: 'react' }>, post: PlannedPost): Promise<UserWriteRefusal | null> {
+  async function checkNewUserPost(port: BoardPort, write: Exclude<UserPostWrite, { kind: 'react' }>, post: PlannedPost): Promise<UserWriteRefusal | null> {
     if ('repo' in write && write.repo !== undefined && !isAllowlisted(write.repo, settings.allowlist)) return 'repo'
     if (post.labels.re === undefined) return null
     const question = await findOwn(port, `app:${post.labels.re}`)
@@ -405,7 +407,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * app writes nothing, folds its thread again, and answers `replayed`. Refused: `root`, `repo`,
    * `re` (see above), `conflict` when the rid holds another post, or `invalid` when Board refuses it.
    */
-  async function writeUserPost(write: UserWrite): Promise<UserWriteResult> {
+  async function writeUserPost(write: UserPostWrite): Promise<UserWriteResult> {
     const port = createBoardPort(openBoard())
     if (write.kind === 'react') return writeReaction(port, write)
     const post = await plannedUserPost(port, write)
@@ -432,7 +434,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * even after the thread moved on. A reaction may name the root, or a live reply in its thread that
    * the user did not write (the user's replies are answers and reactions): `re` otherwise.
    */
-  async function writeReaction(port: BoardPort, write: Extract<UserWrite, { kind: 'react' }>): Promise<UserWriteResult> {
+  async function writeReaction(port: BoardPort, write: Extract<UserPostWrite, { kind: 'react' }>): Promise<UserWriteResult> {
     const root = await userWriteRoot(port, write.root, conversationChannels)
     if (!root) return { refused: 'root' }
     const target = write.re === write.root ? root : await findOwn(port, `app:${write.re}`)
@@ -461,7 +463,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   return {
     pass: () => exclusive(runPass),
-    writeUser: (write: UserWrite) => exclusive(() => writeUserPost(write)),
+    writeUser: (write: UserPostWrite) => exclusive(() => writeUserPost(write)),
     stats: () => ({ inboxSchedulesCanceled }),
   }
 }

@@ -47,7 +47,10 @@ const browser: Headers = {
  * loopback. `openBoard` lets a test watch the writer's board calls.
  */
 async function startHost(t: TestContext, {
-  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort,
+  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, bridge,
+}: {
+  withGuard?: boolean; openBoard?: () => Board; readBoard?: () => Board; httpsPort?: number
+  bridge?: NonNullable<Parameters<typeof createApp>[0]['ui']>['bridge']
 } = {}) {
   const server = await startBoardServer()
   t.after(server.stop)
@@ -57,7 +60,7 @@ async function startHost(t: TestContext, {
   const dir = await mkdtemp(join(tmpdir(), 'devchat-ui-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const writer = createStateWriter({ settings: { allowlist: ['example'], machines: {} }, stateFile: join(dir, 'app-state.json'), openBoard })
-  const app = createApp({ version: '0.0.0', openBoard: readBoard, ui: { settings: { ...settings, httpsPort }, guard: withGuard ? guardReason : undefined, writer } })
+  const app = createApp({ version: '0.0.0', openBoard: readBoard, ui: { settings: { ...settings, httpsPort }, guard: withGuard ? guardReason : undefined, writer, ...(bridge ? { bridge } : {}) } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   t.after(() => app.close())
@@ -618,4 +621,104 @@ test('A UI route answer sends nosniff when a read fails on the board', async (t)
   const failed = await host.call('/api/ui/needs-you')
   assert.equal(failed.status, 500)
   assert.equal(failed.headers['x-content-type-options'], 'nosniff')
+})
+
+test('Send again reaches the bridge only through the UI route and its guards; an intent cannot ask for it', async (t) => {
+  const [held, sent, other] = [uiRid(), uiRid(), uiRid()]
+  const asked: string[] = []
+  const requests = new Set<string>()
+  const host = await startHost(t, {
+    bridge: {
+      async resend(delivery, request) {
+        asked.push(delivery)
+        if (delivery !== held) return delivery === sent ? 'sent' : requests.has(request) ? 'conflict' : 'refused'
+        if (requests.has(request)) return 'used'
+        requests.add(request)
+        return 'resend'
+      },
+      resends: async () => ({ [held]: 2 }),
+      stop: async () => 'refused',
+      deliveries: async (rids) => Object.fromEntries(rids.filter((rid) => rid === held).map((rid) => [rid, 'uncertain' as const])),
+    },
+  })
+  const resend = (delivery: string) => ({ kind: 'resend', rid: uiRid(), delivery })
+  // The request's rid reaches the bridge: the same body again is a replay, answered 200.
+  const once = resend(held)
+  assert.equal((await host.write(once)).status, 201)
+  // A replay says what came of the request: here the bridge already sent it.
+  const replay = await host.write(once)
+  assert.deepEqual([replay.status, replay.json().state], [200, 'used'])
+  assert.deepEqual([...requests], [once.rid])
+  const conflict = await host.write({ ...once, delivery: other })
+  assert.deepEqual([conflict.status, conflict.json().refused], [409, 'conflict'])
+  assert.equal((await host.write(resend(sent))).status, 200)
+  const refused = await host.write(resend(other))
+  assert.deepEqual([refused.status, refused.json().refused], [409, 'delivery'])
+  for (const [headers, status] of [
+    [{ 'Sec-Fetch-Site': 'cross-site' }, 403],
+    [{ Origin: 'https://elsewhere.example.test' }, 403],
+    [{ 'Tailscale-User-Login': 'someone@example.com' }, 403],
+  ] as const) assert.equal((await host.write(resend(held), headers)).status, status, JSON.stringify(headers))
+  assert.equal((await host.write({ ...resend(held), delivery: 'msg-1' })).status, 400, 'only a UI message is delivered')
+  assert.equal((await host.write({ ...resend(held), by: 'user' })).status, 400)
+  assert.deepEqual(asked, [held, held, other, sent, other])
+
+  const read = await host.call(`/api/ui/deliveries?rid=${held}&rid=${other}`)
+  assert.deepEqual([read.status, read.json<object>()], [200, { deliveries: { [held]: 'uncertain' }, resends: { [held]: 2 } }])
+  assert.equal((await host.call('/api/ui/deliveries')).status, 400)
+  assert.equal((await host.call(`/api/ui/deliveries?${Array.from({ length: 51 }, () => `rid=${uiRid()}`).join('&')}`)).status, 400)
+
+  await host.submit({ v: 1, by: 'coordinator', rid: 'resend-1', kind: 'resend', delivery: held } as unknown as Intent)
+  await host.writer.pass()
+  assert.equal((await host.messages('inbox')).find(({ text }) => text.includes('resend-1'))?.labels.refused, 'invalid')
+  assert.deepEqual(asked, [held, held, other, sent, other])
+})
+
+test('Stop trying reaches the bridge only through the UI route and its guards, with its rid bound to one delivery; an intent cannot ask for it', async (t) => {
+  const [paused, other] = [uiRid(), uiRid()]
+  const stops = new Map<string, string>()
+  const host = await startHost(t, {
+    bridge: {
+      resend: async () => 'refused',
+      async stop(delivery, request) {
+        const bound = stops.get(request)
+        if (bound) return bound === delivery ? 'replay' : 'conflict'
+        if (delivery !== paused) return 'refused'
+        stops.set(request, delivery)
+        return 'stopped'
+      },
+      deliveries: async () => ({}),
+      resends: async () => ({}),
+    },
+  })
+  const stop = { kind: 'stop', rid: uiRid(), delivery: paused }
+  for (const [headers, status] of [
+    [{ 'Sec-Fetch-Site': 'cross-site' }, 403],
+    [{ Origin: 'https://elsewhere.example.test' }, 403],
+    [{ 'Tailscale-User-Login': 'someone@example.com' }, 403],
+  ] as const) assert.equal((await host.write(stop, headers)).status, status, JSON.stringify(headers))
+  assert.equal(stops.size, 0)
+  assert.equal((await host.write(stop)).status, 201)
+  const replay = await host.write(stop)
+  assert.deepEqual([replay.status, replay.json().state], [200, 'replay'])
+  const conflict = await host.write({ ...stop, delivery: other })
+  assert.deepEqual([conflict.status, conflict.json().refused], [409, 'conflict'])
+  const refused = await host.write({ kind: 'stop', rid: uiRid(), delivery: other })
+  assert.deepEqual([refused.status, refused.json().refused], [409, 'delivery'])
+  assert.equal((await host.write({ ...stop, by: 'user' })).status, 400)
+
+  await host.submit({ v: 1, by: 'coordinator', rid: 'stop-1', kind: 'stop', delivery: paused } as unknown as Intent)
+  await host.writer.pass()
+  assert.equal((await host.messages('inbox')).find(({ text }) => text.includes('stop-1'))?.labels.refused, 'invalid')
+  assert.deepEqual([...stops], [[stop.rid, paused]])
+})
+
+test('Without a bridge, Send again is refused and no delivery has a state', async (t) => {
+  const host = await startHost(t)
+  const refused = await host.write({ kind: 'resend', rid: uiRid(), delivery: uiRid() })
+  assert.deepEqual([refused.status, refused.json().refused], [409, 'delivery'])
+  const stopped = await host.write({ kind: 'stop', rid: uiRid(), delivery: uiRid() })
+  assert.deepEqual([stopped.status, stopped.json().refused], [409, 'delivery'])
+  const read = await host.call(`/api/ui/deliveries?rid=${uiRid()}`)
+  assert.deepEqual([read.status, read.json<object>()], [200, { deliveries: {}, resends: {} }])
 })

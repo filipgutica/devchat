@@ -1,0 +1,49 @@
+/**
+ * The app's T3 connection (§13), as the bridge uses it: the MCP thread tools start (`launch`), send,
+ * and show (`read`), and the token's state. S2.4 implements it over MCP; tests use the fake in
+ * `src/testing`. Nothing else in the app reaches T3.
+ */
+
+/** What `/devchat.json` says about the T3 connection: `off` while none is configured. */
+export type T3State = 'off' | 'connected' | 'not-connected' | 'mode-denied'
+
+/** A connection that is configured: whether its token works. */
+export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string }
+
+/**
+ * One message in a T3 thread, as `read` returns it. `role: 'user'` is a message sent into the thread,
+ * an envelope among them; `assistant` is the thread's agent, which may quote an envelope.
+ */
+export type T3Message = { id: string; position: number; role: 'user' | 'assistant'; text: string; createdAt: string }
+
+export type T3Port = {
+  /** Starts a thread in a project with its first message; T3 answers its ID. */
+  launch(input: { title: string; projectId: string; model: string; message: string; clientRequestId: string }): Promise<{ threadId: string }>
+  /**
+   * Sends a message to a thread. `clientRequestId` dedupes a retry only within one token session
+   * (P4 Q4), so the bridge never relies on it across a reconnect.
+   */
+  send(input: { threadId: string; message: string; clientRequestId: string }): Promise<{ messageId: string }>
+  /** Up to `limit` messages of a thread, oldest first: the newest ones, or with `beforePosition` the newest before it. */
+  read(input: { threadId: string; limit: number; beforePosition?: number }): Promise<{ messages: T3Message[] }>
+  status(): Promise<T3Status>
+}
+
+/**
+ * A call T3 did not complete. `definite`: T3 certainly did not act, such as a refused connection, a
+ * 401, a tool error, or `runtime_mode_escalation_denied`. `uncertain`: T3 may have acted and the
+ * answer was lost, such as a timeout. `state` is what the failure says about the connection.
+ */
+export class T3Error extends Error {
+  readonly kind: 'definite' | 'uncertain'
+  readonly state: T3Status['state'] | undefined
+  /** `thread-missing`: T3 answered that the thread does not exist, a definite failure that a retry cannot fix. */
+  readonly reason: 'thread-missing' | undefined
+  constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: 'thread-missing' }) {
+    super(message)
+    this.name = 'T3Error'
+    this.kind = kind
+    this.state = state
+    this.reason = reason
+  }
+}

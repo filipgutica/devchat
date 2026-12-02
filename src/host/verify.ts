@@ -230,16 +230,29 @@ export const appInfo = z.object({
   push: z.object({ enabled: z.boolean() }).strict(),
 }).strict()
 
-async function checkApp(settings: InstallSettings, check: Check) {
-  const response = await fetch(`http://127.0.0.1:${settings.appPort}/devchat.json`, { signal: AbortSignal.timeout(10_000) })
+/** `systemctl is-active` for a unit: `active`, `inactive`, `failed`, and so on, or `unknown` when it answers nothing. */
+export const unitState = (unit: string) => spawnSync('systemctl', ['is-active', unit], { encoding: 'utf8' }).stdout.trim() || 'unknown'
+
+/** What to tell the user when the app's unit is not active beside the board (devchat#10), or null when it is. */
+export function inactiveApp(state: string) {
+  return state === 'active' ? null
+    : `${unitNames.app} is ${state}: nothing applies intents or forwards messages. Start it: sudo systemctl start ${unitNames.app}`
+}
+
+/** The app's `/devchat.json`: an app that does not answer fails the checks, and never ends the run. */
+export async function checkApp(settings: Pick<InstallSettings, 'appPort'>, check: Check) {
+  let status: number | string
   let info: z.infer<typeof appInfo> | undefined
   try {
-    info = appInfo.parse(await response.json())
-  } catch {
-    // The response is not printed: it could hold what this check guards against.
+    const response = await fetch(`http://127.0.0.1:${settings.appPort}/devchat.json`, { signal: AbortSignal.timeout(10_000) })
+    status = `HTTP ${response.status}`
+    info = response.status === 200 ? appInfo.safeParse(await response.json().catch(() => null)).data : undefined
+  } catch (error) {
+    status = `not answering (${error instanceof Error ? error.message : String(error)})`
   }
-  check('app: /devchat.json holds only the approved fields', response.status === 200 && info !== undefined,
-    info === undefined ? `HTTP ${response.status}, response outside the schema` : `version=${info.version}, contract=${info.contract}, t3=${info.t3.state}`)
+  // The response is not printed: it could hold what this check guards against.
+  check('app: /devchat.json holds only the approved fields', info !== undefined,
+    info === undefined ? `${status}, response outside the schema` : `version=${info.version}, contract=${info.contract}, t3=${info.t3.state}`)
   check('app: /devchat.json reports the board reachable with epoch 1', info?.board.reachable === true && info.epoch === 1,
     `reachable=${info?.board.reachable}, epoch=${info?.epoch}`)
 }
@@ -260,6 +273,8 @@ export async function verifyHost(settings: InstallSettings, { expose }: { expose
     const problems = await rootFileProblems(hostPaths.routesFile).catch((error: unknown) => [String(error)])
     check('recorded routes are root\'s alone', problems.length === 0, problems.length === 0 ? hostPaths.routesFile : problems.join('; '))
   }
+  const app = unitState(unitNames.app)
+  check(`${unitNames.app} is active`, app === 'active', inactiveApp(app) ?? app)
   await checkApp(settings, check)
 
   await checkAnonymousRoute(plainClient(loopback), 'loopback, plain HTTP', check)

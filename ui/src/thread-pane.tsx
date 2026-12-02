@@ -1,8 +1,9 @@
 import { Button } from '@ui-sdk/react/button'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import { newRid, type Message, type Thread } from './api.ts'
+import { newRid, type Message, type T3State, type Thread } from './api.ts'
 import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { Composer, type Question } from './composer.tsx'
+import { DeliveryLine, messageHint } from './delivery.tsx'
 import { byOf, channelName, replyCount } from './format.ts'
 import { Icon } from './icons.tsx'
 import { MessageMarkdown } from './markdown.tsx'
@@ -16,6 +17,8 @@ type ThreadPaneProps = {
   /** The `stamp` of the finish of the read that gave `thread`; 0 before one. */
   readAt: number
   repos: string[]
+  /** The coordinator's state: a message's delivery line and the composer's hint in `msg` follow it. */
+  t3: T3State
   offline: boolean
   onClose: () => void
   /** Reads the board again after a write and announces it. */
@@ -84,11 +87,13 @@ function PaneResize({ width, onWidth }: { width: number; onWidth: (rem: number) 
  * The composer's name and hint: it answers the agent while a question waits, and its hint says
  * what a reply does (§12, "Honest delivery text").
  */
-function composerWording({ root, replies }: Thread) {
+function composerWording({ root, replies }: Thread, t3: T3State) {
   const { ask, status, turn } = root.labels
   const lastAgent = [root, ...replies].reverse().find((post) => byOf(post) !== 'user')
   const label = !lastAgent ? 'Reply in this thread' : ask === 'open' ? `Answer ${byOf(lastAgent)}` : `Reply to ${byOf(lastAgent)}`
-  const hint = isResolved(status) ? 'A reply reopens the thread.' : ask === 'answered' ? 'Waiting for the agent.' : undefined
+  // In `msg` a reply goes to the coordinator too, so the hint says how it gets there.
+  const hint = isResolved(status) ? 'A reply reopens the thread.' : ask === 'answered' ? 'Waiting for the agent.'
+    : root.channel === 'msg' ? messageHint(t3) : undefined
   // While a question waits, a reply answers it: `re` names the post `turn` names (§2, DC-40).
   const asked = ask === 'open' && turn ? replies.find((reply) => reply.labels.rid === turn) : undefined
   const question: Question | undefined = asked && turn ? { rid: turn, text: asked.text } : undefined
@@ -99,7 +104,7 @@ function composerWording({ root, replies }: Thread) {
  * The open thread beside its channel (components.md, Thread panel): the root and its replies,
  * Resolve while it is open, and, under a work item, a composer for the user's answer.
  */
-export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSaved }: ThreadPaneProps) {
+export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, onSaved }: ThreadPaneProps) {
   const headingId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const resolveButton = useRef<HTMLButtonElement>(null)
@@ -188,7 +193,10 @@ export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSav
         {root && (
           <>
             <ol className="stream" aria-label="Thread root">
-              <MessageRow by={byOf(root)} at={root.createdAt}><MessageMarkdown text={root.text} /><ThreadRefs root={root} /></MessageRow>
+              <MessageRow by={byOf(root)} at={root.createdAt}>
+                <MessageMarkdown text={root.text} /><ThreadRefs root={root} />
+                <DeliveryLine message={root} />
+              </MessageRow>
             </ol>
             <p className="reply-count">{replies.length === 0 ? 'No replies' : replyCount(replies.length)}</p>
             <MessageStream label="Replies" since={root.createdAt} items={replies.map((reply) => {
@@ -200,6 +208,7 @@ export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSav
                   <MessageRow key={reply.id} by={byOf(reply)} at={reply.createdAt} cont={cont} status={status}>
                     {/* A resolution posted from a button has no body. */}
                     {!resolution && <MessageMarkdown text={reply.text} />}
+                    <DeliveryLine message={reply} />
                   </MessageRow>
                 ),
               }
@@ -208,7 +217,7 @@ export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSav
         )}
       </div>
       {thread && (thread.root.channel === 'work' || thread.root.channel === 'msg') && (
-        <Composer storeKey={`thread:${rid}`} {...composerWording(thread)} offline={offline} onSaved={() => onSaved('Saved to the board')}
+        <Composer storeKey={`thread:${rid}`} {...composerWording(thread, t3)} offline={offline} onSaved={() => onSaved('Saved to the board')}
           toDraft={(text, re) => ({ kind: 'answer', root: rid, text, ...(re ? { re } : {}) })} />
       )}
     </aside>

@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react'
 import type { Message, ThreadSummary } from './api.ts'
+import { Delivery } from './delivery.tsx'
 import { authorName, byOf, channelName, replyCount, title, when } from './format.ts'
 import { MessageMarkdown } from './markdown.tsx'
 import { MessageRow, type RowStatus, type StreamItem } from './message.tsx'
 
 /** How a list shows a thread: which post stands for it, and what its links line says. */
-export type RowMode = 'needs-you' | 'answered' | 'search'
+export type RowMode = 'needs-you' | 'answered' | 'search' | 'messages'
 
 type ThreadItemOptions = {
   summary: ThreadSummary
@@ -50,7 +51,7 @@ export function threadItem({ summary, mode, repos, href, current, actions }: Thr
         <MessageMarkdown text={shown.text} />
         <p className="msg-links">
           {!actions && <a href={href}>{linkText}</a>}
-          <span>{channelName(root.labels.repo, repos)}</span>
+          {mode === 'messages' ? <Delivery message={root} /> : <span>{channelName(root.labels.repo, repos)}</span>}
           {root.labels.ask === 'answered' && !resolvedBy && <span>Waiting for the agent</span>}
           {resolvedBy && (
             <span>{resolvedBy.labels.kind === 'done' ? 'Resolved' : 'Dropped'} <time dateTime={resolvedBy.createdAt}>{when(resolvedBy.createdAt)}</time></span>

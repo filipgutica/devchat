@@ -29,7 +29,8 @@ export const labelKeys = [
   'root', 're', 'date', 'to', 'done', 'refused', 'applied', 'state', 'act',
   'subject', 'origin', 'generic', 'created', 'linked', 'superseded-by', 'pin',
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
-  'private', 'block', 'react', 'digest', 'nonce', 'plan', 'sources', 'listed', 'edit',
+  'private', 'block', 'react', 'digest', 'nonce', 'undeliverable', 'unconfirmed',
+  'plan', 'sources', 'listed', 'edit',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
@@ -326,6 +327,11 @@ export const userWriteSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('answer'), rid: uiRid, root: rid, re: rid.optional(), text }),
   z.strictObject({ kind: z.literal('done'), rid: uiRid, root: rid }),
   z.strictObject({ kind: z.literal('react'), rid: uiRid, root: rid, re: rid, react: z.enum(reactions) }),
+  // "Send again" for a delivery the bridge holds because a send's fate is unknown (§13): no post,
+  // a new attempt for the same record. Only the user's own messages are delivered, so `delivery` is a UI rid.
+  z.strictObject({ kind: z.literal('resend'), rid: uiRid, delivery: uiRid }),
+  // "Stop trying" for a delivery T3 refuses: no post; the record gets `undeliverable=given-up` and its thread goes on.
+  z.strictObject({ kind: z.literal('stop'), rid: uiRid, delivery: uiRid }),
 ])
 
 /**
@@ -338,3 +344,5 @@ export function reactionText(react: Reaction, onAsk: boolean) {
 }
 
 export type UserWrite = z.infer<typeof userWriteSchema>
+/** A UI write the state writer makes as a post: every kind but `resend` and `stop`, which go to the bridge. */
+export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' | 'stop' }>
