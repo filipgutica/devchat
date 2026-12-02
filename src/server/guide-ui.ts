@@ -172,7 +172,8 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
  * is about the answer, not the writes: it never answers 2xx unless the board, read after its last
  * write, shows the edit complete (`complete`). A concurrent client write can leave both records
  * active, or neither; the edit then answers `incomplete` with both, and the user sees and fixes
- * them. `stale` means this request wrote no record label: the board moved before its first write.
+ * them, as it does whenever the board shows the replacement this request wrote. `stale` means the
+ * board shows no record label this request wrote: the board moved before its first write landed.
  *
  * The writes run in this order:
  * 1. The receipt (`editReceiptText`), under the edited record: the replacement's rid, the operation
@@ -207,7 +208,11 @@ async function edit(port: BoardPort, write: EditWrite, guard: Guard, today: stri
     created: today,
     guard,
   })
-  const stale = async (message: string) => editRefusal('stale', message, edited, await readEdit(port, write, rid))
+  // A replacement carrying this request's `edit` landed, so the edit is in part on the board.
+  const stale = async (message: string) => {
+    const records = await readEdit(port, write, rid)
+    return editRefusal(records.replacement?.labels.edit === write.rid ? 'incomplete' : 'stale', message, edited, records)
+  }
   if (result.outcome === 'refused') return { outcome: 'refused', refused: 'state', message: result.message, record: edited }
   if (result.outcome === 'conflict') {
     // The record under the rid holds another learning when its own text fingerprints to another rid.

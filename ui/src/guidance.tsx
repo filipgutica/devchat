@@ -294,7 +294,8 @@ function EditForm({ rid, text, disabled, saving, onDraft, onCancel, onSave }: {
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (!over && !blank && !marker) void onSave(text)
+    // A script's `requestSubmit()` reaches here even while Save is disabled.
+    if (!disabled && !over && !blank && !marker) void onSave(text)
   }
 
   const problem = over ? `${text.length} of ${textMax} characters: shorten it by ${text.length - textMax}.`

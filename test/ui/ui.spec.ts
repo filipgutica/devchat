@@ -2469,6 +2469,30 @@ test('An edit that saved only in part says so, closes its editor, shows both rec
   await expect(guideItem(page, draft).getByText('Retired', { exact: true })).toBeVisible()
 })
 
+test('While a Guidance save is in flight, a script submitting the form sends no second request', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill('Use an imperative verb in the commit subject.')
+  const sent: string[] = []
+  let release = () => {}
+  const held = new Promise<void>((done) => { release = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    sent.push((route.request().postDataJSON() as { rid: string }).rid)
+    await held
+    await route.continue()
+  })
+  await edited.getByRole('button', { name: 'Save' }).click()
+  await expect.poll(() => sent.length).toBe(1)
+  await edited.locator('form.guide-edit').evaluate((form: HTMLFormElement) => form.requestSubmit())
+  // Give a second request time to reach the route before the first one answers.
+  await page.waitForTimeout(300)
+  release()
+  await expect(edited.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  expect(sent).toHaveLength(1)
+})
+
 test('A Guidance read that fails alone says so, and keeps the records it already showed', async ({ page, host }) => {
   await host.seedGuidance()
   await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))

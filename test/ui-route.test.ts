@@ -1196,7 +1196,7 @@ test('A UI edit holding an @mention is refused and writes nothing; the board wou
   assert.equal(written.json<GuideWriteBody>().record?.text, text)
 })
 
-test('A retry of an edit whose replacement another writer retired since is stale, and the edited record stays in force', async (t) => {
+test('A retry of an edit whose replacement another writer retired since is incomplete, and the edited record stays in force', async (t) => {
   const race = labelRace()
   const host = await startGuideHost(t, { readBoard: race.openBoard })
   const [edit] = guideFixture.capture.edits
@@ -1215,12 +1215,12 @@ test('A retry of an edit whose replacement another writer retired since is stale
   assert.equal(retired.status, 200, retired.body)
   const retry = await host.write(body)
   assert.equal(retry.status, 409)
-  assert.equal(retry.json<GuideWriteBody>().refused, 'stale')
+  assert.equal(retry.json<GuideWriteBody>().refused, 'incomplete')
   assert.deepEqual(await host.labelsOf(channel, source), edit!.edited.labels)
   assert.equal((await host.labelsOf(channel, replacement))?.state, 'withdrawn')
 })
 
-test('A retry of an edit whose replacement the UI retired since is stale too, and leaves that retire in place', async (t) => {
+test('A retry of an edit whose replacement the UI retired since is incomplete too, and leaves that retire in place', async (t) => {
   const race = labelRace()
   const host = await startGuideHost(t, { readBoard: race.openBoard })
   const [edit] = guideFixture.capture.edits
@@ -1237,7 +1237,7 @@ test('A retry of an edit whose replacement the UI retired since is stale too, an
   assert.equal(retired?.state, 'withdrawn')
   const retry = await host.write(body)
   assert.equal(retry.status, 409)
-  assert.equal(retry.json<GuideWriteBody>().refused, 'stale')
+  assert.equal(retry.json<GuideWriteBody>().refused, 'incomplete')
   assert.deepEqual(await host.labelsOf(channel, source), edit!.edited.labels)
   assert.deepEqual(await host.labelsOf(channel, replacement), retired)
 })
@@ -1411,6 +1411,30 @@ test('An edit whose supersede meets a newer write after its post answers incompl
   const answer = write.json<GuideWriteBody & { replacement?: { labels: Record<string, string> } }>()
   assert.equal(answer.refused, 'incomplete')
   assert.deepEqual([answer.record?.labels.state, answer.replacement?.labels.state], ['withdrawn', 'active'])
+})
+
+test('A retry whose own replacement landed is incomplete, not stale, when the edited record moved since', async (t) => {
+  const race = labelRace()
+  const host = await startGuideHost(t, { readBoard: race.openBoard })
+  const [edit] = guideFixture.capture.edits
+  const channel = edit!.edited.channel
+  const a = edit!.edited.labels.rid!
+  const b = edit!.result.rid!
+  const source = await host.postRecord(channel, 'Run the full test suite before you open a pull request.', edit!.edited.labels)
+  const body = { kind: 'guide-edit', rid: uiRid(), channel, target: a, act: edit!.request.act, text: edit!.text }
+  race.next(async () => { throw new Error('the app stopped before the supersede') })
+  assert.equal((await host.write(body)).status, 500)
+  // Another writer retires A and restores it: A is active again, at a later act.
+  for (const change of [{ set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } }, { set: { state: 'active', act: '3' }, if: { state: 'withdrawn', act: '2' } }]) {
+    assert.equal((await host.asClient(`/messages/${source.id}/labels`, { method: 'POST', body: change })).status, 200)
+  }
+  const retry = await host.write(body)
+  assert.equal(retry.status, 409, JSON.stringify(retry.json()))
+  const answer = retry.json<GuideWriteBody & { replacement?: { labels: Record<string, string> } }>()
+  // Both records are live, the new wording among them: the edit saved in part.
+  assert.equal(answer.refused, 'incomplete')
+  assert.deepEqual([answer.record?.labels.state, answer.replacement?.labels.state, answer.replacement?.labels.edit], ['active', 'active', body.rid])
+  assert.equal((await host.labelsOf(channel, b))?.edit, body.rid)
 })
 
 test('A retry of an edit that stopped after its receipt writes the edit, once', async (t) => {
