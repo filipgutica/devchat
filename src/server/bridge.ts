@@ -328,9 +328,18 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     return mark()
   }
 
+  /** The board's epoch, from its marker; null before one is set. */
+  const boardEpoch = async (port: BoardPort) => (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
+
+  /** The bridge state if it belongs to the board's current epoch: an older one says nothing about this board. */
+  async function currentState(port: BoardPort) {
+    const state = await readBridgeState(stateFile)
+    return state !== null && state.epoch === await boardEpoch(port) ? state : null
+  }
+
   /** The bridge state, started at each channel's head on first enable or under a new `epoch`. */
   async function loadState(port: BoardPort) {
-    const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
+    const epoch = await boardEpoch(port)
     const state = await readBridgeState(stateFile)
     if (state !== null && state.epoch === epoch) return state
     const cursor: Record<string, string> = {}
@@ -444,7 +453,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     const port = createBoardPort(openBoard())
     const message = await findOwn(port, `app:${delivery}`)
     if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
-    const state = await readBridgeState(stateFile)
+    const state = await currentState(port)
     const attempt = state?.attempts[delivery]
     if (!state || !attempt) return 'refused'
     if (attempt.requests.includes(request)) return 'replay'
@@ -465,15 +474,18 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     return (attempt?.tries.length ?? 0) > 0 ? 'confirming' : 'waiting'
   }
 
-  /** The asked messages' states from their records; answers the ones that have none. */
+  /** The asked messages' states from their records and attempts; answers the ones that have neither. */
   async function askedStates(port: BoardPort, state: BridgeState, rids: string[], found: Record<string, DeliveryState>) {
     const unrecorded: string[] = []
     for (const id of rids) {
       // A message forwarded or deleted has no delivery state, whatever the state file still says.
       const message = await findOwn(port, `app:${id}`)
       if (!message || message.deleted || message.labels.fwd !== undefined) continue
+      // A record alone says nothing about this epoch: only its label, an attempt, a pending retry,
+      // or a place past the cursor shows the bridge still has the message.
       const record = await findOwn(port, `out:${id}`)
-      if (record && !record.deleted && record.channel === channels.out && record.re === null) found[id] = recordedState(id, record.labels, state)
+      const usable = record && !record.deleted && record.channel === channels.out && record.re === null
+      if (usable && (record.labels.undeliverable !== undefined || id in state.attempts)) found[id] = recordedState(id, record.labels, state)
       else unrecorded.push(id)
     }
     return unrecorded
@@ -517,7 +529,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
    */
   async function standingStates(port: BoardPort, state: BridgeState, found: Record<string, DeliveryState>) {
     for (const [id, attempt] of Object.entries(state.attempts)) {
-      if (attempt.held || attempt.resend) found[id] ??= recordedState(id, {}, state)
+      if (found[id] || !(attempt.held || attempt.resend)) continue
+      const message = await findOwn(port, `app:${id}`)
+      if (message && !message.deleted && message.labels.fwd === undefined) found[id] = recordedState(id, {}, state)
     }
     const { threads } = await port.threads({ channel: channels.out, label: ['undeliverable=to-missing'], limit: standingLimit })
     for (const { message } of threads) {
@@ -529,7 +543,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   /** Where each delivery stands, for the UI: see `DeliveryState`. A message the bridge never took up is left out. */
   async function deliveries(rids: string[]) {
     const port = createBoardPort(openBoard())
-    const state = await readBridgeState(stateFile)
+    const state = await currentState(port)
     if (!state) return {}
     const found: Record<string, DeliveryState> = {}
     const unrecorded = await askedStates(port, state, rids, found)

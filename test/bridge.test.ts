@@ -757,3 +757,32 @@ test('A queued Send again whose check meets a lost connection reads as checking,
   await bridge.run()
   assert.equal((await host.posted(ui(1))).labels.fwd, to)
 })
+
+test('After a new board epoch, the old state file neither answers a read nor takes a resend, and an old record alone never reads as waiting', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Held before the restore.' })
+  host.fake.failNext({ kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+  await host.handle.post('sys', { id: 'board', text: 'marker', labels: { epoch: '2' } })
+  assert.deepEqual(await bridge.deliveries([ui(1)]), {})
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'refused')
+  // The next run starts the new epoch at the channel heads: it never sends the old message.
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), {})
+  assert.equal(host.fake.accepted.send, 0)
+})
+
+test('A held delivery whose message carries fwd is left out of the read, asked for or not', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Held, then marked by a run that died before it saved.' }, { kind: 'msg', rid: ui(2), text: 'Another.' })
+  host.fake.failNext({ kind: 'timeout' })
+  await host.bridge().run()
+  await host.handle.label((await host.posted(ui(1))).id, { set: { fwd: to } })
+  assert.equal((await host.bridge().deliveries([ui(2)]))[ui(1)], undefined)
+})
