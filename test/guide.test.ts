@@ -99,7 +99,7 @@ const fixture = z.strictObject({
   }),
   channels: z.array(z.strictObject({ name: z.string(), repo: z.string().nullable(), channel: z.string().nullable(), refused: z.string().nullable() })),
   migration: z.strictObject({
-    sourceList: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), read: z.string() }),
+    sourceList: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), read: z.string(), replies: z.string() }),
     receipt: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), labels, read: z.string(), example: labels }),
     rids: z.array(z.strictObject({
       name: z.string(),

@@ -174,8 +174,8 @@ A promotion write at flush carries `if` on the `state` and `act` the client read
 
 How a client reads them (pinned in `guide.json` under `migration`; only the service account writes in `sys`, so every root there is its own):
 
-- **Source list:** `GET /threads?channel=sys&label=kind=migration-sources`. The oldest such root; each reply's text is one source ID. The list is one set for every plan, and has no plan identity: a later plan that lists a source already there adds nothing.
-- **Receipt:** `GET /threads?channel=sys&label=kind=migration-receipt&label=plan=<sha256>`. Labels `kind=migration-receipt`, `plan`, `sources` (the plan's count of distinct source IDs), and `done=1` once released. A plan's apply finished when its receipt holds `done=1` and the board marker holds no `migrating`; `migrate local` requires that for its own plan hash. Two plans with the same list, or both empty, have two receipts.
+- **Source list:** `GET /threads?channel=sys&label=kind=migration-sources`, every page (`before` = the page's `older`). Board's label filter also matches a thread by a reply's labels, so keep only roots (`re` null) that carry the labels themselves, and take the oldest. Read its replies page by page: `GET /messages/<root id>?after=<root id>`, then `?after=<last reply id>`, until a page holds none. Each reply's text is one source ID. The list is one set for every plan, and has no plan identity: a later plan that lists a source already there adds nothing.
+- **Receipt:** `GET /threads?channel=sys&label=kind=migration-receipt&label=plan=<sha256>`, every page, keeping only roots that carry the labels themselves; take the oldest. Labels `kind=migration-receipt`, `plan`, `sources` (the plan's count of distinct source IDs), and `done=1` once released. A plan's apply finished when its receipt holds `done=1` and the board marker holds no `migrating`; `migrate local` requires that for its own plan hash. Two plans with the same list, or both empty, have two receipts.
 - None of these posts has a client ID: they are found by their labels, so an ID another post already uses cannot block them.
 
 **Notes on the spec (Revision 9 records them).**

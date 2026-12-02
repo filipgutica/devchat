@@ -283,3 +283,43 @@ test('the writer owns the host lock: killing any other process leaves it held, a
   await once(writer, 'exit')
   assert.equal(lockIsFree(lock), true, 'the lock outlived its writer')
 })
+
+test('sources finds the source list by its root labels across every page, never a thread whose reply carries them', async (t) => {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', silent)
+  const owner = board()
+  const tailnet = server.tailnet.request
+  // The client's paged read of a thread's replies, as the tailnet login (pinned in guide.json).
+  const replyTexts = async (rootId: string) => {
+    const texts: string[] = []
+    for (let after = rootId; ;) {
+      const response = await tailnet(`/messages/${rootId}?after=${after}`)
+      assert.equal(response.status, 200, response.body)
+      const { replies } = z.object({ replies: z.array(z.object({ id: z.string(), text: z.string() })) }).parse(JSON.parse(response.body))
+      if (replies.length === 0) return texts
+      texts.push(...replies.map(({ text }) => text))
+      after = replies.at(-1)?.id ?? after
+    }
+  }
+  // An older service-account thread whose reply carries the source list's label.
+  const decoy = await owner.post('sys', { text: 'another thread' })
+  await owner.reply(decoy.id, { text: 'a reply', labels: { kind: 'migration-sources' } })
+  await claimMigration(owner, planA, silent)
+  const many = Array.from({ length: 120 }, (_, n) => source(1000 + n))
+  await postSources(owner, planA, many.slice(0, 60), silent)
+  const [list] = (await owner.threads({ channel: 'sys', label: { kind: 'migration-sources' } })).threads
+    .map(({ message }) => message).filter(({ labels }) => labels.kind === 'migration-sources')
+  assert.ok(list)
+  // A second, newer root with the same labels, and enough newer threads to push both off the first page.
+  await owner.post('sys', { text: 'a newer list', labels: { kind: 'migration-sources' } })
+  for (let n = 0; n < 110; n += 1) {
+    const thread = await owner.post('sys', { text: `newer thread ${n}` })
+    await owner.reply(thread.id, { text: 'a reply', labels: { kind: 'migration-sources' } })
+  }
+  await postSources(owner, planA, many, silent)
+  assert.deepEqual(await replyTexts(list.id), many, 'every source lands in the oldest list root')
+  assert.deepEqual(await replyTexts(decoy.id), ['a reply'], 'the decoy thread gained nothing')
+})

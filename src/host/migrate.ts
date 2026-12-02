@@ -1,4 +1,4 @@
-import { BoardError, type Board } from '@vercel/board'
+import { BoardError, type Board, type MessageView } from '@vercel/board'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { closeSync, openSync } from 'node:fs'
@@ -78,13 +78,22 @@ async function readMarker(handle: Board) {
 
 const holder = (migrating: string | undefined) => (migrating === undefined ? 'migrating is unset' : `migrating=${migrating}`)
 
-/** The oldest root in `sys` with all of `labels`, written by this handle's own account. */
+/**
+ * The oldest root in `sys` that itself carries all of `labels`, written by this handle's own
+ * account. Board's label filter also matches a thread by a reply's labels, so each summary's root
+ * is checked, and every page is read before the oldest is picked.
+ */
 async function findSysRoot(handle: Board, labels: Record<string, string>) {
   const { principal } = await handle.me()
-  const { threads } = await handle.threads({ channel: channels.sys, label: labels })
-  return threads.map(({ message }) => message)
-    .filter((message) => message.by.principal === principal)
-    .sort((a, b) => Number(a.id) - Number(b.id))[0] ?? null
+  const roots: MessageView[] = []
+  for (let before: string | undefined; ;) {
+    const page = await handle.threads({ channel: channels.sys, label: labels, limit: 100, ...(before === undefined ? {} : { before }) })
+    roots.push(...page.threads.map(({ message }) => message).filter((message) => message.re === null && message.by.principal === principal
+      && Object.entries(labels).every(([key, value]) => message.labels[key] === value)))
+    if (!page.older) break
+    before = page.older
+  }
+  return roots.sort((a, b) => Number(a.id) - Number(b.id))[0] ?? null
 }
 
 const findReceipt = (handle: Board, plan: string) => findSysRoot(handle, { kind: migrationReceipt.kind, plan })
