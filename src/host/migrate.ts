@@ -1,5 +1,6 @@
 import { BoardError, type Board, type MessageView } from '@vercel/board'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { closeSync, openSync } from 'node:fs'
 import { z } from 'zod'
@@ -48,11 +49,16 @@ export const planHash = z.string().regex(/^[0-9a-f]{64}$/, 'A plan is its SHA-25
  */
 export const sourceList = { channel: channels.sys, labels: { kind: 'migration-sources' }, text: 'devchat migration source list' } as const
 /**
- * A plan's receipt in `sys`: `sources` posts it once the plan's whole list is on the board, and
- * `release` sets `done=1` before it lets go of the board marker. So a receipt with `done=1` and the
- * marker without `migrating` mean that plan's apply finished, whatever its list held.
+ * A plan's receipt in `sys`. The first `sources` run posts it before it appends anything, with the
+ * digest of the plan's list, so every later run must bring the same list; it sets `listed=1` once
+ * that list is on the board. `release` sets `done=1` before it lets go of the board marker. So a
+ * receipt with `done=1` and the marker without `migrating` mean that plan's apply finished, with
+ * exactly the list its digest names.
  */
 export const migrationReceipt = { channel: channels.sys, kind: 'migration-receipt', text: 'devchat migration receipt' } as const
+
+/** A list's digest: SHA-256, in hex, of its distinct IDs sorted and joined by newlines (an empty list hashes ''). */
+export const sourceListDigest = (ids: readonly string[]) => createHash('sha256').update([...new Set(ids)].sort().join('\n')).digest('hex')
 
 /**
  * The source IDs of a `--file`: one Field Guide ID per line, a final newline allowed. Any other line
@@ -113,29 +119,39 @@ export async function claimMigration(handle: Board, plan: string, log: Log) {
 }
 
 /**
- * Posts the plan's sources in the source list, then the plan's receipt, while the board marker
- * holds `plan`. A rerun posts only what is missing, so an interrupted run resumes.
+ * Posts the plan's sources in the source list while the board marker holds `plan`. The plan's
+ * receipt comes first and binds the plan to this list's digest; a run with another list for the
+ * same plan is refused before it writes anything. A rerun posts only what is missing.
  */
 export async function postSources(handle: Board, plan: string, sources: readonly string[], log: Log) {
   const { migrating } = (await readMarker(handle)).labels
   if (migrating !== plan) throw new Error(`the board marker does not hold this plan: ${holder(migrating)}`)
+  const wanted = [...new Set(sources)]
+  const digest = sourceListDigest(wanted)
+  let receipt = await findReceipt(handle, plan)
+  if (receipt && receipt.labels.digest !== digest) {
+    throw new Error(`plan ${plan}'s source list changed: its receipt holds digest ${receipt.labels.digest ?? '(none)'}, this list ${digest}`)
+  }
+  if (receipt) log(`unchanged: receipt for plan ${plan}`)
+  else {
+    receipt = await handle.post(migrationReceipt.channel, {
+      text: migrationReceipt.text,
+      labels: { kind: migrationReceipt.kind, plan, sources: String(wanted.length), digest },
+    })
+    log(`applied: receipt for plan ${plan} (${wanted.length} source IDs, digest ${digest})`)
+  }
   const root = await findSysRoot(handle, sourceList.labels)
     ?? await handle.post(sourceList.channel, { text: sourceList.text, labels: { ...sourceList.labels } })
   const listed = new Set((await readWholeThread(createBoardPort(handle), root.id)).replies.map(({ text }) => text))
-  const wanted = [...new Set(sources)]
   const missing = wanted.filter((source) => !listed.has(source))
   for (const source of missing) await handle.reply(root.id, { text: source })
   log(missing.length > 0 ? `applied: ${missing.length} source ID(s) added to the source list` : 'unchanged: source list')
   log(`unchanged: ${wanted.length - missing.length} source ID(s) already listed`)
-  if (await findReceipt(handle, plan)) {
-    log(`unchanged: receipt for plan ${plan}`)
-    return
+  if (receipt.labels.listed === '1') log(`unchanged: plan ${plan}'s source list is complete`)
+  else {
+    await handle.label(receipt.id, { set: { listed: '1' } })
+    log(`applied: plan ${plan}'s source list is complete`)
   }
-  await handle.post(migrationReceipt.channel, {
-    text: migrationReceipt.text,
-    labels: { kind: migrationReceipt.kind, plan, sources: String(wanted.length) },
-  })
-  log(`applied: receipt for plan ${plan} (${wanted.length} source IDs)`)
 }
 
 /**
@@ -153,7 +169,7 @@ export async function releaseMigration(handle: Board, plan: string, log: Log) {
     return
   }
   if (migrating !== plan) throw new Error(`another plan holds the board: ${holder(migrating)}`)
-  if (!receipt) throw new Error(`plan ${plan} has no source list yet: run migrate sources first`)
+  if (receipt?.labels.listed !== '1') throw new Error(`plan ${plan} has no complete source list yet: run migrate sources first`)
   if (receipt.labels.done !== '1') {
     await handle.label(receipt.id, { set: { done: '1' } })
     log(`applied: receipt for plan ${plan} complete`)

@@ -29,7 +29,7 @@ export const labelKeys = [
   'root', 're', 'date', 'to', 'done', 'refused', 'applied', 'state', 'act',
   'subject', 'origin', 'generic', 'created', 'linked', 'superseded-by', 'pin',
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
-  'private', 'block', 'react', 'digest', 'nonce', 'plan', 'sources',
+  'private', 'block', 'react', 'digest', 'nonce', 'plan', 'sources', 'listed',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const

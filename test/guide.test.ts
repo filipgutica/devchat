@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { board } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { migrationReceipt, sourceList } from '../src/host/migrate.ts'
+import { migrationReceipt, sourceList, sourceListDigest } from '../src/host/migrate.ts'
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
@@ -100,7 +101,10 @@ const fixture = z.strictObject({
   channels: z.array(z.strictObject({ name: z.string(), repo: z.string().nullable(), channel: z.string().nullable(), refused: z.string().nullable() })),
   migration: z.strictObject({
     sourceList: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), read: z.string(), replies: z.string() }),
-    receipt: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), labels, read: z.string(), example: labels }),
+    receipt: z.strictObject({
+      channel: z.literal('sys'), query: z.array(z.string()), labels, read: z.string(), digest: z.string(),
+      digests: z.array(z.strictObject({ name: z.string(), ids: z.array(z.string()), digest: z.string() })), example: labels,
+    }),
     rids: z.array(z.strictObject({
       name: z.string(),
       source: z.discriminatedUnion('scope', [
@@ -342,6 +346,8 @@ test('guide.json migration: the source list and receipt labels are the ones devc
   assert.deepEqual(receipt.query, [`kind=${migrationReceipt.kind}`, 'plan=<sha256>'])
   assert.deepEqual(Object.keys(receipt.example).sort(), Object.keys(receipt.labels).sort())
   assert.equal(receipt.example.kind, migrationReceipt.kind)
+  for (const { name, ids, digest } of receipt.digests) assert.equal(sourceListDigest(ids), digest, name)
+  assert.equal(receipt.digests[0]?.digest, createHash('sha256').update('').digest('hex'), 'an empty list hashes the empty string')
   // test/host-migrate.test.ts reads a real board with these queries.
 })
 

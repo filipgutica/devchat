@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -21,6 +22,8 @@ const [planC, planD, planE, planF, planG] = ['c', 'd', 'e', 'f', '0'].map((digit
 const { migration: pinnedReads } = z.object({ migration: z.object({
   sourceList: z.object({ query: z.array(z.string()) }), receipt: z.object({ query: z.array(z.string()) }),
 }) }).parse(JSON.parse(readFileSync(new URL('../fixtures/guide.json', import.meta.url), 'utf8')))
+/** The receipt's list digest, written from the docs: SHA-256 of the sorted distinct IDs, joined by newlines. */
+const digestOf = (ids: readonly string[]) => createHash('sha256').update([...new Set(ids)].sort().join('\n')).digest('hex')
 const threadsPage = z.object({ threads: z.array(z.object({ message: z.object({ id: z.string(), text: z.string(), labels: z.record(z.string(), z.string()) }) })) })
 const source = (n: number) => `guidance:v1:${n.toString(16).padStart(64, '0')}`
 const sources = [1, 2, 3, 4, 5].map(source)
@@ -92,27 +95,38 @@ test('migrate against vb serve: claim, sources, and release as the service accou
 
   await t.test('sources refuses another plan; release refuses a plan with no sources yet', async () => {
     await assert.rejects(postSources(owner, planB, sources, silent), new RegExp(`does not hold this plan: migrating=${planA}`))
-    await assert.rejects(releaseMigration(owner, planA, silent), new RegExp(`plan ${planA} has no source list yet: run migrate sources first`))
+    await assert.rejects(releaseMigration(owner, planA, silent), new RegExp(`plan ${planA} has no complete source list yet: run migrate sources first`))
     assert.deepEqual(await listed(), [])
     assert.deepEqual(await marker(), { epoch: '1', migrating: planA })
   })
 
-  await t.test('an interrupted sources run resumes under the same claim, and a rerun posts nothing new', async () => {
+  await t.test('an interrupted sources run: a retry with the same list completes it, a different list is refused before it appends', async () => {
     await assert.rejects(postSources(interrupted(owner, 2), planA, sources, silent), /interrupted/)
     assert.deepEqual(await listed(), sources.slice(0, 2))
-    assert.deepEqual(await receipts(planA), [], 'no receipt before every source is listed')
+    // The receipt came first and binds the plan to its list; it is not listed until every source is.
+    assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5', digest: digestOf(sources) }])
+    await assert.rejects(releaseMigration(owner, planA, silent), /has no complete source list yet/)
+    for (const other of [sources.slice(0, 3), [...sources, source(6)]]) {
+      await assert.rejects(postSources(owner, planA, other, silent), new RegExp(`plan ${planA}'s source list changed: its receipt holds digest ${digestOf(sources)}, this list ${digestOf(other)}`))
+    }
+    assert.deepEqual(await listed(), sources.slice(0, 2), 'a refused list appends nothing')
     await claimMigration(owner, planA, silent)
     const resumed: string[] = []
-    await postSources(owner, planA, sources, (line) => resumed.push(line))
+    // The same list in another order, with a repeat, is the same list.
+    await postSources(owner, planA, [...sources].reverse().concat(sources[0] ?? ''), (line) => resumed.push(line))
     assert.deepEqual(resumed, [
+      `unchanged: receipt for plan ${planA}`,
       'applied: 3 source ID(s) added to the source list', 'unchanged: 2 source ID(s) already listed',
-      `applied: receipt for plan ${planA} (5 source IDs)`,
+      `applied: plan ${planA}'s source list is complete`,
     ])
     const rerun: string[] = []
     await postSources(owner, planA, sources, (line) => rerun.push(line))
-    assert.deepEqual(rerun, ['unchanged: source list', 'unchanged: 5 source ID(s) already listed', `unchanged: receipt for plan ${planA}`])
-    assert.deepEqual(await listed(), sources)
-    assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5' }])
+    assert.deepEqual(rerun, [
+      `unchanged: receipt for plan ${planA}`, 'unchanged: source list', 'unchanged: 5 source ID(s) already listed',
+      `unchanged: plan ${planA}'s source list is complete`,
+    ])
+    assert.deepEqual([...await listed()].sort(), [...sources].sort())
+    assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5', digest: digestOf(sources), listed: '1' }])
   })
 
   await t.test('the tailnet login cannot post, reply, or label in sys: not the marker, the source list, or a receipt', async () => {
@@ -139,7 +153,7 @@ test('migrate against vb serve: claim, sources, and release as the service accou
       `unchanged: plan ${planA} is complete and migrating is unset`,
     ])
     assert.deepEqual(await marker(), { epoch: '1' })
-    assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5', done: '1' }])
+    assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5', digest: digestOf(sources), listed: '1', done: '1' }])
     await assert.rejects(postSources(owner, planA, sources, silent), /does not hold this plan: migrating is unset/)
     await assert.rejects(releaseMigration(owner, planB, silent), new RegExp(`plan ${planB} is not complete: it holds no receipt`))
   })
@@ -150,10 +164,21 @@ test('migrate against vb serve: claim, sources, and release as the service accou
       await postSources(owner, plan, list, silent)
       await releaseMigration(owner, plan, silent)
     }
-    assert.deepEqual(await receipts(planB), [{ kind: 'migration-receipt', plan: planB, sources: '5', done: '1' }])
-    assert.deepEqual(await receipts(planC), [{ kind: 'migration-receipt', plan: planC, sources: '0', done: '1' }])
-    assert.deepEqual(await receipts(planD), [{ kind: 'migration-receipt', plan: planD, sources: '0', done: '1' }])
-    assert.deepEqual(await listed(), sources)
+    const complete = { kind: 'migration-receipt', listed: '1', done: '1' }
+    assert.deepEqual(await receipts(planB), [{ ...complete, plan: planB, sources: '5', digest: digestOf(sources) }])
+    assert.deepEqual(await receipts(planC), [{ ...complete, plan: planC, sources: '0', digest: digestOf([]) }])
+    assert.deepEqual(await receipts(planD), [{ ...complete, plan: planD, sources: '0', digest: digestOf([]) }])
+    assert.deepEqual([...await listed()].sort(), [...sources].sort())
+  })
+
+  await t.test('a list that grows under the same plan is refused, so a receipt never certifies a list it did not see (Critic round 2)', async () => {
+    const planH = '1'.repeat(64)
+    await claimMigration(owner, planH, silent)
+    await postSources(owner, planH, [source(20)], silent)
+    await assert.rejects(postSources(owner, planH, [source(20), source(21)], silent), /source list changed/)
+    await releaseMigration(owner, planH, silent)
+    assert.ok(!(await listed()).includes(source(21)), 'the second list appended nothing')
+    assert.deepEqual(await receipts(planH), [{ kind: 'migration-receipt', plan: planH, sources: '1', digest: digestOf([source(20)]), listed: '1', done: '1' }])
   })
 
   await t.test('two plans claiming at once: exactly one holds the marker', async () => {
@@ -190,7 +215,7 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     const bad = run(['sources', '--plan', planG], `${source(7)}\nnot an id\n`)
     assert.equal(bad.status, 1)
     assert.match(bad.stderr, /line 2 of the source file is not a Field Guide ID/)
-    assert.deepEqual(await listed(), sources)
+    assert.ok(!(await listed()).includes(source(7)), 'a bad file posts nothing')
     const posted = run(['sources', '--plan', planG], `${source(7)}\n`)
     assert.equal(posted.status, 0, posted.stderr)
     assert.match(posted.stdout, /applied: 1 source ID\(s\) added/)
@@ -310,6 +335,7 @@ test('sources finds the source list by its root labels across every page, never 
   await claimMigration(owner, planA, silent)
   const many = Array.from({ length: 120 }, (_, n) => source(1000 + n))
   await postSources(owner, planA, many.slice(0, 60), silent)
+  await releaseMigration(owner, planA, silent)
   const [list] = (await owner.threads({ channel: 'sys', label: { kind: 'migration-sources' } })).threads
     .map(({ message }) => message).filter(({ labels }) => labels.kind === 'migration-sources')
   assert.ok(list)
@@ -319,7 +345,8 @@ test('sources finds the source list by its root labels across every page, never 
     const thread = await owner.post('sys', { text: `newer thread ${n}` })
     await owner.reply(thread.id, { text: 'a reply', labels: { kind: 'migration-sources' } })
   }
-  await postSources(owner, planA, many, silent)
+  await claimMigration(owner, planB, silent)
+  await postSources(owner, planB, many, silent)
   assert.deepEqual(await replyTexts(list.id), many, 'every source lands in the oldest list root')
   assert.deepEqual(await replyTexts(decoy.id), ['a reply'], 'the decoy thread gained nothing')
 })

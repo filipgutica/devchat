@@ -1663,13 +1663,41 @@
         "kind": "migration-receipt",
         "plan": "<sha256>",
         "sources": "<count>",
+        "digest": "<sha256 of the list>",
+        "listed": "1",
         "done": "1"
       },
-      "read": "Page through every /threads match and keep only roots that carry these labels themselves; take the oldest. A plan's apply is complete when its receipt holds done=1 and the board marker holds no migrating label. sources counts the plan's distinct source IDs.",
+      "read": "Page through every /threads match and keep only roots that carry these labels themselves; take the oldest. A plan's apply is complete when its receipt holds listed=1, done=1, and the digest of the plan's own list, and the board marker holds no migrating label. sources counts the plan's distinct source IDs.",
+      "digest": "SHA-256, in lowercase hex, of the distinct source IDs sorted by UTF-16 code unit (byte order for these ASCII IDs) and joined by a newline, with no trailing newline; an empty list hashes the empty string",
+      "digests": [
+        {
+          "name": "an empty list",
+          "ids": [],
+          "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "name": "one ID",
+          "ids": [
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001"
+          ],
+          "digest": "b82be2eddc01c31f7f01b6384c6e9b7adf29e81563d3dea151c6d98269df21f4"
+        },
+        {
+          "name": "order and repeats do not matter",
+          "ids": [
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000002",
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000002"
+          ],
+          "digest": "fc95d0da22a17c67a5e310efb3e4f7a057629cbadd382dc216b9781ec01ce7b1"
+        }
+      ],
       "example": {
         "kind": "migration-receipt",
         "plan": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "sources": "0",
+        "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "listed": "1",
         "done": "1"
       }
     },

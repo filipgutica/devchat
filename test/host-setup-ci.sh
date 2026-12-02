@@ -97,35 +97,46 @@ grep -q 'Done: 0 change(s).' <<<"$kept"
 [ "$(blocks)" = '[{"enabled":false},null,{"projectId":"project-1","model":"model-1","summaryTime":"07:30"}]' ] || die "--t3-origin '' wrote $(blocks)"
 [ "$(sudo sha256sum "$backup")" = "$saved" ] || die 'a later install replaced the saved settings'
 
-section 'migrate: an interrupted apply resumes under its claim, and a rerun posts nothing new'
+section 'migrate: an apply resumes under its claim, a rerun posts nothing new, and its list cannot change'
 plan_a=$(printf 'a%.0s' {1..64}); plan_b=$(printf 'b%.0s' {1..64})
 source_ids() { for n in "$@"; do printf 'guidance:v1:%064x\n' "$n"; done; }
 source_ids 1 2 > "$RUNNER_TEMP/sources-half"
-source_ids 1 2 3 4 > "$RUNNER_TEMP/sources-all"
+source_ids 4 3 2 1 2 > "$RUNNER_TEMP/sources-all"
 source_ids 5 6 > "$RUNNER_TEMP/sources-other"
 : > "$RUNNER_TEMP/sources-none"
+# The digest a receipt must hold for a file, by guide.json's rule: SHA-256 of the distinct IDs,
+# sorted, joined by newlines, with no trailing newline.
+file_digest() { printf '%s' "$(LC_ALL=C sort -u "$1")" | sha256sum | cut -d' ' -f1; }
 # The board marker's migrating label, the source list's reply count, and each plan's receipt
-# (first 4 hex of its hash, then done or pending), as the service account reads sys.
+# (first 4 hex of its hash, then done, listed, or pending), as the service account reads sys.
 sys_state() { vb --json read sys | node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
   const { threads } = JSON.parse(t)
   const marker = threads.find(({ message }) => message.labels.epoch !== undefined)
   const list = threads.find(({ message }) => message.labels.kind === "migration-sources")
-  const receipts = threads.filter(({ message }) => message.labels.kind === "migration-receipt")
-    .map(({ message }) => `${message.labels.plan.slice(0, 4)}:${message.labels.done === "1" ? "done" : "pending"}`).sort()
+  const receipts = threads.filter(({ message }) => message.labels.kind === "migration-receipt").map(({ message: { labels } }) =>
+    `${labels.plan.slice(0, 4)}:${labels.done === "1" ? "done" : labels.listed === "1" ? "listed" : "pending"}`).sort()
   console.log(`migrating=${marker.message.labels.migrating ?? "unset"} sources=${list ? list.replies : 0} receipts=${receipts.join(",") || "none"}`)
+})'; }
+# The digest label on a plan's receipt.
+receipt_digest() { vb --json read sys | PLAN=$1 node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
+  const receipt = JSON.parse(t).threads.find(({ message }) => message.labels.kind === "migration-receipt" && message.labels.plan === process.env.PLAN)
+  console.log(receipt?.message.labels.digest ?? "none")
 })'; }
 "$bin" migrate claim --plan "$plan_a"
 if out=$("$bin" migrate release --plan "$plan_a" 2>&1); then die 'release ran before sources'; fi
-grep -q "has no source list yet: run migrate sources first" <<<"$out" || die "release without sources: $out"
-"$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-half"
-# The apply stops here, as if interrupted. Its rerun claims again and posts the whole list.
+grep -q "has no complete source list yet: run migrate sources first" <<<"$out" || die "release without sources: $out"
+out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
+grep -q 'applied: 4 source ID(s) added' <<<"$out" || die "sources did not add the plan's 4 distinct IDs: $out"
+[ "$(receipt_digest "$plan_a")" = "$(file_digest "$RUNNER_TEMP/sources-all")" ] || die "the receipt holds digest $(receipt_digest "$plan_a")"
+# The apply stops here, as if interrupted. Its rerun claims again, and sources posts nothing new.
 out=$("$bin" migrate claim --plan "$plan_a")
 grep -q "unchanged: migrating=$plan_a" <<<"$out" || die "a second claim with the same plan did not resume: $out"
-out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
-grep -q 'applied: 2 source ID(s) added' <<<"$out" || die "the resumed apply did not add the missing sources: $out"
 rerun=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
 grep -q 'Done: 0 change(s).' <<<"$rerun" || die "a rerun of sources changed something: $rerun"
-[ "$(sys_state)" = "migrating=$plan_a sources=4 receipts=aaaa:pending" ] || die "after the rerun: $(sys_state)"
+# Another list under the same plan is refused before it writes anything.
+if out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-half" 2>&1); then die 'sources accepted another list for the same plan'; fi
+grep -q "plan $plan_a's source list changed" <<<"$out" || die "a changed list was not refused by its digest: $out"
+[ "$(sys_state)" = "migrating=$plan_a sources=4 receipts=aaaa:listed" ] || die "after the reruns: $(sys_state)"
 "$bin" migrate release --plan "$plan_a"
 rerun=$("$bin" migrate release --plan "$plan_a")
 grep -q 'Done: 0 change(s).' <<<"$rerun" || die "a rerun of release changed something: $rerun"
@@ -140,6 +151,7 @@ waited=$(( $(date +%s) - started ))
 wait "$holder"
 [ "$waited" -ge 3 ] || die "the claim did not wait for the host lock (${waited}s)"
 "$bin" migrate sources --plan "$plan_b" --file "$RUNNER_TEMP/sources-none"
+[ "$(receipt_digest "$plan_b")" = "$(file_digest "$RUNNER_TEMP/sources-none")" ] || die "an empty list's receipt holds digest $(receipt_digest "$plan_b")"
 "$bin" migrate release --plan "$plan_b"
 
 section 'migrate: two late bundles claim at once, and exactly one holds the board'
