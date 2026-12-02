@@ -44,8 +44,7 @@ export const planHash = z.string().regex(/^[0-9a-f]{64}$/, 'A plan is its SHA-25
 
 /**
  * The source list in `sys` (§9): one root, found by its label, whose replies each hold one source ID
- * a plan retired or rejected. One set for every plan. Posts carry no client ID, so no other post's
- * ID can block them; the host lock keeps a second root or a repeated reply from appearing.
+ * a plan retired or rejected. One set for every plan; the plan that first needs it creates it.
  */
 export const sourceList = { channel: channels.sys, labels: { kind: 'migration-sources' }, text: 'devchat migration source list' } as const
 /**
@@ -56,6 +55,16 @@ export const sourceList = { channel: channels.sys, labels: { kind: 'migration-so
  * exactly the list its digest names.
  */
 export const migrationReceipt = { channel: channels.sys, kind: 'migration-receipt', text: 'devchat migration receipt' } as const
+
+/**
+ * Client IDs of a plan's posts in `sys`. They are stable, so a writer that reads before an earlier
+ * writer's post has landed posts the same post again, which Board replays, and never a second one.
+ */
+export const migrationIds = {
+  receipt: (plan: string) => `migration-receipt:${plan}`,
+  sourceList: (plan: string) => `migration-sources:${plan}`,
+  source: (plan: string, source: string) => `migration:${plan}:${source}`,
+}
 
 /** A list's digest: SHA-256, in hex, of its distinct IDs sorted and joined by newlines (an empty list hashes ''). */
 export const sourceListDigest = (ids: readonly string[]) => createHash('sha256').update([...new Set(ids)].sort().join('\n')).digest('hex')
@@ -74,7 +83,28 @@ export function parseSourceIds(text: string) {
 
 type Log = (line: string) => void
 
-const isLabelConflict = (error: unknown) => error instanceof BoardError && error.code === 'label_conflict'
+const isBoardError = (code: string) => (error: unknown) => error instanceof BoardError && error.code === code
+const isLabelConflict = isBoardError('label_conflict')
+const isDuplicateId = isBoardError('duplicate_id')
+
+/**
+ * Posts under the stable client ID `id`. When another post of this account already holds the ID
+ * (Board's 409 `duplicate_id`), that post is used only if `expected` accepts it, as `what`: one an
+ * earlier writer posted. Any other post is never adopted, and the write is refused, naming the ID.
+ */
+async function postOnce(handle: Board, id: string, what: string, write: () => Promise<MessageView>, expected: (message: MessageView) => boolean) {
+  try {
+    return await write()
+  } catch (error) {
+    if (!isDuplicateId(error)) throw error
+    const held = await handle.posted(id)
+    if (expected(held)) return held
+    throw new Error(`client ID ${id} is held by another post, not ${what}: remove that post, then run migrate again`)
+  }
+}
+
+const isSysRoot = (message: MessageView, labels: Record<string, string>) => message.channel === channels.sys && message.re === null
+  && Object.entries(labels).every(([key, value]) => message.labels[key] === value)
 
 /** The board marker, after checking that this handle is the service account that posted it. */
 async function readMarker(handle: Board) {
@@ -94,8 +124,7 @@ async function findSysRoot(handle: Board, labels: Record<string, string>) {
   const roots: MessageView[] = []
   for (let before: string | undefined; ;) {
     const page = await handle.threads({ channel: channels.sys, label: labels, limit: 100, ...(before === undefined ? {} : { before }) })
-    roots.push(...page.threads.map(({ message }) => message).filter((message) => message.re === null && message.by.principal === principal
-      && Object.entries(labels).every(([key, value]) => message.labels[key] === value)))
+    roots.push(...page.threads.map(({ message }) => message).filter((message) => message.by.principal === principal && isSysRoot(message, labels)))
     if (!page.older) break
     before = page.older
   }
@@ -128,23 +157,27 @@ export async function postSources(handle: Board, plan: string, sources: readonly
   if (migrating !== plan) throw new Error(`the board marker does not hold this plan: ${holder(migrating)}`)
   const wanted = [...new Set(sources)]
   const digest = sourceListDigest(wanted)
-  let receipt = await findReceipt(handle, plan)
-  if (receipt && receipt.labels.digest !== digest) {
+  const found = await findReceipt(handle, plan)
+  const receiptLabels = { kind: migrationReceipt.kind, plan }
+  const receipt = found ?? await postOnce(handle, migrationIds.receipt(plan), `plan ${plan}'s receipt in sys`,
+    () => handle.post(migrationReceipt.channel, {
+      id: migrationIds.receipt(plan), text: migrationReceipt.text, labels: { ...receiptLabels, sources: String(wanted.length), digest },
+    }),
+    (message) => isSysRoot(message, receiptLabels))
+  if (receipt.labels.digest !== digest) {
     throw new Error(`plan ${plan}'s source list changed: its receipt holds digest ${receipt.labels.digest ?? '(none)'}, this list ${digest}`)
   }
-  if (receipt) log(`unchanged: receipt for plan ${plan}`)
-  else {
-    receipt = await handle.post(migrationReceipt.channel, {
-      text: migrationReceipt.text,
-      labels: { kind: migrationReceipt.kind, plan, sources: String(wanted.length), digest },
-    })
-    log(`applied: receipt for plan ${plan} (${wanted.length} source IDs, digest ${digest})`)
-  }
-  const root = await findSysRoot(handle, sourceList.labels)
-    ?? await handle.post(sourceList.channel, { text: sourceList.text, labels: { ...sourceList.labels } })
+  log(found ? `unchanged: receipt for plan ${plan}` : `applied: receipt for plan ${plan} (${wanted.length} source IDs, digest ${digest})`)
+  const root = await findSysRoot(handle, sourceList.labels) ?? await postOnce(handle, migrationIds.sourceList(plan), 'the source list in sys',
+    () => handle.post(sourceList.channel, { id: migrationIds.sourceList(plan), text: sourceList.text, labels: { ...sourceList.labels } }),
+    (message) => isSysRoot(message, sourceList.labels))
   const listed = new Set((await readWholeThread(createBoardPort(handle), root.id)).replies.map(({ text }) => text))
   const missing = wanted.filter((source) => !listed.has(source))
-  for (const source of missing) await handle.reply(root.id, { text: source })
+  for (const source of missing) {
+    const id = migrationIds.source(plan, source)
+    await postOnce(handle, id, 'a reply in the source list', () => handle.reply(root.id, { id, text: source }),
+      (message) => message.re === root.id && message.text === source)
+  }
   log(missing.length > 0 ? `applied: ${missing.length} source ID(s) added to the source list` : 'unchanged: source list')
   log(`unchanged: ${wanted.length - missing.length} source ID(s) already listed`)
   if (receipt.labels.listed === '1') log(`unchanged: plan ${plan}'s source list is complete`)
@@ -164,7 +197,9 @@ export async function releaseMigration(handle: Board, plan: string, log: Log) {
   const { migrating } = marker.labels
   const receipt = await findReceipt(handle, plan)
   if (migrating === undefined) {
-    if (receipt?.labels.done !== '1') throw new Error(`plan ${plan} is not complete: it holds no receipt with done=1, and migrating is unset`)
+    if (receipt?.labels.listed !== '1' || receipt.labels.done !== '1') {
+      throw new Error(`plan ${plan} is not complete: it holds no receipt with listed=1 and done=1, and migrating is unset`)
+    }
     log(`unchanged: plan ${plan} is complete and migrating is unset`)
     return
   }

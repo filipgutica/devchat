@@ -350,3 +350,70 @@ test('sources finds the source list by its root labels across every page, never 
   assert.deepEqual(await replyTexts(list.id), many, 'every source lands in the oldest list root')
   assert.deepEqual(await replyTexts(decoy.id), ['a reply'], 'the decoy thread gained nothing')
 })
+
+/** A fresh board with the service account set up, as `devchat-host migrate` writes it. */
+async function migrateBoard(t: TestContext) {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', silent)
+  return board()
+}
+
+/** Every root in sys and the replies of each, as the service account reads them. */
+async function sysThreads(owner: Board) {
+  const { threads } = await owner.threads({ channel: 'sys', limit: 500 })
+  return Promise.all(threads.map(async ({ message }) => ({ labels: message.labels, replies: (await owner.thread(message.id)).replies.map(({ text }) => text) })))
+}
+
+/**
+ * A board whose reads lag its writes: no root in a channel, no reply in a thread. So a writer reads
+ * as if an earlier writer's posts were still landing when it read.
+ */
+function lagging(handle: Board): Board {
+  return {
+    ...handle,
+    threads: async (query) => ({ ...await handle.threads(query), threads: [], older: null }),
+    thread: async (id, query) => ({ ...await handle.thread(id, query), replies: [] }),
+  }
+}
+
+test("a writer that reads before an earlier writer's posts land posts each of them once (Critic round 3)", async (t) => {
+  const owner = await migrateBoard(t)
+  await claimMigration(owner, planA, silent)
+  // The earlier writer posted the receipt, the list, and two sources, then died.
+  await assert.rejects(postSources(interrupted(owner, 2), planA, sources, silent), /interrupted/)
+  await postSources(lagging(owner), planA, sources, silent)
+  const sys = (await sysThreads(owner)).filter(({ labels }) => labels.kind !== undefined)
+  assert.deepEqual(sys.map(({ labels }) => labels.kind).sort(), ['migration-receipt', 'migration-sources'], 'one receipt, one source list')
+  assert.deepEqual(sys.find(({ labels }) => labels.kind === 'migration-sources')?.replies.sort(), [...sources].sort(), 'each source once')
+  assert.equal(sys.find(({ labels }) => labels.kind === 'migration-receipt')?.labels.listed, '1')
+})
+
+test('a post that holds a migrate client ID elsewhere is never adopted: the write is refused and names it (Critic round 3)', async (t) => {
+  const kinds = async (owner: Board) => (await sysThreads(owner)).flatMap(({ labels }) => (labels.kind === undefined ? [] : [labels.kind]))
+  await t.test('the receipt ID', async (t) => {
+    const owner = await migrateBoard(t)
+    await claimMigration(owner, planA, silent)
+    await owner.post('dream', { id: `migration-receipt:${planA}`, text: 'another post' })
+    await assert.rejects(postSources(owner, planA, sources, silent),
+      new RegExp(`client ID migration-receipt:${planA} is held by another post, not plan ${planA}'s receipt in sys`))
+    assert.deepEqual(await kinds(owner), [], 'nothing posted')
+  })
+  await t.test("a source's ID", async (t) => {
+    const owner = await migrateBoard(t)
+    await claimMigration(owner, planA, silent)
+    await owner.post('dream', { id: `migration:${planA}:${source(3)}`, text: source(3) })
+    await assert.rejects(postSources(owner, planA, sources, silent),
+      new RegExp(`client ID migration:${planA}:${source(3)} is held by another post, not a reply in the source list`))
+    const sys = await sysThreads(owner)
+    assert.equal(sys.find(({ labels }) => labels.kind === 'migration-receipt')?.labels.listed, undefined, 'the list is not complete')
+  })
+})
+
+test('release with migrating unset requires a receipt with listed=1 as well as done=1 (Critic round 3)', async (t) => {
+  const owner = await migrateBoard(t)
+  await owner.post('sys', { text: 'devchat migration receipt', labels: { kind: 'migration-receipt', plan: planA, sources: '0', digest: digestOf([]), done: '1' } })
+  await assert.rejects(releaseMigration(owner, planA, silent), new RegExp(`plan ${planA} is not complete`))
+})
