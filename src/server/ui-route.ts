@@ -196,7 +196,8 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
  * write and resends the same body with it on a retry. A retry of a write the app already made
  * answers 200 with the same `{rid, state}` and writes nothing; a new write answers 201. The same rid
  * with another body answers 409 `conflict`. Refusals: 400 for an invalid body, `repo`, `re`, or
- * `invalid`; 404 `root`; 422 `guard`; 503 while the guard is missing.
+ * `invalid`; 404 `root`; 422 `guard`; 503 while the guard is missing. A guidance write (`guide-*`)
+ * is the exception: it binds no rid, and its replay is found on the record (see `guideWrite`).
  *
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.

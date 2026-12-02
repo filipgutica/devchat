@@ -2313,3 +2313,9 @@ test('A failed guidance read shows why; a link to a channel devchat does not lis
   await open(page, host, '#/guidance?channel=guide/gh/example/devchat')
   await expect(page.getByRole('alert')).toContainText('devchat refused a read (500): board unreachable')
 })
+
+test('Guidance on a board with none yet says so', async ({ page, host }) => {
+  await open(page, host, '#/guidance')
+  await expect(page.getByText('No guidance in Global yet.')).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Scope' }).locator('option')).toHaveText(['Global'])
+})

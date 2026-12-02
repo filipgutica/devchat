@@ -1212,3 +1212,10 @@ test('A refused edit writes nothing: over 400 characters, [confirmed], the guard
   }
   assert.deepEqual(await host.snapshot(channel), before)
 })
+
+test('On a board with no guidance yet, the Guidance read lists guide/global with no records', async (t) => {
+  const host = await startGuideHost(t)
+  const read = await host.guide()
+  assert.equal(read.status, 200)
+  assert.deepEqual(read.json<GuideReadBody>(), { channels: ['guide/global'], channel: 'guide/global', records: [] })
+})
