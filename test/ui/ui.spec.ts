@@ -682,6 +682,11 @@ test('A repo name with % links and opens its channel; a malformed link shows not
   await page.getByRole('tab', { name: 'Work' }).click()
   await expect(rows(page, 'Open work items in #100%done')).toHaveCount(1)
   expect(page.url()).toContain('#/repo/example/100%25done')
+  // A new item there would carry that repo, which no write may name now.
+  await page.getByRole('tab', { name: 'Todos' }).click()
+  await composer(page, 'New todo in #100%done').fill('Check the import.')
+  await composer(page, 'New todo in #100%done').press('Enter')
+  await expect(page.locator('.field-error')).toHaveText("Not saved: devchat takes only a GitHub repo name whose owner is on the host's allowlist.")
 
   for (const hash of ['#/repo/example/100%done', '#/repo/example/', '#/repo/', '#/repo', '#/repo//one', '#/repo/example', '#/repo/example/one%2Ftwo', '#/repo/a/b/c']) {
     await page.goto(`${host.url}#/needs-you`)

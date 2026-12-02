@@ -163,6 +163,12 @@ test('install flags: push, t3, and coordinator merge field by field, a rerun wit
   assert.deepEqual(merge({ 't3-origin': '' }, full), withoutT3)
   // The flags pass install's own schema first, as `devchat-host install` parses them.
   assert.deepEqual(installSettingsSchema.parse({ ...ports, ...blockFlags({ 't3-origin': '' }) }).t3, { origin: '' })
+  // Install takes only owners GitHub would name; an app.json an earlier install wrote still loads.
+  for (const owner of ['a--b', '-a', 'a-', 'a_b', 'e'.repeat(40)]) {
+    assert.equal(installSettingsSchema.safeParse({ ...ports, allowlist: [owner] }).success, false, owner)
+  }
+  assert.deepEqual(installSettingsSchema.parse({ ...ports, allowlist: ['example', 'Ex-ample', 'e'.repeat(39)] }).allowlist, ['example', 'Ex-ample', 'e'.repeat(39)])
+  assert.deepEqual(settingsSchema.parse({ ...ports, allowlist: ['a--b'] }).allowlist, ['a--b'])
   // A partial block on a first install names the flag it misses; values outside their shape are refused.
   assert.throws(() => merge({ 't3-access': 'auto' }, settings), /--t3-origin and --t3-access/)
   assert.throws(() => merge({ 'summary-time': '07:30' }, settings), /--coordinator-project and --coordinator-model/)

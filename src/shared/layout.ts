@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { githubRepoPattern, isDotRepoName } from './github.ts'
 
 export const channels = {
   inbox: 'inbox',
@@ -45,6 +44,9 @@ export const deferredIntentKinds = [] as const
 // A canonical Board client ID adds the four-character app: prefix to the intent's rid. A rid is
 // also a label value and a label-query term, so it excludes `|`, which Board reads as OR.
 export const rid = z.string().max(196).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, 'A rid uses letters, digits, and . _ : -')
+/** The two reactions the UI offers (§13). */
+export const reactions = ['up', 'down'] as const
+export type Reaction = typeof reactions[number]
 /**
  * The rids the web UI makes: `ui-` and a lowercase UUID. The app refuses an intent whose rid starts
  * with `ui-`, ignoring case, so no agent can claim or forge a UI post's rid.
@@ -83,9 +85,6 @@ export function parseDeliveryId(value: string): DeliveryTarget | null {
 
 /** A delivery ID (`parseDeliveryId`): the one parser for the record, the envelope, and the ack. */
 export const deliveryId = z.string().refine((value) => parseDeliveryId(value) !== null, 'A delivery ID is <rid>, summary@<YYYY-MM-DD>, or <rid>@<YYYY-MM-DD>')
-const githubRepo = z.string()
-  .regex(githubRepoPattern, 'A repo is <owner>/<repo> as GitHub names it')
-  .refine((repo) => !isDotRepoName(repo), 'A repo name is not . or ..')
 const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 // Fields the app copies into labels must fit Board's label values: 1 to 256 characters, with no
 // control characters and no lone surrogates. The host's settings use it for the machine map too.
@@ -191,14 +190,26 @@ export type Intent = z.infer<typeof intentSchema>
 /**
  * A write the user makes in the web UI, as the UI route takes it (§12). The browser makes the
  * post's `rid` once per write, in the UI namespace, and sends the same body with it on every retry;
- * the app adds `by=user`. A new todo or work item takes the `repo` of the project channel in view,
- * or none in #global. An answer carries `re`, the `turn` the UI showed, while the root has
- * `ask=open` (§2, DC-40).
+ * the app adds `by=user`. A new todo, work item, or message takes the `repo` of the project channel
+ * in view, or none in #global; the writer refuses one GitHub would not name, or off the allowlist,
+ * as `repo`, so the UI can say why. An answer carries `re`, the `turn` the UI showed, while the root has
+ * `ask=open` (§2, DC-40); it goes under a work item or a message. A reaction names its thread's
+ * root and the post it reacts to (`re`), the root or a reply an agent wrote (§13).
  */
 export const userWriteSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.enum(['todo', 'work']), rid: uiRid, text, repo: githubRepo.optional() }),
+  z.strictObject({ kind: z.enum(['todo', 'work', 'msg']), rid: uiRid, text, repo: labelValue.optional() }),
   z.strictObject({ kind: z.literal('answer'), rid: uiRid, root: rid, re: rid.optional(), text }),
   z.strictObject({ kind: z.literal('done'), rid: uiRid, root: rid }),
+  z.strictObject({ kind: z.literal('react'), rid: uiRid, root: rid, re: rid, react: z.enum(reactions) }),
 ])
+
+/**
+ * A reaction's text (§13). On a question it says what the user approved, so the agent reads the same
+ * answer whether or not the app accepted it; on any other post it is the emoji.
+ */
+export function reactionText(react: Reaction, onAsk: boolean) {
+  if (!onAsk) return react === 'up' ? '👍' : '👎'
+  return react === 'up' ? 'The user reacted 👍: yes, do your recommendation' : 'The user reacted 👎: no, not your recommendation'
+}
 
 export type UserWrite = z.infer<typeof userWriteSchema>
