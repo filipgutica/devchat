@@ -589,12 +589,29 @@ test('The user writes a message, answers and resolves under it, and reacts; read
   assert.equal(tap.status, 201)
   assert.deepEqual(tap.json().state, { status: 'open', ask: 'answered', turn: tap.json().rid })
   assert.equal((await host.posted('ask-1')).labels.react, 'up')
-  assert.equal((await host.write({ kind: 'react', root, re: root, react: 'up' })).json<{ refused: string }>().refused, 're', 'the user\'s own message')
-  assert.equal((await host.write({ kind: 'answer', root, text: 'Tonight.' })).status, 201)
+  // The user's own message takes a reaction too; a retry of that message still replays.
+  const own = await host.write({ kind: 'react', root, re: root, react: 'up' })
+  assert.equal(own.status, 201)
+  assert.deepEqual((await host.posted(own.json().rid)).labels, { rid: own.json().rid, by: 'user', kind: 'react', react: 'up', re: root })
+  assert.equal((await host.posted(root)).labels.react, 'up')
+  assert.equal((await host.write({ kind: 'msg', rid: root, text: 'Rerun the nightly import.', repo: 'example/one' })).status, 200)
+  const typed = await host.write({ kind: 'answer', root, text: 'Tonight.' })
+  assert.equal(typed.status, 201)
+  // The user's replies are answers and reactions: none takes a reaction.
+  for (const re of [typed.json().rid, tap.json().rid]) {
+    assert.equal((await host.write({ kind: 'react', root, re, react: 'up' })).json<{ refused: string }>().refused, 're', re)
+  }
   assert.deepEqual((await host.write({ kind: 'done', root })).json().state, { status: 'done' })
 
   const crossSite = await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': 'cross-site' } })
   assert.equal(crossSite.status, 403)
   assert.equal((await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': undefined } })).status, 200, 'curl sends no Fetch Metadata')
   for (const response of [crossSite, tap, await host.call('/api/ui/channels')]) assert.equal(response.headers['x-content-type-options'], 'nosniff')
+})
+
+test('A UI route answer sends nosniff when a read fails on the board', async (t) => {
+  const host = await startHost(t, { readBoard: () => { throw new Error('the board is down') } })
+  const failed = await host.call('/api/ui/needs-you')
+  assert.equal(failed.status, 500)
+  assert.equal(failed.headers['x-content-type-options'], 'nosniff')
 })

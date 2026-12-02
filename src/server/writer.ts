@@ -131,10 +131,10 @@ const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => (
  * labels, and a post without `digest` was not written as `post`, so neither is.
  */
 function isWrittenAs(written: MessageView, post: PlannedPost) {
-  // Labels the app sets on a post after writing it: a root's state and `env`, and on an agent's
-  // post the `react` a user reaction sets (a user's own reaction carries `react` as written).
+  // Labels the app sets on a post after writing it: a root's state and `env`, and the `react` a
+  // user's reaction sets on the post it names. A reaction carries its own `react` as written.
   const later = (key: string) => (written.re === null && (isStateLabel(key) || key === 'env'))
-    || (key === 'react' && written.labels.by !== 'user')
+    || (key === 'react' && post.labels.react === undefined)
   const fixed = (labels: Labels) => Object.fromEntries(Object.entries(labels).filter(([key]) => !later(key)))
   return !written.deleted && written.channel === post.channel && written.re === post.parent
     && isDeepStrictEqual(fixed(written.labels), fixed(post.labels))
@@ -408,14 +408,14 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * the post it names, where the newest reaction wins (§2, §13). The app accepts it as the user's
    * answer, `kind=answer`, when `re` names the question that `turn` names while `ask=open`; else it
    * is `kind=react`. That decision is stored in the post, so a retry replays it as first written,
-   * even after the thread moved on; a retry also sets a `react` label a crash left unset. A
-   * reaction may name the root or a live reply an agent wrote: `re` otherwise.
+   * even after the thread moved on. A reaction may name the root, or a live reply in its thread that
+   * the user did not write (the user's replies are answers and reactions): `re` otherwise.
    */
   async function writeReaction(port: BoardPort, write: Extract<UserWrite, { kind: 'react' }>): Promise<UserWriteResult> {
     const root = await userWriteRoot(port, write.root, conversationChannels)
     if (!root) return { refused: 'root' }
     const target = write.re === write.root ? root : await findOwn(port, `app:${write.re}`)
-    if (!target || target.deleted || (target !== root && target.re !== root.id) || target.labels.by === 'user') return { refused: 're' }
+    if (!target || target.deleted || (target !== root && (target.re !== root.id || target.labels.by === 'user'))) return { refused: 're' }
     const planned = (kind: 'answer' | 'react') => withDigest({
       channel: root.channel,
       parent: root.id,
@@ -427,7 +427,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (written) {
       const { kind } = written.labels
       if ((kind !== 'answer' && kind !== 'react') || !isWrittenAs(written, planned(kind))) return { refused: 'conflict' }
-      if (target.labels.react === undefined) await port.setLabels(target.id, { set: { react: write.react } })
+      await showNewestReaction(port, root.id, target)
       return { rid: write.rid, state: await foldThread(port, root.id), replayed: true }
     }
     // The thread as its posts fold now, not the root's labels: a crash can leave those behind.
@@ -436,8 +436,19 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const { text, labels } = planned(accepted ? 'answer' : 'react')
     const message = await writeCanonical(() => port.reply(root.id, { id, text, labels }))
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
-    await port.setLabels(target.id, { set: { react: write.react } })
+    await showNewestReaction(port, root.id, target)
     return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
+  }
+
+  /**
+   * Sets `react` on `target` to the newest reaction to it in its thread's log. A retry after a crash
+   * between a reaction and this label so restores the newest one, not the one being retried.
+   */
+  async function showNewestReaction(port: BoardPort, rootId: string, target: MessageView) {
+    const { replies } = await readWholeThread(port, rootId)
+    const react = replies.filter(({ deleted, labels }) => !deleted && labels.by === 'user' && labels.re === target.labels.rid)
+      .map(({ labels }) => labels.react).filter((value) => value !== undefined).at(-1)
+    if (react !== undefined && target.labels.react !== react) await port.setLabels(target.id, { set: { react } })
   }
 
   return {

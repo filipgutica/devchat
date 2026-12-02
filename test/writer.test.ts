@@ -839,6 +839,20 @@ test('A reaction is refused for a missing root, a post outside its thread, and a
   assert.deepEqual((await host.messages('inbox')).filter(({ labels }) => labels.refused), [])
 })
 
+test('After a crash between a later reaction and its react label, the retry shows the newest reaction', async (t) => {
+  const host = await askedHost(t)
+  await host.writer().writeUser({ kind: 'react', rid: ui(12), root: 'work-1', re: 'note-1', react: 'up' })
+  const down = { kind: 'react', rid: ui(13), root: 'work-1', re: 'note-1', react: 'down' } as const
+  await assert.rejects(host.writer((call) => call.method === 'reply' && call.id === `app:${ui(13)}`).writeUser(down), /crash/)
+  assert.equal((await host.canonical('note-1'))?.labels.react, 'up')
+  const retry = await host.writer().writeUser(down)
+  assert.ok(!('refused' in retry) && retry.replayed)
+  assert.equal((await host.canonical('note-1'))?.labels.react, 'down')
+  // A retry of the older tap leaves the newest reaction shown.
+  await host.writer().writeUser({ kind: 'react', rid: ui(12), root: 'work-1', re: 'note-1', react: 'up' })
+  assert.equal((await host.canonical('note-1'))?.labels.react, 'down')
+})
+
 test('After a crash between a reaction and its react label, the retry replays and sets the label', async (t) => {
   const host = await askedHost(t)
   const tap = { kind: 'react', rid: ui(11), root: 'work-1', re: 'ask-1', react: 'up' } as const

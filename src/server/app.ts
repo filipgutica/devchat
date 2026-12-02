@@ -147,6 +147,8 @@ export function createApp({ version, openBoard = () => board(), writerStats, ui,
   return createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://app.invalid')
     if (uiRoute && url.pathname.startsWith('/api/ui/')) {
+      // Every UI route answer, an error too, is read only as what it says it is.
+      response.setHeader('X-Content-Type-Options', 'nosniff')
       return void uiRoute(request, response, url).catch((error: unknown) => {
         console.error('devchat: UI route failed:', error instanceof Error ? error.message : error)
         if (!response.headersSent) response.writeHead(500)

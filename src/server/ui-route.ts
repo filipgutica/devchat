@@ -30,7 +30,7 @@ const searchLimit = 50
 const maxQuery = 200
 
 const json = (response: ServerResponse, status: number, body: unknown) => void response
-  .writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+  .writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
   .end(JSON.stringify(body))
 
 /** A header's one value, or undefined when it is missing or sent more than once. */
