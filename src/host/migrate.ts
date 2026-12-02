@@ -59,6 +59,9 @@ export const migrationReceipt = { channel: channels.sys, kind: 'migration-receip
 /**
  * Client IDs of a plan's posts in `sys`. They are stable, so a writer that reads before an earlier
  * writer's post has landed posts the same post again, which Board replays, and never a second one.
+ * Board 0.56.1's client posts each as `key:<this principal>:<32 hex>`, derived from it, and Board
+ * refuses a `key:` ID from any other principal (400): so only the service account can hold them,
+ * and the tailnet login cannot post under one first.
  */
 const migrationIds = {
   receipt: (plan: string) => `migration-receipt:${plan}`,
@@ -86,24 +89,32 @@ type Log = (line: string) => void
 const isBoardError = (code: string) => (error: unknown) => error instanceof BoardError && error.code === code
 const isLabelConflict = isBoardError('label_conflict')
 const isDuplicateId = isBoardError('duplicate_id')
+const isPostNotFound = isBoardError('post_not_found')
 
 /**
  * Posts under the stable client ID `id`, and returns the post only if `expected` accepts it as
  * `what`. On Board 0.56.1 a post under an ID this profile already holds replays the first post
  * unchanged, whatever its text or labels, and another profile's post answers 409 `duplicate_id`;
- * either way the post that holds the ID is checked. One an earlier writer posted is used; any other post is never adopted,
- * and the write is refused, naming the ID.
+ * either way the post that holds the ID is checked. One an earlier writer posted is used. Any other
+ * post, a deleted one, or one `posted` does not show this account, is never adopted, and the write
+ * is refused, naming the ID. Deleting a post does not free its ID, so the refusal offers no fix.
  */
 async function postOnce(handle: Board, id: string, what: string, write: () => Promise<MessageView>, expected: (message: MessageView) => boolean) {
+  const refused = new Error(`client ID ${id} is held by another post, not ${what}`)
   let held: MessageView
   try {
     held = await write()
   } catch (error) {
     if (!isDuplicateId(error)) throw error
-    held = await handle.posted(id)
+    try {
+      held = await handle.posted(id)
+    } catch (lookup) {
+      if (isPostNotFound(lookup)) throw refused
+      throw lookup
+    }
   }
-  if (expected(held)) return held
-  throw new Error(`client ID ${id} is held by another post, not ${what}: remove that post, then run migrate again`)
+  if (!held.deleted && expected(held)) return held
+  throw refused
 }
 
 const isSysRoot = (message: MessageView, labels: Record<string, string>) => message.channel === channels.sys && message.re === null

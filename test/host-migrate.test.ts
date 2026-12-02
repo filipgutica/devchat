@@ -427,6 +427,48 @@ test('a post that holds a migrate client ID elsewhere is never adopted: the writ
     const sys = await sysThreads(owner)
     assert.equal(sys.find(({ labels }) => labels.kind === 'migration-receipt')?.labels.listed, undefined, 'the list is not complete')
   })
+  // Deleting a post does not free its ID: Board replays the deleted post, which is never adopted.
+  await t.test('the receipt ID, held by a deleted receipt', async (t) => {
+    const owner = await migrateBoard(t)
+    await claimMigration(owner, planA, silent)
+    const receipt = await owner.post('sys', { id: `migration-receipt:${planA}`, text: 'devchat migration receipt',
+      labels: { kind: 'migration-receipt', plan: planA, sources: '5', digest: digestOf(sources) } })
+    await owner.delete(receipt.id)
+    await assert.rejects(postSources(owner, planA, sources, silent),
+      new RegExp(`client ID migration-receipt:${planA} is held by another post, not plan ${planA}'s receipt in sys$`), 'the refusal offers no fix, since deleting a post does not free its ID')
+  })
+})
+
+test("the tailnet login cannot post first under a plan's client IDs: Board keys them to the service account (Neon review)", async (t) => {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', silent)
+  const owner = board()
+  const tailnetPost = (channel: string, id: string) => server.tailnet.request('/messages', { method: 'POST', body: { channel, id, text: 'a squatter' } })
+  await claimMigration(owner, planA, silent)
+  // The login reads migrating=<plan> on the marker, and may post in dream and guide/*. The plain
+  // client IDs it can post are not the IDs the service account's posts land under.
+  for (const [channel, id] of [['dream', `migration-receipt:${planA}`], ['guide/global', `migration-sources:${planA}`], ['dream', `migration:${planA}:${source(1)}`]] as const) {
+    const squat = await tailnetPost(channel, id)
+    assert.equal(squat.status, 201, `${id}: ${squat.body}`)
+  }
+  await postSources(owner, planA, sources, silent)
+  await releaseMigration(owner, planA, silent)
+  assert.equal((await owner.posted('board')).labels.migrating, undefined)
+  // Each post lands under key:<service account>:…, which Board refuses from any other principal.
+  const roots = await Promise.all([{ kind: 'migration-receipt', plan: planA }, { kind: 'migration-sources' }].map(async (label) =>
+    (await owner.threads({ channel: 'sys', label })).threads.map(({ message }) => message).find(({ labels }) => labels.kind === label.kind)))
+  const { principal } = await owner.me()
+  for (const root of roots) {
+    assert.ok(root, 'the root landed')
+    assert.ok(root.thread.startsWith(`key:${principal}:`), root.thread)
+    const squat = await tailnetPost('dream', root.thread)
+    assert.equal(squat.status, 400, squat.body)
+    assert.match(squat.body, /key:… IDs derive from a client's key/)
+  }
+  assert.equal(roots[0]?.labels.done, '1')
 })
 
 test('release with migrating unset requires a receipt with listed=1 as well as done=1 (Critic round 3)', async (t) => {
