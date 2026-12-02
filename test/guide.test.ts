@@ -224,6 +224,15 @@ for (const c of fixture.capture.recapture) {
   test(`guide.json recapture: ${c.name}`, () => assert.deepEqual(recapture(c), c.result))
 }
 
+test('recapture refuses a record in none of the five states, and never restores it as if archived', () => {
+  const labels = { rid: 'g-505de6d1b61f42bf7571e0ab1465a99c', state: 'paused', act: '2' } as never
+  for (const explicit of [true, false]) {
+    assert.deepEqual(recapture({ labels, explicit }), {
+      outcome: 'refused', message: 'g-505de6d1b61f42bf7571e0ab1465a99c has state paused, which is not a guidance state, so a capture leaves it as it is',
+    })
+  }
+})
+
 test('guide.json recapture: explicit means explicit on every path, so an explicit capture activates a candidate or an inferred active record', () => {
   const activates = (state: string) => fixture.capture.recapture.filter((c) => c.labels.state === state)
     .map(({ explicit, labels, result }) => [explicit, labels.origin ?? null, result.outcome === 'observe' && result.activate !== null])
