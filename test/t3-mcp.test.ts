@@ -536,6 +536,18 @@ test('A session belongs to the token that started it: once the token file holds 
   assert.equal(stub.crossed, 0, 'no request went under a session another token started')
 })
 
+test('redirectTo is checked as this request\'s answer before its error or code: a bare fragment, or an error with another state, is not T3 refusing the code', async (t) => {
+  const { stub, client } = await startClient(t)
+  const at = (base: string, params: Record<string, string>) => `${base}?${new URLSearchParams(params)}`
+  stub.decision = ({ redirect, state }) => [200, { redirectTo: `${at(redirect, { code: 'c1', state })}#` }]
+  await assert.rejects(client.connect('AUTO-FIRST0000001'), (error) => error instanceof T3ConnectError && error.reason === 't3')
+  stub.decision = ({ redirect }) => [200, { redirectTo: at(redirect, { error: 'access_denied', state: 'f'.repeat(32) }) }]
+  await assert.rejects(client.connect('AUTO-FIRST0000001'), (error) => error instanceof T3ConnectError && error.reason === 't3', 'an error for another request is not about this code')
+  stub.decision = ({ redirect, state }) => [200, { redirectTo: at(redirect, { error: 'access_denied', state, iss: 'http://127.0.0.1:1' }) }]
+  await assert.rejects(client.connect('AUTO-FIRST0000001'), (error) => error instanceof T3ConnectError && error.reason === 't3', 'nor one from another issuer')
+  assert.equal(stub.log.filter(({ path }) => path === '/oauth/mcp/token').length, 0, 'no token exchange')
+})
+
 test('A code for another level fails and leaves the old token in place; a new code of the level replaces it', async (t) => {
   const { stub, client, saved } = await startClient(t)
   await client.connect('AUTO-FIRST0000001')

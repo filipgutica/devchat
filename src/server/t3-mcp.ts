@@ -476,21 +476,23 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
   }
 
   /**
-   * The `code` in T3's `redirectTo`, only when it goes to this client's `redirect_uri` and carries
-   * this request's `state`, one `code`, no `error`, and, when present, this origin as `iss`.
+   * The `code` in T3's `redirectTo`. First, that it is this request's answer: it goes to this client's
+   * `redirect_uri`, with no fragment, and carries this request's `state` and, when present, this
+   * origin as `iss`. Only then does its `error` say T3 refused the code; else it holds one `code`.
    */
   function codeFrom(redirectTo: string, state: string) {
-    if (!URL.canParse(redirectTo)) throw new T3ConnectError('t3')
+    if (!URL.canParse(redirectTo) || redirectTo.includes('#')) throw new T3ConnectError('t3')
     const url = new URL(redirectTo)
     const one = (name: string) => {
       const values = url.searchParams.getAll(name)
       return values.length === 1 ? values[0] : undefined
     }
-    if (url.searchParams.has('error')) throw new T3ConnectError('code')
     const iss = url.searchParams.getAll('iss')
-    const ours = `${url.origin}${url.pathname}` === redirectUri && url.username === '' && url.password === '' && url.hash === ''
+    const ours = `${url.origin}${url.pathname}` === redirectUri && url.username === '' && url.password === ''
+    if (!ours || one('state') !== state || iss.length > 1 || (iss.length === 1 && iss[0] !== origin)) throw new T3ConnectError('t3')
+    if (url.searchParams.has('error')) throw new T3ConnectError('code')
     const code = one('code')
-    if (!ours || one('state') !== state || !code || iss.length > 1 || (iss.length === 1 && iss[0] !== origin)) throw new T3ConnectError('t3')
+    if (!code) throw new T3ConnectError('t3')
     return code
   }
 
