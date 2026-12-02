@@ -171,6 +171,7 @@ const refusals: Record<string, string> = {
   root: 'Not saved: this thread is no longer on the board.',
   invalid: 'Not saved: the board refused this text.',
   delivery: 'Not sent again: this message is no longer waiting to be sent again.',
+  stop: 'Not stopped: T3 is no longer refusing this message.',
 }
 
 /** Sends one UI write (§12, docs/layout.md "UI route"). The browser adds `Origin` and `Sec-Fetch-Site`. */
@@ -203,7 +204,9 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
     const why = reason.detail ? ` (${reason.detail})` : ''
     return { ok: false, settled: true, message: `Not saved: the text guard refused this text${why}. Remove that part and send again.` }
   }
-  const message = (reason.refused && refusals[reason.refused]) ?? `Not saved: devchat refused this write (${response.status}).`
+  // A Stop trying the bridge refuses is not a Send again: its own words.
+  const refused = body.kind === 'stop' && reason.refused === 'delivery' ? 'stop' : reason.refused
+  const message = (refused && refusals[refused]) ?? `Not saved: devchat refused this write (${response.status}).`
   return { ok: false, settled: settles.has(response.status), message }
 }
 

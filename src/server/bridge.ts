@@ -24,7 +24,12 @@ type Try = z.infer<typeof trySchema>
 const bridgeStateSchema = z.object({
   epoch: z.string().nullable(),
   cursor: z.record(z.string(), z.string()),
-  pending: z.array(z.object({ rid: z.string(), root: z.string() })).default([]),
+  pending: z.array(z.object({
+    rid: z.string(),
+    root: z.string(),
+    /** T3 refused this message's send, as opposed to it waiting behind another in its thread. */
+    refused: z.literal(true).optional(),
+  })).default([]),
   attempts: z.record(z.string(), z.object({
     /** The tries T3 may have taken, oldest first. Only a definite failure removes one. */
     tries: z.array(trySchema),
@@ -41,7 +46,11 @@ const bridgeStateSchema = z.object({
     request: z.string().optional(),
     /** How many Send again requests the bridge has sent, so the UI can tell its request went. */
     resends: z.number().int().nonnegative().default(0),
+    /** T3 refused the last resend, while an earlier try is unresolved or the request stays queued. */
+    refused: z.literal(true).optional(),
   })),
+  /** Each Stop trying request's rid, bound to the delivery it gave up. */
+  stops: z.record(z.string(), z.string()).default({}),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
 type Attempt = BridgeState['attempts'][string]
@@ -311,6 +320,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       if (error.kind === 'uncertain') {
+        delete attempt.refused
         await hold(attempt)
         if (error.state) throw error
         return 'held'
@@ -324,7 +334,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       if (error.state) throw error
       if (await threadMissing(to)) return gone()
       console.error(`devchat: bridge: T3 refused out:${id}; retrying next run: ${error.message}`)
-      return unresolved ? hold(attempt) : 'retry'
+      if (!unresolved) return 'retry'
+      attempt.refused = true
+      return hold(attempt)
     }
     // A send that went through proves the connection; the status check's `expiresAt` still holds.
     if (status.state !== 'connected') status = { state: 'connected' }
@@ -347,7 +359,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     if (state !== null && state.epoch === epoch) return state
     const cursor: Record<string, string> = {}
     for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
-    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {} }
+    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, stops: {} }
     await writeBridgeState(stateFile, fresh)
     return fresh
   }
@@ -378,7 +390,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       }
       blocked.add(root)
       if (outcome === 'retry') {
-        state.pending.push({ rid: id, root })
+        state.pending.push({ rid: id, root, refused: true })
         await writeBridgeState(stateFile, state)
       }
     }
@@ -391,6 +403,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       const message = await findOwn(port, `app:${item.rid}`)
       const outcome = message ? await deliver(port, state, message) : 'settled'
       if (outcome !== 'settled') blocked.add(item.root)
+      if (outcome === 'retry') item.refused = true
       // Only a retry stays here; a held message waits among the attempts.
       if (outcome !== 'retry') state.pending = state.pending.filter((other) => other !== item)
       await writeBridgeState(stateFile, state)
@@ -403,9 +416,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
         for (const message of page.messages) {
           const root = message.re ?? message.id
-          const outcome = blocked.has(root) && isCandidate(message) ? 'retry' : await deliver(port, state, message)
+          const outcome = blocked.has(root) && isCandidate(message) ? 'behind' : await deliver(port, state, message)
           if (outcome !== 'settled') blocked.add(root)
-          if (outcome === 'retry') state.pending.push({ rid: message.labels.rid ?? '', root })
+          if (outcome === 'retry' || outcome === 'behind') state.pending.push({ rid: message.labels.rid ?? '', root, ...(outcome === 'retry' ? { refused: true as const } : {}) })
           state.cursor[channel] = message.id
           await writeBridgeState(stateFile, state)
         }
@@ -462,7 +475,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
     const state = await currentState(port)
     if (!state) return 'refused'
-    if (Object.entries(state.attempts).some(([id, other]) => id !== delivery && other.request === request)) return 'conflict'
+    if (boundElsewhere(state, request, delivery) || request in state.stops) return 'conflict'
     const attempt = state.attempts[delivery]
     if (!attempt) return 'refused'
     if (attempt.resend) return 'queued'
@@ -474,6 +487,42 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     return 'resend'
   }
 
+  /** Whether `request` is another delivery's Send again request. */
+  const boundElsewhere = (state: BridgeState, request: string, delivery: string) =>
+    Object.entries(state.attempts).some(([id, other]) => id !== delivery && other.request === request)
+
+  /**
+   * The user's "Stop trying" for a delivery T3 refuses (UI route `stop`), as request `request`: the
+   * record gets `undeliverable=given-up`, with `unconfirmed=1` while a try is unresolved, in one
+   * update, and its thread's later messages go on. What came of it:
+   * - `stopped`: given up now.
+   * - `replay`: already given up; stopping is final, so any request for it says so.
+   * - `sent`: the message already carries `fwd`.
+   * - `conflict`: the rid names another delivery's Stop trying or Send again request.
+   * - `refused`: T3 is not refusing this delivery, or the state file is from another epoch.
+   */
+  async function stop(delivery: string, request: string): Promise<'stopped' | 'replay' | 'sent' | 'conflict' | 'refused'> {
+    const port = createBoardPort(openBoard())
+    const state = await currentState(port)
+    const bound = state?.stops[request]
+    if (state && ((bound !== undefined && bound !== delivery) || boundElsewhere(state, request, delivery) || state.attempts[delivery]?.request === request)) return 'conflict'
+    const message = await findOwn(port, `app:${delivery}`)
+    if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
+    const record = await findOwn(port, `out:${delivery}`)
+    if (record && record.labels.undeliverable === 'given-up') return 'replay'
+    const attempt = state?.attempts[delivery]
+    const paused = attempt?.refused || state?.pending.some(({ rid, refused }) => rid === delivery && refused)
+    if (!state || !record || record.deleted || !paused) return 'refused'
+    const unresolved = (attempt?.tries.length ?? 0) > 0
+    await port.setLabels(record.id, { set: { undeliverable: 'given-up', ...(unresolved ? { unconfirmed: '1' } : {}) } })
+    state.pending = state.pending.filter(({ rid }) => rid !== delivery)
+    delete state.attempts[delivery]
+    state.stops[request] = delivery
+    await writeBridgeState(stateFile, state)
+    console.error(`devchat: bridge: the user stopped trying to deliver out:${delivery}`)
+    return 'stopped'
+  }
+
   /** How many Send again requests the bridge has sent per delivery still held, under the current epoch. */
   async function resends() {
     const state = await currentState(createBoardPort(openBoard()))
@@ -482,8 +531,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
 
   /** A recorded delivery's state, from its record's labels and the bridge's attempt. */
   function recordedState(id: string, labels: Record<string, string>, state: BridgeState): DeliveryState {
-    if (labels.undeliverable !== undefined) return labels.unconfirmed === '1' ? 'unconfirmed' : 'undeliverable'
+    const unconfirmed = labels.unconfirmed === '1'
+    if (labels.undeliverable === 'given-up') return unconfirmed ? 'given-up-unconfirmed' : 'given-up'
+    if (labels.undeliverable !== undefined) return unconfirmed ? 'unconfirmed' : 'undeliverable'
     const attempt = state.attempts[id]
+    if (attempt?.refused) return 'refused'
     if (attempt?.resend) return attempt.unchecked ? 'checking' : 'sending'
     if (attempt?.held) return 'uncertain'
     // A try T3 has not answered yet, in flight or left by a run that died: not late, only unconfirmed.
@@ -514,9 +566,12 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
    * connected the UI shows no state, and runs leave the cursor behind, so no scan runs then.
    */
   async function waitingStates(port: BoardPort, state: BridgeState, unrecorded: string[], found: Record<string, DeliveryState>) {
-    const pending = new Set(state.pending.map(({ rid }) => rid))
+    const pending = new Map(state.pending.map(({ rid, refused }) => [rid, refused ? 'refused' as const : 'waiting' as const]))
     const left = new Set(unrecorded.filter((id) => !pending.has(id)))
-    for (const id of unrecorded) if (pending.has(id)) found[id] = 'waiting'
+    for (const id of unrecorded) {
+      const waits = pending.get(id)
+      if (waits) found[id] = waits
+    }
     if (left.size === 0 || status.state !== 'connected') return
     for (const channel of messageChannels) {
       for await (const message of pastCursor(port, channel, state.cursor[channel] ?? '0')) {
@@ -549,6 +604,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       const message = await findOwn(port, `app:${id}`)
       if (message && !message.deleted && message.labels.fwd === undefined) found[id] = recordedState(id, {}, state)
     }
+    for (const { rid: id, refused } of state.pending) {
+      if (!refused || found[id]) continue
+      const message = await findOwn(port, `app:${id}`)
+      if (message && !message.deleted && message.labels.fwd === undefined) found[id] = 'refused'
+    }
     const { threads } = await port.threads({ channel: channels.out, label: ['undeliverable'], limit: standingLimit })
     for (const { message } of threads) {
       const id = message.labels.rid
@@ -572,6 +632,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     run: () => exclusive(run),
     deliveries,
     resend: (delivery: string, request: string) => exclusive(() => resend(delivery, request)),
+    stop: (delivery: string, request: string) => exclusive(() => stop(delivery, request)),
     resends,
     /** The T3 connection as the last run found it, for `/devchat.json`. */
     status: (): T3Status => status,

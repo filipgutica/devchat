@@ -637,6 +637,7 @@ test('Send again reaches the bridge only through the UI route and its guards; an
         return 'resend'
       },
       resends: async () => ({ [held]: 2 }),
+      stop: async () => 'refused',
       deliveries: async (rids) => Object.fromEntries(rids.filter((rid) => rid === held).map((rid) => [rid, 'uncertain' as const])),
     },
   })
@@ -673,10 +674,51 @@ test('Send again reaches the bridge only through the UI route and its guards; an
   assert.deepEqual(asked, [held, held, other, sent, other])
 })
 
+test('Stop trying reaches the bridge only through the UI route and its guards, with its rid bound to one delivery; an intent cannot ask for it', async (t) => {
+  const [paused, other] = [uiRid(), uiRid()]
+  const stops = new Map<string, string>()
+  const host = await startHost(t, {
+    bridge: {
+      resend: async () => 'refused',
+      async stop(delivery, request) {
+        const bound = stops.get(request)
+        if (bound) return bound === delivery ? 'replay' : 'conflict'
+        if (delivery !== paused) return 'refused'
+        stops.set(request, delivery)
+        return 'stopped'
+      },
+      deliveries: async () => ({}),
+      resends: async () => ({}),
+    },
+  })
+  const stop = { kind: 'stop', rid: uiRid(), delivery: paused }
+  for (const [headers, status] of [
+    [{ 'Sec-Fetch-Site': 'cross-site' }, 403],
+    [{ Origin: 'https://elsewhere.example.test' }, 403],
+    [{ 'Tailscale-User-Login': 'someone@example.com' }, 403],
+  ] as const) assert.equal((await host.write(stop, headers)).status, status, JSON.stringify(headers))
+  assert.equal(stops.size, 0)
+  assert.equal((await host.write(stop)).status, 201)
+  const replay = await host.write(stop)
+  assert.deepEqual([replay.status, replay.json().state], [200, 'replay'])
+  const conflict = await host.write({ ...stop, delivery: other })
+  assert.deepEqual([conflict.status, conflict.json().refused], [409, 'conflict'])
+  const refused = await host.write({ kind: 'stop', rid: uiRid(), delivery: other })
+  assert.deepEqual([refused.status, refused.json().refused], [409, 'delivery'])
+  assert.equal((await host.write({ ...stop, by: 'user' })).status, 400)
+
+  await host.submit({ v: 1, by: 'coordinator', rid: 'stop-1', kind: 'stop', delivery: paused } as unknown as Intent)
+  await host.writer.pass()
+  assert.equal((await host.messages('inbox')).find(({ text }) => text.includes('stop-1'))?.labels.refused, 'invalid')
+  assert.deepEqual([...stops], [[stop.rid, paused]])
+})
+
 test('Without a bridge, Send again is refused and no delivery has a state', async (t) => {
   const host = await startHost(t)
   const refused = await host.write({ kind: 'resend', rid: uiRid(), delivery: uiRid() })
   assert.deepEqual([refused.status, refused.json().refused], [409, 'delivery'])
+  const stopped = await host.write({ kind: 'stop', rid: uiRid(), delivery: uiRid() })
+  assert.deepEqual([stopped.status, stopped.json().refused], [409, 'delivery'])
   const read = await host.call(`/api/ui/deliveries?rid=${uiRid()}`)
   assert.deepEqual([read.status, read.json<object>()], [200, { deliveries: {}, resends: {} }])
 })

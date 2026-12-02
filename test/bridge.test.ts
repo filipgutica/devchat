@@ -840,3 +840,65 @@ test('A crash after the Board update that marks a gone thread, before the state 
   await restarted.run()
   assert.deepEqual(await restarted.deliveries([ui(1)]), { [ui(1)]: 'unconfirmed' })
 })
+
+test('A destination that refuses one delivery pauses its thread; Stop trying gives it up, releases the thread, and binds its rid', async (t) => {
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async send(input) {
+        if (input.clientRequestId === ui(1)) throw new T3Error('permission denied for this thread', { kind: 'definite' })
+        return port.send(input)
+      },
+    }),
+  })
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'T3 refuses this one.' })
+  await host.write({ kind: 'answer', rid: ui(2), root: ui(1), text: 'A reply behind it.' })
+  const bridge = host.bridge()
+  await bridge.run()
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(2)]), { [ui(1)]: 'refused', [ui(2)]: 'waiting' })
+  assert.deepEqual(host.delivered(to), [])
+
+  assert.equal(await bridge.stop(ui(1), ui(900)), 'stopped')
+  assert.equal(await bridge.stop(ui(1), ui(900)), 'replay')
+  assert.equal(await bridge.stop(ui(2), ui(900)), 'conflict', 'a stop rid names one delivery')
+  assert.equal(await bridge.resend(ui(2), ui(900)), 'conflict')
+  const [record] = await host.records()
+  assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', undefined])
+  await bridge.run()
+  assert.deepEqual(host.delivered(to), [ui(2)], 'the reply behind it goes')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up' })
+  assert.equal(await bridge.stop(ui(2), ui(901)), 'sent')
+})
+
+test('Stop trying on a held delivery whose resends T3 refuses keeps unconfirmed, since T3 may have taken the first try', async (t) => {
+  let refuse = false
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async send(input) {
+        if (refuse) throw new T3Error('permission denied for this thread', { kind: 'definite' })
+        return port.send(input)
+      },
+    }),
+  })
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its first send timed out.' })
+  host.fake.failNext({ kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.equal(await bridge.stop(ui(1), ui(900)), 'refused', 'only a delivery T3 refuses can be stopped')
+  assert.equal(await bridge.resend(ui(1), ui(901)), 'resend')
+  refuse = true
+  await bridge.run()
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'refused' })
+  assert.equal(await bridge.stop(ui(1), ui(901)), 'conflict', 'the resend rid is not a stop rid')
+  assert.equal(await bridge.stop(ui(1), ui(902)), 'stopped')
+  const [record] = await host.records()
+  assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', '1'])
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+})

@@ -54,8 +54,11 @@ export const deliveryLabelsSchema = z.strictObject({
   ...routing,
   done: z.literal('1').optional(),
   fwd: labelValue.optional(),
-  /** Set by the bridge only when a read confirms the `to` thread is gone; the record keeps its `to`. */
-  undeliverable: z.literal('to-missing').optional(),
+  /**
+   * `to-missing`: set by the bridge only when a read confirms the `to` thread is gone. `given-up`:
+   * the user chose Stop trying while T3 refused every send. Either way the record keeps its `to`.
+   */
+  undeliverable: z.enum(['to-missing', 'given-up']).optional(),
   /**
    * Set with `undeliverable`, in the same update, when T3 may have taken a try first: the delivery
    * could not be confirmed either way. A reader ignores it.
@@ -85,7 +88,10 @@ export function deliveryRecord({ id, ...labels }: DeliveryInput) {
  * - `sending`: the user asked to send it again.
  * - `checking`: the user asked to send it again, and the last read for its earlier tries failed, so
  *   the resend waits until T3 can check them.
+ * - `refused`: T3 refuses its send; the bridge retries each run, and the user may Stop trying.
  * - `undeliverable`: its `to` thread is gone.
+ * - `given-up`: the user stopped trying while T3 refused it.
+ * - `given-up-unconfirmed`: the same, while a try T3 may have taken was never confirmed.
  * - `unconfirmed`: its `to` thread is gone, and a try T3 may have shown before then was never confirmed.
  */
-export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'undeliverable' | 'unconfirmed'
+export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed'

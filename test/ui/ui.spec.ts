@@ -1532,6 +1532,32 @@ test.describe('delivery lines with a coordinator', () => {
     expect(host.t3?.calls.send).toBe(before + 1)
   })
 
+  test('A send T3 refuses reads Paused: T3 refuses this send; Stop trying, once confirmed, gives it up', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('T3 refuses this one.')
+    await composer(page, 'Message #global').press('Enter')
+    host.t3?.failNext({ kind: 'definite' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'T3 refuses this one.' })
+    await expect(row.locator('.delivery')).toHaveText('Paused: T3 refuses this send')
+    await expect(row.getByRole('button', { name: 'Send again' })).toHaveCount(0)
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    // Stopping can't be undone, so it asks once more.
+    await expect(row).toContainText('The coordinator will not get this message.')
+    await row.getByRole('button', { name: 'Keep trying' }).click()
+    await expect(row.locator('.delivery')).toHaveText('Paused: T3 refuses this send')
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(row.locator('.delivery')).toHaveText('Not delivered: you stopped trying')
+    await expect(row.getByRole('button', { name: 'Stop trying' })).toHaveCount(0)
+  })
+
   test('A failed deliveries read keeps the last delivery lines and the rest of the page', async ({ page, host }) => {
     await page.clock.install()
     await host.pass()

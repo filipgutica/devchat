@@ -204,6 +204,8 @@ export const userWriteSchema = z.discriminatedUnion('kind', [
   // "Send again" for a delivery the bridge holds because a send's fate is unknown (§13): no post,
   // a new attempt for the same record. Only the user's own messages are delivered, so `delivery` is a UI rid.
   z.strictObject({ kind: z.literal('resend'), rid: uiRid, delivery: uiRid }),
+  // "Stop trying" for a delivery T3 refuses: no post; the record gets `undeliverable=given-up` and its thread goes on.
+  z.strictObject({ kind: z.literal('stop'), rid: uiRid, delivery: uiRid }),
 ])
 
 /**
@@ -217,4 +219,4 @@ export function reactionText(react: Reaction, onAsk: boolean) {
 
 export type UserWrite = z.infer<typeof userWriteSchema>
 /** A UI write the state writer makes as a post: every kind but `resend`, which goes to the bridge. */
-export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' }>
+export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' | 'stop' }>

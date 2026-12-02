@@ -16,7 +16,7 @@ export type UiRouteOptions = {
   /** Runs after each write the route made: main wakes the ingest loop (§12). */
   onWrite?: () => void
   /** The bridge, when T3 is configured: it takes "Send again" and says where each delivery stands. */
-  bridge?: Pick<Bridge, 'resend' | 'deliveries' | 'resends'>
+  bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends'>
 }
 
 /** The channels the route reads and writes. No query reaches any other channel. */
@@ -229,6 +229,15 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       }
       // A replay answers what came of the request: still queued, already sent again, or delivered.
       json(response, outcome === 'resend' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome === 'queued' ? 'resend' : outcome })
+      return void onWrite?.()
+    }
+    if (parsed.write.kind === 'stop') {
+      // No post: the bridge gives the delivery up (`undeliverable=given-up`), and its thread goes on.
+      const outcome = bridge ? await bridge.stop(parsed.write.delivery, parsed.write.rid) : 'refused'
+      if (outcome === 'refused' || outcome === 'conflict') {
+        return json(response, 409, { error: 'refused', refused: outcome === 'refused' ? 'delivery' : 'conflict' })
+      }
+      json(response, outcome === 'stopped' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome })
       return void onWrite?.()
     }
     const result = await writer.writeUser(parsed.write)
