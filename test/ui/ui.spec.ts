@@ -917,13 +917,21 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
     '[Javascript link](javascript:alert%281%29), [Data link](data:text/plain,hi), [Relative link](/notes), [Fragment](#check), [Email](mailto:user@example.com), [![CI badge](https://example.com/ci.svg)](https://example.com/ci), [![](https://example.com/logo.svg)](https://example.com/home).',
     '',
     '<b>Plain words</b> ![Tracking pixel](https://example.com/pixel.png)',
+    '',
+    '<script>window.__xss = 1</script><img src=https://example.com/raw.png onerror="window.__xss = 2"><a href="javascript:window.__xss = 3">Raw link</a><svg onload="window.__xss = 4"></svg><iframe src="https://example.com/frame"></iframe>',
+    '',
+    '[VB link](vbscript:msgbox%281%29), [Tab link](java&#x09;script:alert%281%29), [Empty link](), []() and a note[^1].',
+    '',
+    '[^1]: The footnote.',
   ].join('\n')
+  const requests: string[] = []
+  page.on('request', (request) => { if (new URL(request.url()).hostname === 'example.com') requests.push(request.url()) })
   await host.submit({ ...agent, rid: 'work-md', kind: 'work', channel: 'work', text: markdown })
   await host.pass()
   await open(page, host, '#/global?tab=work&thread=work-md')
   const body = page.getByRole('list', { name: 'Thread root' }).locator('.msg-body')
   await expect(body.getByRole('heading', { name: 'Release check', level: 2 })).toBeVisible()
-  await expect(body.getByRole('listitem')).toHaveCount(2)
+  await expect(body.locator(':scope > ul > li')).toHaveCount(2)
   await expect(body.locator('li code')).toHaveText('pnpm verify')
   await expect(body.locator('pre code')).toHaveText('pnpm test:ui')
   const task = body.getByRole('checkbox', { name: 'Read the notes' })
@@ -939,8 +947,19 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   // One with no alt text shows its URL, so it is never an empty link.
   await expect(body.getByRole('link', { name: 'https://example.com/home' })).toHaveAttribute('href', 'https://example.com/home')
   await expect(body.getByRole('link', { name: 'Email' })).toHaveAttribute('href', 'mailto:user@example.com')
-  await expect(body.getByRole('link', { name: /Javascript link|Data link/ })).toHaveCount(0)
-  await expect(body.locator('b, img')).toHaveCount(0)
+  await expect(body.getByRole('link', { name: /Javascript link|Data link|VB link|Tab link|Raw link/ })).toHaveCount(0)
+  // An empty URL is no link: it would leave the hash route, and with no text it would have no name.
+  await expect(body.getByText('Empty link', { exact: true })).toBeVisible()
+  await expect(body.locator('a:not([href]), a[href=""]')).toHaveCount(0)
+  await expect(body.getByRole('link', { name: 'Empty link' })).toHaveCount(0)
+  // A link leaves the app without telling the site where it came from or a handle on this window.
+  for (const link of await body.locator('a[href^="http"], a[href^="mailto:"]').all()) await expect(link).toHaveAttribute('rel', 'noreferrer noopener')
+  await expect(body.getByRole('link', { name: 'Relative link' })).not.toHaveAttribute('rel')
+  await expect(body.locator('script, svg, iframe, img, b')).toHaveCount(0)
+  // Two messages on one page must not repeat an id, so Markdown adds none (footnotes and headings would).
+  await expect(body.locator('[id]')).toHaveCount(0)
+  expect(await page.evaluate(() => (window as { __xss?: unknown }).__xss)).toBeUndefined()
+  expect(requests).toEqual([])
   await expect(body.getByText('Plain words')).toBeVisible()
   const table = body.getByRole('region', { name: 'Table' })
   await expect(table).toHaveAttribute('tabindex', '0')
