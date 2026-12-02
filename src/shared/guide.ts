@@ -151,8 +151,12 @@ export function recapture({ labels, explicit }: { labels: LifecycleLabels & { ri
   if (state === 'superseded') {
     return { outcome: 'refused', message: `${rid} is superseded by ${labels['superseded-by'] ?? 'another record'}, and a capture does not restore it` }
   }
-  if (explicit) return { outcome: 'reactivate', change: explicitActivation(labels) }
-  return { outcome: 'refused', message: `${rid} is archived, and only an explicit capture restores it` }
+  if (state === 'archived') {
+    if (explicit) return { outcome: 'reactivate', change: explicitActivation(labels) }
+    return { outcome: 'refused', message: `${rid} is archived, and only an explicit capture restores it` }
+  }
+  // Unreachable for a typed caller; a record whose labels were not parsed could still hold another state.
+  return { outcome: 'refused', message: `${rid} has state ${String(state)}, which is not a guidance state, so a capture leaves it as it is` }
 }
 
 /**
