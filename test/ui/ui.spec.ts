@@ -1554,7 +1554,7 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(row.locator('.delivery')).toHaveText('Paused: T3 refuses this send')
     await row.getByRole('button', { name: 'Stop trying' }).click()
     await row.getByRole('button', { name: 'Stop trying' }).click()
-    await expect(row.locator('.delivery')).toHaveText('Not delivered: you stopped trying')
+    await expect(row.locator('.delivery')).toHaveText('Stopped: T3 refused this send')
     await expect(row.getByRole('button', { name: 'Stop trying' })).toHaveCount(0)
   })
 

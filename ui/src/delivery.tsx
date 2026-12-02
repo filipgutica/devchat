@@ -31,8 +31,8 @@ const stateText: Record<Exclude<DeliveryState, 'waiting'>, string> = {
   refused: 'Paused: T3 refuses this send',
   undeliverable: 'Not delivered: thread is gone',
   unconfirmed: 'Thread is gone; delivery could not be confirmed',
-  'given-up': 'Not delivered: you stopped trying',
-  'given-up-unconfirmed': 'You stopped trying; delivery could not be confirmed',
+  'given-up': 'Stopped: T3 refused this send',
+  'given-up-unconfirmed': 'Stopped: T3 refused this send; delivery could not be confirmed',
 }
 
 /**
