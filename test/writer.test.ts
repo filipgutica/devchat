@@ -14,7 +14,7 @@ import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
 import { foldState, foldVersion, isStateLabel } from '../src/server/fold.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { appMarker, boardMarker, refusalReasons, type Intent } from '../src/shared/layout.ts'
+import { appMarker, boardMarker, refusalReasons, type Intent, type UserWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, startBoardServer } from '../src/testing/index.ts'
 import { sha256, withoutDigest } from './digest.ts'
 import { foldFixture } from './fold-fixture.ts'
@@ -129,6 +129,17 @@ function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: 
   }
 }
 
+/** The UI write the user makes for a fixture post: the fixture is the canonical post it yields. */
+function userWriteFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): UserWrite {
+  const { rid, kind, re, react, repo } = labels
+  assert.ok(rid)
+  if (rid === root) return { kind: ({ todos: 'todo', work: 'work', msg: 'msg' } as const)[channel], rid, text, ...(repo ? { repo } : {}) }
+  if (react === 'up' || react === 'down') return { kind: 'react', rid, root, re: re ?? root, react }
+  if (kind === 'answer') return { kind, rid, root, text, ...(re ? { re } : {}) }
+  if (kind === 'done') return { kind, rid, root }
+  throw new Error(`no UI write yields kind=${kind}`)
+}
+
 for (const { name, channel, steps } of foldFixture) {
   test(`state writer: ${name}, each post through ingest (fixtures/fold.json: every §2 row, the pending guard, a user reply sets ask=answered and turn, a reply reopens, an ask without block on a blocked item sets status=open)`, async (t) => {
     const host = await startHost(t)
@@ -136,17 +147,18 @@ for (const { name, channel, steps } of foldFixture) {
     const rootRid = steps[0]?.post.labels.rid
     assert.ok(rootRid)
     for (const [index, { post, rootLabels }] of steps.entries()) {
-      if (post.labels.by === 'user' && index === 0) await host.userRoot(channel, post.labels, post.text)
-      else if (post.labels.by === 'user') await host.userReply(rootRid, post.labels, post.text)
-      else await host.submit(intentFor(channel, post, rootRid))
+      if (post.labels.by === 'user') {
+        const result = await writer.writeUser(userWriteFor(channel, post, rootRid))
+        assert.ok(!('refused' in result), `step ${index + 1} refused: ${JSON.stringify(result)}`)
+      } else await host.submit(intentFor(channel, post, rootRid))
       await writer.pass()
       assert.deepEqual(await host.rootLabels(rootRid), rootLabels, `after step ${index + 1} (${post.labels.kind ?? 'root'}`
         + ` by ${post.labels.by}${post.labels.block ? ', block' : ''}${post.labels.re ? `, re=${post.labels.re}` : ''}): ${post.text}`)
       // Every post is stored as the fixture has it, also one the pending guard keeps from changing the root.
       const stored = (await host.canonical(post.labels.rid ?? ''))?.labels ?? {}
       assert.deepEqual(index === 0 ? Object.fromEntries(Object.entries(stored).filter(([key]) => !isStateLabel(key))) : stored, post.labels)
-      // The app's own posts carry the digest of the text it wrote; `userReply` stands in for the UI route.
-      if (post.labels.by !== 'user') assert.equal((await host.owner.posted(`app:${post.labels.rid}`)).labels.digest, sha256(post.text))
+      // The app's own posts carry the digest of the text it wrote, the user's through the UI route too.
+      assert.equal((await host.owner.posted(`app:${post.labels.rid}`)).labels.digest, sha256(post.text))
     }
     assert.deepEqual((await host.messages('inbox')).filter(({ labels }) => labels.refused), [])
   })
@@ -718,4 +730,95 @@ test('Ack: a replay only sets done again; a worker note on a queued message clea
   assert.equal((await handle.thread((await handle.posted(`out:${delivery}`)).id)).replies.length, 0, 'an ack writes no post')
   assert.deepEqual(afterFirst, { rid: queued, by: 'user', repo: 'example/project', status: 'open', dest: 'example/other' })
   assert.deepEqual(withoutDigest(await handle.posted(`app:${queued}`)).labels, afterFirst)
+})
+
+const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const approve = 'The user reacted 👍: yes, do your recommendation'
+
+/** A work item with an agent's note and an open question, folded. */
+async function askedHost(t: TestContext) {
+  const host = await startHost(t)
+  await host.submit(work('work-1'))
+  await host.submit({ ...base, rid: 'note-1', kind: 'note', root: 'work-1', text: 'Started.' })
+  await host.submit({ ...base, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Ship the draft?' })
+  await host.writer().pass()
+  return host
+}
+
+test('A 👍 on an open ask writes one accepted reaction with the fixed text and re; the same rid replays as accepted after the fold and after a restart; a second tap is kind=react', async (t) => {
+  const host = await askedHost(t)
+  const tap = { kind: 'react', rid: ui(1), root: 'work-1', re: 'ask-1', react: 'up' } as const
+  const first = await host.writer().writeUser(tap)
+  assert.deepEqual(first, { rid: ui(1), state: { status: 'open', ask: 'answered', turn: ui(1) }, replayed: false })
+  const accepted = { text: approve, labels: { rid: ui(1), by: 'user', kind: 'answer', react: 'up', re: 'ask-1' } }
+  assert.deepEqual(await host.canonical(ui(1)).then((post) => post && { text: post.text, labels: post.labels }), accepted)
+  assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
+
+  // After the fold the ask is answered, so a new decision would say react: a retry keeps `answer`.
+  const writer = host.writer()
+  await writer.pass()
+  assert.deepEqual(await writer.writeUser(tap), { ...first, replayed: true })
+  assert.deepEqual(await host.writer().writeUser(tap), { ...first, replayed: true })
+  assert.deepEqual(await host.canonical(ui(1)).then((post) => post && { text: post.text, labels: post.labels }), accepted)
+
+  const second = await host.writer().writeUser({ ...tap, rid: ui(2) })
+  assert.ok(!('refused' in second) && !second.replayed)
+  assert.deepEqual((await host.canonical(ui(2)))?.labels, { rid: ui(2), by: 'user', kind: 'react', react: 'up', re: 'ask-1' })
+  assert.equal((await host.canonical(ui(2)))?.text, approve)
+  assert.equal((await host.rootLabels('work-1')).turn, ui(1))
+  // The same rid with another reaction is another write.
+  assert.deepEqual(await host.writer().writeUser({ ...tap, react: 'down' }), { refused: 'conflict' })
+})
+
+test('A 👍 after a replaced ask and a 👍 on another message write kind=react and change no ask; a reply whose re names a replaced ask keeps that re', async (t) => {
+  const host = await askedHost(t)
+  await host.submit({ ...base, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'Or wait for review?' })
+  await host.writer().pass()
+  const asked = { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open', ask: 'open', turn: 'ask-2' }
+  assert.deepEqual(await host.rootLabels('work-1'), asked)
+
+  for (const [n, re, text] of [[3, 'ask-1', approve], [4, 'note-1', '👍'], [5, 'work-1', '👍']] as const) {
+    const result = await host.writer().writeUser({ kind: 'react', rid: ui(n), root: 'work-1', re, react: 'up' })
+    assert.ok(!('refused' in result), re)
+    const post = await host.canonical(ui(n))
+    assert.deepEqual(post && { text: post.text, kind: post.labels.kind }, { text, kind: 'react' }, re)
+    assert.equal((await host.canonical(re))?.labels.react, 'up', re)
+    assert.deepEqual(withoutReact(await host.rootLabels('work-1')), asked, re)
+  }
+
+  await host.writer().writeUser({ kind: 'answer', rid: ui(6), root: 'work-1', re: 'ask-1', text: 'Ship it.' })
+  assert.equal((await host.canonical(ui(6)))?.labels.re, 'ask-1')
+})
+
+const withoutReact = ({ react: _, ...labels }: Labels) => labels
+
+test('A reaction is refused for a missing root, a post outside its thread, and a user\'s own post; a reaction or an agent retry after one writes nothing more', async (t) => {
+  const host = await askedHost(t)
+  await host.submit(work('work-2'))
+  await host.writer().pass()
+  const tap = { kind: 'react', rid: ui(7), root: 'work-1', re: 'ask-1', react: 'down' } as const
+  assert.deepEqual(await host.writer().writeUser({ ...tap, root: 'work-9' }), { refused: 'root' })
+  assert.deepEqual(await host.writer().writeUser({ ...tap, re: 'work-2' }), { refused: 're' })
+  assert.deepEqual(await host.writer().writeUser({ ...tap, re: 'ask-9' }), { refused: 're' })
+  await host.writer().writeUser({ kind: 'answer', rid: ui(8), root: 'work-1', text: 'A note from me.' })
+  assert.deepEqual(await host.writer().writeUser({ ...tap, re: ui(8) }), { refused: 're' })
+
+  // The `react` label on the agent's question is not part of the post it wrote: its retry replays.
+  await host.writer().writeUser({ ...tap, rid: ui(9), root: 'work-2', re: 'work-2' })
+  await host.writer().writeUser({ kind: 'react', rid: ui(10), root: 'work-1', re: 'note-1', react: 'up' })
+  await host.submit({ ...base, rid: 'note-1', kind: 'note', root: 'work-1', text: 'Started.' }, 'retry-note-1')
+  await host.submit(work('work-2'), 'retry-work-2')
+  await host.writer().pass()
+  assert.deepEqual((await host.messages('inbox')).filter(({ labels }) => labels.refused), [])
+})
+
+test('After a crash between a reaction and its react label, the retry replays and sets the label', async (t) => {
+  const host = await askedHost(t)
+  const tap = { kind: 'react', rid: ui(11), root: 'work-1', re: 'ask-1', react: 'up' } as const
+  await assert.rejects(host.writer((call) => call.method === 'reply' && call.id === `app:${ui(11)}`).writeUser(tap), /crash/)
+  assert.equal((await host.canonical('ask-1'))?.labels.react, undefined)
+  const retry = await host.writer().writeUser(tap)
+  assert.ok(!('refused' in retry) && retry.replayed)
+  assert.equal((await host.canonical(ui(11)))?.labels.kind, 'answer')
+  assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
 })

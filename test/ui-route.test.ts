@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { request } from 'node:http'
+import { request, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -68,10 +68,11 @@ async function startHost(t: TestContext, {
   const call = (path: string, { method = 'GET', headers = {}, body }: { method?: string; headers?: Headers; body?: unknown } = {}) => {
     // Raw header lines, so a test can send one header twice.
     const sent = Object.entries({ ...browser, ...headers }).flatMap(([name, value]) => [value ?? []].flat().flatMap((one) => [name, one]))
-    return new Promise<{ status: number | undefined; json: <T = WriteBody>() => T }>((resolve, reject) => {
+    return new Promise<{ status: number | undefined; headers: IncomingHttpHeaders; json: <T = WriteBody>() => T }>((resolve, reject) => {
       const req = request({ hostname: '127.0.0.1', port, path, method, headers: sent }, (res) => {
         let text = ''
-        res.setEncoding('utf8').on('data', (chunk: string) => { text += chunk }).on('end', () => resolve({ status: res.statusCode, json: <T>() => JSON.parse(text) as T }))
+        res.setEncoding('utf8').on('data', (chunk: string) => { text += chunk })
+          .on('end', () => resolve({ status: res.statusCode, headers: res.headers, json: <T>() => JSON.parse(text) as T }))
       })
       req.on('error', reject)
       req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body))
@@ -122,7 +123,7 @@ test('The route refuses a wrong login, a wrong Host, a cross-origin request, a n
     ['GET', host.call('/api/ui/posts'), 405],
     ['guarded text', host.write({ kind: 'todo', text: 'api_key=<secret>' }), 422],
     ['a credential in repo', host.write({ kind: 'todo', text: 'Review the handoff.', repo: 'example/ghp_abcdefghijklmnopqrstuvwx' }), 422],
-    ['repo not a GitHub name', host.write({ kind: 'todo', text: 'Review the handoff.', repo: 'example/api_key=x' }), 400],
+    ['repo not a GitHub name', host.write({ kind: 'todo', text: 'Review the handoff.', repo: 'example/foo bar' }), 400],
     ['repo named ..', host.write({ kind: 'todo', text: 'Review the handoff.', repo: 'example/..' }), 400],
     ['owner over 39 characters', host.write({ kind: 'todo', text: 'Review the handoff.', repo: `${'e'.repeat(40)}/project` }), 400],
     ['owner with an edge hyphen', host.write({ kind: 'todo', text: 'Review the handoff.', repo: 'example-/project' }), 400],
@@ -534,7 +535,7 @@ test('No UI write sets the digest label', async (t) => {
   assert.deepEqual(await host.messages('todos'), [])
 })
 
-test('Search finds open and resolved threads in todos and work by their root or a reply, and nothing in other channels', async (t) => {
+test('Search finds open and resolved threads in todos, work, and msg by their root or a reply, and nothing in other channels', async (t) => {
   const host = await startHost(t)
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the parrot exporter.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'note-1', root: 'work-1', kind: 'note', text: 'The walrus step is slow.' })
@@ -544,7 +545,8 @@ test('Search finds open and resolved threads in todos and work by their root or 
   // Words that sit only in an intent's JSON in inbox, or in another channel, never come back.
   await host.submit({ ...agent, rid: 'todo-bad', kind: 'todo', channel: 'todos', text: 'Pelican.', repo: 'other/one' })
   await host.writer.pass()
-  await host.owner.post('msg', { text: 'A pelican message.' })
+  await host.owner.post('sched', { text: 'A pelican schedule.' })
+  const message = (await host.write({ kind: 'msg', text: 'Teach the parrot to queue.' })).json().rid
 
   type Found = { threads: Thread[] }
   const search = async (query: string) => {
@@ -552,16 +554,47 @@ test('Search finds open and resolved threads in todos and work by their root or 
     assert.equal(response.status, 200, query)
     return response.json<Found>().threads.map(({ message }) => message.labels.rid).sort()
   }
-  assert.deepEqual(await search('q=parrot'), ['todo-1', 'work-1'], 'a resolved todo and an open work item')
+  assert.deepEqual(await search('q=parrot'), [message, 'todo-1', 'work-1'].sort(), 'a resolved todo, an open work item, and a message')
+  assert.deepEqual(await search('q=parrot&channel=msg'), [message])
   assert.deepEqual(await search('q=walrus'), ['work-1'], 'a match in a reply')
   assert.deepEqual(await search('q=parrot&channel=todos'), ['todo-1'])
   assert.deepEqual(await search('q=pelican'), [])
   assert.deepEqual(await search('q=todo-bad'), [])
   assert.deepEqual(await search(`q=${encodeURIComponent('"parrot*) OR (')}`), [], 'search syntax is plain text')
 
-  for (const [query, status] of [['q=', 400], [`q=${'x'.repeat(201)}`, 400], ['q=parrot&channel=inbox', 400], ['q=parrot&channel=msg', 400]] as const) {
+  for (const [query, status] of [['q=', 400], [`q=${'x'.repeat(201)}`, 400], ['q=parrot&channel=inbox', 400], ['q=parrot&channel=sched', 400]] as const) {
     assert.equal((await host.call(`/api/ui/search?${query}`)).status, status, query)
   }
   assert.equal((await host.call('/api/ui/search?q=parrot', { headers: { 'Tailscale-User-Login': 'other@example.com' } })).status, 403)
   assert.equal((await host.call('/api/ui/search?q=parrot', { headers: { Host: 'localhost' } })).status, 403)
+})
+
+test('The user writes a message, answers and resolves under it, and reacts; reads give msg threads; a cross-site read answers 403 and every answer sends nosniff', async (t) => {
+  const host = await startHost(t)
+  const created = await host.write({ kind: 'msg', text: 'Rerun the nightly import.', repo: 'example/one' })
+  assert.equal(created.status, 201)
+  const root = created.json().rid
+  assert.deepEqual((await host.posted(root)).labels, { rid: root, by: 'user', repo: 'example/one', status: 'open' })
+  await host.submit({ v: 1, rid: 'queue-1', root, kind: 'queue', text: '', by: 'coordinator' })
+  await host.submit({ ...agent, rid: 'ask-1', root, re: root, kind: 'ask', text: 'Today or tonight?' })
+  await host.writer.pass()
+
+  const rids = (threads: Thread[]) => threads.map(({ message }) => message.labels.rid)
+  assert.deepEqual(rids((await host.call('/api/ui/threads?channel=msg')).json<{ threads: Thread[] }>().threads), [root])
+  assert.deepEqual((await host.call('/api/ui/channels')).json<unknown>(), { repos: ['example/one'] })
+  assert.deepEqual(rids((await host.call('/api/ui/needs-you')).json<{ open: Thread[] }>().open), [root])
+  assert.equal((await host.call(`/api/ui/thread?rid=${root}`)).status, 200)
+
+  const tap = await host.write({ kind: 'react', root, re: 'ask-1', react: 'up' })
+  assert.equal(tap.status, 201)
+  assert.deepEqual(tap.json().state, { status: 'open', ask: 'answered', turn: tap.json().rid })
+  assert.equal((await host.posted('ask-1')).labels.react, 'up')
+  assert.equal((await host.write({ kind: 'react', root, re: root, react: 'up' })).json<{ refused: string }>().refused, 're', 'the user\'s own message')
+  assert.equal((await host.write({ kind: 'answer', root, text: 'Tonight.' })).status, 201)
+  assert.deepEqual((await host.write({ kind: 'done', root })).json().state, { status: 'done' })
+
+  const crossSite = await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': 'cross-site' } })
+  assert.equal(crossSite.status, 403)
+  assert.equal((await host.call('/api/ui/needs-you', { headers: { 'Sec-Fetch-Site': undefined } })).status, 200, 'curl sends no Fetch Metadata')
+  for (const response of [crossSite, tap, await host.call('/api/ui/channels')]) assert.equal(response.headers['x-content-type-options'], 'nosniff')
 })

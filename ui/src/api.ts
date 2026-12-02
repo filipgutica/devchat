@@ -126,7 +126,7 @@ const settles = new Set([400, 409, 422])
 /** What each refusal tells the user. None repeats the refused text: it may hold a secret. */
 const refusals: Record<string, string> = {
   conflict: 'Not saved: an earlier send of this message may already be on the board. Check the thread, then send again.',
-  repo: "Not saved: this repo isn't on the host's allowlist.",
+  repo: "Not saved: devchat takes only a GitHub repo name whose owner is on the host's allowlist.",
   re: 'Not saved: the question changed while you wrote. Read the new question, then send again.',
   root: 'Not saved: this thread is no longer on the board.',
   invalid: 'Not saved: the board refused this text.',

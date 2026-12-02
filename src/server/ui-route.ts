@@ -16,8 +16,8 @@ export type UiRouteOptions = {
   onWrite?: () => void
 }
 
-/** The channels the route reads and writes in release 1. No query reaches any other channel. */
-const viewChannels = [channels.todos, channels.work] as const
+/** The channels the route reads and writes. No query reaches any other channel. */
+const viewChannels = [channels.todos, channels.work, channels.msg] as const
 type ViewChannel = typeof viewChannels[number]
 const isViewChannel = (value: string | null): value is ViewChannel => viewChannels.some((channel) => channel === value)
 
@@ -30,7 +30,7 @@ const searchLimit = 50
 const maxQuery = 200
 
 const json = (response: ServerResponse, status: number, body: unknown) => void response
-  .writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+  .writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
   .end(JSON.stringify(body))
 
 /** A header's one value, or undefined when it is missing or sent more than once. */
@@ -65,7 +65,7 @@ async function allThreads(port: BoardPort, query: { channel: ViewChannel; label:
 }
 
 /**
- * Threads of the two view channels that match any of `labels`, each thread once. A label is Board's
+ * Threads of the view channels that match any of `labels`, each thread once. A label is Board's
  * `key=value`, or `key` for any value.
  */
 async function viewThreads(port: BoardPort, labels: string[]) {
@@ -110,8 +110,8 @@ async function openThreads(port: BoardPort, { channel, repo, before }: { channel
 }
 
 /**
- * The read endpoints of the release 1 views (§12), as the board answers them, through the owner.
- * Each reads only `todos` and `work`.
+ * The read endpoints of the views (§12), as the board answers them, through the owner. Each reads
+ * only `todos`, `work`, and `msg`.
  */
 const reads: Record<string, (port: BoardPort, query: URLSearchParams) => Promise<[number, unknown]>> = {
   // Needs you: open questions and blocked items, then the threads waiting for an agent. A user
@@ -125,7 +125,7 @@ const reads: Record<string, (port: BoardPort, query: URLSearchParams) => Promise
     const open = candidates.filter(({ message }) => message.labels.ask !== 'answered' && !answeredIds.has(message.id))
     return [200, { open: await withTurn(port, open), answered: await withTurn(port, answered) }]
   },
-  // The project channels: every allowlisted repo a todo or work item names.
+  // The project channels: every repo a todo, work item, or message names.
   async channels(port) {
     const repos = new Set((await viewThreads(port, ['repo'])).flatMap(({ message }) => message.labels.repo ?? []))
     return [200, { repos: [...repos].sort() }]
@@ -134,7 +134,7 @@ const reads: Record<string, (port: BoardPort, query: URLSearchParams) => Promise
   // `older` back as `before` until it is null.
   async threads(port, query) {
     const channel = query.get('channel')
-    if (!isViewChannel(channel)) return [400, { error: 'channel must be todos or work' }]
+    if (!isViewChannel(channel)) return [400, { error: 'channel must be todos, work, or msg' }]
     const repo = query.get('repo')
     const before = query.get('before') ?? undefined
     if (query.get('resolved') === '1') {
@@ -144,12 +144,12 @@ const reads: Record<string, (port: BoardPort, query: URLSearchParams) => Promise
     return [200, await openThreads(port, { channel, repo, before })]
   },
   // Search (§12): the board's text filter over a view channel's threads, open and resolved alike,
-  // or over both view channels without `channel`. It matches a thread's root or its replies.
+  // or over every view channel without `channel`. It matches a thread's root or its replies.
   async search(port, query) {
     const q = query.get('q')?.trim() ?? ''
     if (q.length === 0 || q.length > maxQuery) return [400, { error: `q must be 1 to ${maxQuery} characters` }]
     const channel = query.get('channel')
-    if (channel !== null && !isViewChannel(channel)) return [400, { error: 'channel must be todos or work' }]
+    if (channel !== null && !isViewChannel(channel)) return [400, { error: 'channel must be todos, work, or msg' }]
     const threads = []
     for (const one of channel === null ? viewChannels : [channel]) {
       const page = await port.threads({ channel: one, text: q, limit: searchLimit })
@@ -235,6 +235,9 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite }: U
     const read = Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
+    // Another site's page may not read the board through the user's browser (devchat#6). A client
+    // that sends no Fetch Metadata, such as curl, still reads: the login header guards the route.
+    if (header(request, 'sec-fetch-site') === 'cross-site') return json(response, 403, { error: 'cross-site request' })
     const [status, body] = await read(createBoardPort(openBoard()), url.searchParams)
     json(response, status, body)
   }

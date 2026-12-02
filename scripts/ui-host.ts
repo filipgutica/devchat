@@ -118,7 +118,7 @@ export async function startUiHost({
   return {
     url: `http://${authority}/`,
     writes,
-    /** The board's owner, to read what the app wrote. */
+    /** The board's owner, to read what the app wrote, or to write a post as an earlier app did. */
     owner: board(),
     pass,
     /** Posts an agent's intent in `inbox`, as the tailnet login; a pass applies it. */
@@ -128,7 +128,8 @@ export async function startUiHost({
     },
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
-     * todos in #global and a project channel, and a resolved todo. Repos are under the `example` owner.
+     * todos in #global and a project channel, a resolved todo, and a queued message whose question
+     * the user answered with 👍. Repos are under the `example` owner.
      */
     async seed() {
       const agent = { v: 1, by: 'laptop-claude' } as const
@@ -147,9 +148,17 @@ export async function startUiHost({
         { ...agent, by: 'desktop-codex', rid: 'seed-work-3', kind: 'work', channel: 'work', text: 'Docs preview deploys', repo: 'example/devchat' },
         { ...agent, by: 'desktop-codex', rid: 'seed-ask-3', kind: 'ask', root: 'seed-work-3', text: 'Deploy previews for every branch, or only for pull requests?' },
       ]
+      // A message the user sent, queued by the coordinator, with a worker's question it answered by 👍.
+      const message = 'ui-00000000-0000-4000-8000-000000000002'
+      await writer.writeUser({ kind: 'msg', rid: message, text: 'Rerun the nightly import and post the totals.', repo: 'example/devchat' })
+      intents.push(
+        { v: 1, by: 'coordinator', rid: 'seed-queue-1', kind: 'queue', root: message, dest: 'example/devchat', text: '' },
+        { ...agent, rid: 'seed-ask-4', kind: 'ask', root: message, re: message, text: 'Post the totals in this thread, as a table?' },
+      )
       for (const intent of intents) await this.submit(intent)
       await pass()
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000001', root: 'seed-work-3', re: 'seed-ask-3', text: 'Only for pull requests.' })
+      await writer.writeUser({ kind: 'react', rid: 'ui-00000000-0000-4000-8000-000000000003', root: message, re: 'seed-ask-4', react: 'up' })
     },
     /** Lets the next UI write reach the app, and drops its answer. */
     dropNextWriteResponse() {

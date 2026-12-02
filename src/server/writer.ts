@@ -4,7 +4,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  appMarker, boardMarker, channels, intentSchema, isUiNamespace, type Intent, type RefusalReason, type UserWrite,
+  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type RefusalReason, type UserWrite,
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
@@ -131,9 +131,11 @@ const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => (
  * labels, and a post without `digest` was not written as `post`, so neither is.
  */
 function isWrittenAs(written: MessageView, post: PlannedPost) {
-  const fixed = (labels: Labels) => (written.re === null
-    ? Object.fromEntries(Object.entries(labels).filter(([key]) => !isStateLabel(key) && key !== 'env'))
-    : labels)
+  // Labels the app sets on a post after writing it: a root's state and `env`, and on an agent's
+  // post the `react` a user reaction sets (a user's own reaction carries `react` as written).
+  const later = (key: string) => (written.re === null && (isStateLabel(key) || key === 'env'))
+    || (key === 'react' && written.labels.by !== 'user')
+  const fixed = (labels: Labels) => Object.fromEntries(Object.entries(labels).filter(([key]) => !later(key)))
   return !written.deleted && written.channel === post.channel && written.re === post.parent
     && isDeepStrictEqual(fixed(written.labels), fixed(post.labels))
 }
@@ -348,23 +350,28 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   type UserWriteResult = { rid: string; state: Labels; replayed: boolean } | { refused: UserWriteRefusal }
 
+  /** The live root a UI write goes under, in one of `channels`, or null. */
+  async function userWriteRoot(port: BoardPort, rootRid: string, allowed: readonly string[]) {
+    const root = await findOwn(port, `app:${rootRid}`)
+    return root && !root.deleted && root.re === null && allowed.includes(root.channel) ? root : null
+  }
+
   /** The post a UI write stands for, or `root` when it names no root it may go under. */
-  async function plannedUserPost(port: BoardPort, write: UserWrite): Promise<PlannedPost | 'root'> {
+  async function plannedUserPost(port: BoardPort, write: Exclude<UserWrite, { kind: 'react' }>): Promise<PlannedPost | 'root'> {
     if (!('root' in write)) {
-      const channel = write.kind === 'todo' ? channels.todos : channels.work
+      const channel = { todo: channels.todos, work: channels.work, msg: channels.msg }[write.kind]
       return withDigest({ channel, parent: null, text: write.text, labels: definedLabels({ rid: write.rid, by: 'user', repo: write.repo }) })
     }
-    // An answer goes under a work item; a resolve under a todo or work item.
-    const target = await findOwn(port, `app:${write.root}`)
-    const targetChannels: readonly string[] = write.kind === 'answer' ? [channels.work] : [channels.todos, channels.work]
-    if (!target || target.deleted || target.re !== null || !targetChannels.includes(target.channel)) return 'root'
+    // An answer goes under a work item or a message; a resolve under any root.
+    const target = await userWriteRoot(port, write.root, write.kind === 'answer' ? [channels.work, channels.msg] : conversationChannels)
+    if (!target) return 'root'
     const re = write.kind === 'answer' ? write.re : undefined
     const text = write.kind === 'done' ? 'Resolved.' : write.text
     return withDigest({ channel: target.channel, parent: target.id, text, labels: definedLabels({ rid: write.rid, by: 'user', kind: write.kind, re }) })
   }
 
   /** Why a new UI write is refused: `repo` off the allowlist, or `re` not a question in its thread. */
-  async function checkNewUserPost(port: BoardPort, write: UserWrite, post: PlannedPost): Promise<UserWriteRefusal | null> {
+  async function checkNewUserPost(port: BoardPort, write: Exclude<UserWrite, { kind: 'react' }>, post: PlannedPost): Promise<UserWriteRefusal | null> {
     if ('repo' in write && write.repo !== undefined && !isAllowlisted(write.repo, settings.allowlist)) return 'repo'
     if (post.labels.re === undefined) return null
     const question = await findOwn(port, `app:${post.labels.re}`)
@@ -379,6 +386,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    */
   async function writeUserPost(write: UserWrite): Promise<UserWriteResult> {
     const port = createBoardPort(openBoard())
+    if (write.kind === 'react') return writeReaction(port, write)
     const post = await plannedUserPost(port, write)
     if (post === 'root') return { refused: 'root' }
     const id = `app:${write.rid}`
@@ -393,6 +401,43 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const message = await writeCanonical(() => (parent ? port.reply(parent, { id, ...content }) : port.post(channel, { id, ...content })))
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
     return { rid: write.rid, state: await foldThread(port, parent ?? message.id), replayed: false }
+  }
+
+  /**
+   * Writes the user's reaction as a reply under its root, with `react` and `re`, and sets `react` on
+   * the post it names, where the newest reaction wins (§2, §13). The app accepts it as the user's
+   * answer, `kind=answer`, when `re` names the question that `turn` names while `ask=open`; else it
+   * is `kind=react`. That decision is stored in the post, so a retry replays it as first written,
+   * even after the thread moved on; a retry also sets a `react` label a crash left unset. A
+   * reaction may name the root or a live reply an agent wrote: `re` otherwise.
+   */
+  async function writeReaction(port: BoardPort, write: Extract<UserWrite, { kind: 'react' }>): Promise<UserWriteResult> {
+    const root = await userWriteRoot(port, write.root, conversationChannels)
+    if (!root) return { refused: 'root' }
+    const target = write.re === write.root ? root : await findOwn(port, `app:${write.re}`)
+    if (!target || target.deleted || (target !== root && target.re !== root.id) || target.labels.by === 'user') return { refused: 're' }
+    const planned = (kind: 'answer' | 'react') => withDigest({
+      channel: root.channel,
+      parent: root.id,
+      text: reactionText(write.react, target.labels.kind === 'ask'),
+      labels: { rid: write.rid, by: 'user', kind, react: write.react, re: write.re },
+    })
+    const id = `app:${write.rid}`
+    const written = await findOwn(port, id)
+    if (written) {
+      const { kind } = written.labels
+      if ((kind !== 'answer' && kind !== 'react') || !isWrittenAs(written, planned(kind))) return { refused: 'conflict' }
+      if (target.labels.react === undefined) await port.setLabels(target.id, { set: { react: write.react } })
+      return { rid: write.rid, state: await foldThread(port, root.id), replayed: true }
+    }
+    // The thread as its posts fold now, not the root's labels: a crash can leave those behind.
+    const state = await foldThread(port, root.id)
+    const accepted = target.labels.kind === 'ask' && state.ask === 'open' && state.turn === write.re
+    const { text, labels } = planned(accepted ? 'answer' : 'react')
+    const message = await writeCanonical(() => port.reply(root.id, { id, text, labels }))
+    if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
+    await port.setLabels(target.id, { set: { react: write.react } })
+    return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
   }
 
   return {
