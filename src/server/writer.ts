@@ -69,16 +69,35 @@ export async function readWholeThread(port: BoardPort, rootId: string) {
   return { root, replies }
 }
 
-/** Refolds a thread from its root and writes the state labels that changed (§2, "State is a fold"). */
+/** A label write that skips a post deleted on the board: it keeps no labels, so none are left to write. */
+async function setLabelsUnlessDeleted(port: BoardPort, id: string, change: Parameters<BoardPort['setLabels']>[1]) {
+  try {
+    await port.setLabels(id, change)
+  } catch (error) {
+    if (!(error instanceof BoardError && error.code === 'message_deleted')) throw error
+  }
+}
+
+/**
+ * Refolds a thread from its root and writes the labels that changed (§2, "State is a fold"): the
+ * root's state labels, and `react` on each post the user reacted to, root included, which shows
+ * the newest live reaction to it and goes when none is left. The user's own replies, answers and
+ * reactions, take no reaction, so their `react` is the one they were written with.
+ */
 async function foldThread(port: BoardPort, rootId: string) {
   const { root, replies } = await readWholeThread(port, rootId)
-  const state = foldState({ root: root.labels, replies: replies.filter(({ deleted }) => !deleted).map(({ labels }) => labels) })
+  const live = replies.filter(({ deleted }) => !deleted)
+  const state = foldState({ root: root.labels, replies: live.map(({ labels }) => labels) })
   const change = stateChange(root.labels, state)
-  try {
-    if (change) await port.setLabels(root.id, change)
-  } catch (error) {
-    // A root deleted on the board keeps no labels: its thread has no state left to write.
-    if (!(error instanceof BoardError && error.code === 'message_deleted')) throw error
+  if (change) await setLabelsUnlessDeleted(port, root.id, change)
+  if (root.deleted) return state
+  const newest = new Map<string, string>()
+  for (const { labels } of live) if (labels.by === 'user' && labels.re !== undefined && labels.react !== undefined) newest.set(labels.re, labels.react)
+  for (const post of [root, ...live]) {
+    if (post !== root && post.labels.by === 'user') continue
+    const react = post.labels.rid === undefined ? undefined : newest.get(post.labels.rid)
+    if (react === post.labels.react) continue
+    await setLabelsUnlessDeleted(port, post.id, react === undefined ? { set: {}, unset: ['react'] } : { set: { react }, unset: [] })
   }
   return state
 }
@@ -404,8 +423,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /**
-   * Writes the user's reaction as a reply under its root, with `react` and `re`, and sets `react` on
-   * the post it names, where the newest reaction wins (§2, §13). The app accepts it as the user's
+   * Writes the user's reaction as a reply under its root, with `react` and `re`; the thread's fold
+   * then shows it as `react` on the post it names, where the newest reaction wins (§2, §13). The app accepts it as the user's
    * answer, `kind=answer`, when `re` names the question that `turn` names while `ask=open`; else it
    * is `kind=react`. That decision is stored in the post, so a retry replays it as first written,
    * even after the thread moved on. A reaction may name the root, or a live reply in its thread that
@@ -427,7 +446,6 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (written) {
       const { kind } = written.labels
       if ((kind !== 'answer' && kind !== 'react') || !isWrittenAs(written, planned(kind))) return { refused: 'conflict' }
-      await showNewestReaction(port, root.id, target)
       return { rid: write.rid, state: await foldThread(port, root.id), replayed: true }
     }
     // The thread as its posts fold now, not the root's labels: a crash can leave those behind.
@@ -436,20 +454,9 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const { text, labels } = planned(accepted ? 'answer' : 'react')
     const message = await writeCanonical(() => port.reply(root.id, { id, text, labels }))
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
-    await showNewestReaction(port, root.id, target)
     return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
   }
 
-  /**
-   * Sets `react` on `target` to the newest reaction to it in its thread's log. A retry after a crash
-   * between a reaction and this label so restores the newest one, not the one being retried.
-   */
-  async function showNewestReaction(port: BoardPort, rootId: string, target: MessageView) {
-    const { replies } = await readWholeThread(port, rootId)
-    const react = replies.filter(({ deleted, labels }) => !deleted && labels.by === 'user' && labels.re === target.labels.rid)
-      .map(({ labels }) => labels.react).filter((value) => value !== undefined).at(-1)
-    if (react !== undefined && target.labels.react !== react) await port.setLabels(target.id, { set: { react } })
-  }
 
   return {
     pass: () => exclusive(runPass),

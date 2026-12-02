@@ -853,6 +853,26 @@ test('After a crash between a later reaction and its react label, the retry show
   assert.equal((await host.canonical('note-1'))?.labels.react, 'down')
 })
 
+test('A pass after a crash between a reaction and its label shows it without a retry; a deleted reaction falls back to the one before, and none leaves no label', async (t) => {
+  const host = await askedHost(t)
+  const tap = { kind: 'react', rid: ui(14), root: 'work-1', re: 'ask-1', react: 'up' } as const
+  await assert.rejects(host.writer((call) => call.method === 'reply' && call.id === `app:${ui(14)}`).writeUser(tap), /crash/)
+  assert.equal((await host.canonical('ask-1'))?.labels.react, undefined)
+  await host.writer().pass()
+  assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
+  assert.equal((await host.rootLabels('work-1')).turn, ui(14))
+
+  await host.writer().writeUser({ kind: 'react', rid: ui(15), root: 'work-1', re: 'ask-1', react: 'down' })
+  assert.equal((await host.canonical('ask-1'))?.labels.react, 'down')
+  // A post deleted on the board, as the owner may: the thread's next fold shows what is left.
+  await host.owner.delete((await host.owner.posted(`app:${ui(15)}`)).id)
+  await host.writer().writeUser(tap)
+  assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
+  await host.owner.delete((await host.owner.posted(`app:${ui(14)}`)).id)
+  await host.writer().writeUser({ kind: 'answer', rid: ui(16), root: 'work-1', text: 'Never mind.' })
+  assert.equal((await host.canonical('ask-1'))?.labels.react, undefined)
+})
+
 test('After a crash between a reaction and its react label, the retry replays and sets the label', async (t) => {
   const host = await askedHost(t)
   const tap = { kind: 'react', rid: ui(11), root: 'work-1', re: 'ask-1', react: 'up' } as const
