@@ -9,8 +9,8 @@ type T3ConnectionOptions = {
   /** The app's state directory: `t3.json`, `bridge-state.json`, and `coordinator-state.json` go there. */
   stateDir: string
   version: string
-  /** Tests only: the fetch the T3 client sends with. */
-  fetch?: Parameters<typeof createT3Mcp>[0]['fetch']
+  /** Tests only: what the T3 client sends each request with. */
+  post?: Parameters<typeof createT3Mcp>[0]['post']
 }
 
 /**
@@ -19,9 +19,9 @@ type T3ConnectionOptions = {
  * starts no coordinator thread, and sends no summary, and `/devchat.json` says T3 is `off`. Building it
  * calls nothing; the ingest loop's first run does.
  */
-export function createT3Connection({ settings: { allowlist, machines, t3, coordinator }, stateDir, version, fetch }: T3ConnectionOptions) {
+export function createT3Connection({ settings: { allowlist, machines, t3, coordinator }, stateDir, version, post }: T3ConnectionOptions) {
   if (!t3 || !coordinator) return null
-  const client = createT3Mcp({ origin: t3.origin, access: t3.access, tokenFile: join(stateDir, 't3.json'), version, ...(fetch ? { fetch } : {}) })
+  const client = createT3Mcp({ origin: t3.origin, access: t3.access, tokenFile: join(stateDir, 't3.json'), version, ...(post ? { post } : {}) })
   const daily = createCoordinator({ t3: client, stateFile: join(stateDir, 'coordinator-state.json'), settings: { allowlist, machines, coordinator } })
   const bridge = createBridge({
     t3: client,

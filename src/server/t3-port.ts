@@ -36,9 +36,11 @@ export type T3Port = {
   send(input: { threadId: string; message: string; clientRequestId: string }): Promise<{ messageId: string }>
   /**
    * Up to `limit` messages of a thread, oldest first: the newest ones, or with `beforePosition` the
-   * newest before it. `atStart` is true when T3 says nothing older is left (its `earlierPosition` is null).
+   * newest before it. `earlierPosition`, as T3 gives it: the `beforePosition` that reads the next older
+   * page, null when nothing older is left, missing when the peer does not say. A page can be empty
+   * and still have older messages before it.
    */
-  read(input: { threadId: string; limit: number; beforePosition?: number }): Promise<{ messages: T3Message[]; atStart?: boolean }>
+  read(input: { threadId: string; limit: number; beforePosition?: number }): Promise<{ messages: T3Message[]; earlierPosition?: number | null }>
   status(): Promise<T3Status>
 }
 

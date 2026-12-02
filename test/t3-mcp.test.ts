@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
@@ -19,7 +21,7 @@ import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
 const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const day = 24 * 60 * 60 * 1000
 /** The codes each stub's user minted, by level: T3 redeems a code only for its own level, once (P4 Q2). */
-const minted = { 'AUTO-FIRST0000001': 'auto', 'AUTO-SECOND000002': 'auto', 'AUTO-THIRD0000003': 'auto', 'AUTO-FOURTH000004': 'auto', 'FULL-OTHERLEVEL01': 'full-access' }
+const minted = { 'AUTO-FIRST0000001': 'auto', 'AUTO-SECOND000002': 'auto', 'AUTO-THIRD0000003': 'auto', 'AUTO-FOURTH000004': 'auto', 'AUTO-FIFTH0000005': 'auto', 'FULL-OTHERLEVEL01': 'full-access' }
 
 type Answer = 'json' | 'sse'
 type Logged = { path: string; method?: string; tool?: string; session?: string }
@@ -49,6 +51,17 @@ async function startStub(t: TestContext) {
     tokenBody: undefined as string | undefined,
     /** Sends to a thread above the caller's level fail as T3 words it (P4 Q3). */
     aboveLimit: false,
+    /** The next tool call fails with this text, as T3 words a declared failure, and does nothing. */
+    toolError: undefined as string | undefined,
+    /** The next send is performed, then answered with a JSON-RPC internal error or a tool error devchat does not know. */
+    afterSend: undefined as 'rpc-internal' | 'tool-unknown' | undefined,
+    /** The next read answers an empty page with a numeric `earlierPosition`, as a page of hidden items may. */
+    emptyRead: false,
+    /** An event stream's line ends: LF, CR alone, or CRLF with the CR and LF in separate writes. */
+    lineEnd: 'lf' as 'lf' | 'cr' | 'crlf-split',
+    /** Pads the next MCP answer with this many bytes, or the token endpoint's answer with `oauthPad`. */
+    mcpPad: 0,
+    oauthPad: 0,
     issued: 0,
     /** Every body the stub sent, so a test can look for a planted secret in what the app passes on. */
     sent: [] as string[],
@@ -77,15 +90,29 @@ async function startStub(t: TestContext) {
         assert.ok(selection.instanceId && selection.model, 'modelSelection names an instance and a model')
         return { threadId: (await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId) })).threadId }
       }
+      if (stub.toolError !== undefined) {
+        const error = stub.toolError
+        stub.toolError = undefined
+        return { error }
+      }
       if (name === t3Tools.send) {
         if (stub.aboveLimit) {
           return { error: `Thread "${threadId}" runs in full-access/default, above this caller's auto/default limit. For linked calls, this limit is also capped by the link's approved access.` }
         }
         const { messageId } = await fake.port.send({ threadId, message: String(args.message), clientRequestId: String(args.clientRequestId) })
+        const after = stub.afterSend
+        stub.afterSend = undefined
+        if (after === 'rpc-internal') return { rpcError: -32603 }
+        if (after === 'tool-unknown') return { error: 'The run could not be queued.' }
         return { threadId, messageId, runId: 'run-1', status: 'running', delivery: 'queued' }
       }
       if (name === t3Tools.read) {
         assert.equal(args.view, 'messages')
+        if (stub.emptyRead) {
+          stub.emptyRead = false
+          const newest = stub.fake.messages(threadId).at(-1)?.position ?? 0
+          return { thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: true, earlierPosition: newest + 1, items: [] }
+        }
         const { messages } = await fake.port.read({ threadId, limit: Number(args.limit), ...(args.beforePosition === undefined ? {} : { beforePosition: Number(args.beforePosition) }) })
         return {
           thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: false,
@@ -123,16 +150,28 @@ async function startStub(t: TestContext) {
     if (message.method === 'ping') result = {}
     else if (message.method === 'tools/call') {
       const outcome = await tool(message.params?.name ?? '', message.params?.arguments ?? {})
+      if ('rpcError' in outcome) return send(response, 200, { jsonrpc: '2.0', id: message.id, error: { code: outcome.rpcError, message: 'Internal error' } })
       result = 'error' in outcome
         ? { isError: true, content: [{ type: 'text', text: outcome.error }] }
         : { isError: false, structuredContent: outcome, content: [{ type: 'text', text: JSON.stringify(outcome) }] }
     } else return send(response, 200, { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `Method ${message.method} not found` } })
-    const answer = { jsonrpc: '2.0', id: message.id, result }
+    const pad = stub.mcpPad
+    stub.mcpPad = 0
+    // A two-byte character: the cap counts bytes, which a count of characters would halve.
+    const answer = { jsonrpc: '2.0', id: message.id, result: pad ? { ...result as object, pad: '\u00e9'.repeat(pad / 2) } : result }
     if (stub.answer === 'json') return send(response, 200, answer)
     // An event stream: a notification first, then the answer, and the stream left open, as a server may.
     response.writeHead(200, { 'content-type': 'text/event-stream' })
-    response.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'working' } })}\n\n`)
-    response.write(`event: message\ndata: ${JSON.stringify(answer)}\n\n`)
+    const end = stub.lineEnd === 'cr' ? '\r' : stub.lineEnd === 'crlf-split' ? '\r\n' : '\n'
+    const event = (data: unknown) => `event: message${end}data: ${JSON.stringify(data)}${end}${end}`
+    const notification = { jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'working' } }
+    if (stub.lineEnd !== 'crlf-split') {
+      response.write(event(notification))
+      response.write(event(answer))
+      return
+    }
+    // Each CR ends one write and its LF starts the next: a CRLF must not read as two line ends.
+    for (const part of `${event(notification)}${event(answer)}`.split(/(?<=\r)/)) response.write(part)
   }
 
   async function oauth(incoming: IncomingMessage, response: ServerResponse, path: string) {
@@ -168,8 +207,10 @@ async function startStub(t: TestContext) {
       if (!grant || !verified || grant.clientId !== form.get('client_id') || grant.redirect !== form.get('redirect_uri')) return send(response, 400, { error: 'invalid_grant' })
       const token = `token-${stub.issued}-secret`
       tokens.add(token)
+      // A clientRequestId replays only within one token session (P4 Q4).
+      fake.changeNamespace()
       if (stub.tokenBody !== undefined) return send(response, 200, stub.tokenBody.replaceAll('TOKEN', token))
-      return send(response, 200, { access_token: token, token_type: 'Bearer', expires_in: 30 * 86_400, scope: 'orchestration:read orchestration:operate' })
+      return send(response, 200, { access_token: token, token_type: 'Bearer', expires_in: 30 * 86_400, scope: 'orchestration:read orchestration:operate', ...(stub.oauthPad ? { pad: 'x'.repeat(stub.oauthPad) } : {}) })
     }
     send(response, 404, { error: 'not found' })
   }
@@ -369,6 +410,13 @@ test('No error, log, or answer holds the token or the code, also when T3 quotes 
   assert.equal(await attempt('AUTO-THIRD0000003'), 'refused')
   stub.tokenBody = '{"access_token": "TOKEN\\r\\nx", "token_type": "Bearer", "expires_in": 60}'
   assert.equal(await attempt('AUTO-FOURTH000004'), 'refused')
+  // A tool error that quotes a token and a code back: only fixed text leaves the client.
+  stub.tokenBody = undefined
+  assert.equal(await attempt('AUTO-FIFTH0000005'), 'connected')
+  stub.toolError = 'Refused for token-5-secret, approved with AUTO-FIFTH0000005.'
+  await client.send({ threadId: 'thread-1', message: 'x', clientRequestId: 'x' }).catch((error: unknown) => {
+    messages.push(error instanceof Error ? `${error.name} ${error.message} ${String(error.stack)}` : String(error))
+  })
   // The app's own log of an unreadable token file, and its MCP errors.
   await writeFile(join(dir, 't3.json'), '{"token": "token-3-secret"', { mode: 0o600 })
   await client.status()
@@ -376,7 +424,79 @@ test('No error, log, or answer holds the token or the code, also when T3 quotes 
   assert.ok(stub.sent.some((body) => body.includes('AUTO-NOTMINTED999')) && stub.sent.some((body) => /token-\d+-secret/.test(body)), 'the stub did quote a code and a token back')
   for (const text of [...logs, ...messages]) assert.doesNotMatch(text, secret)
   assert.ok(logs.length > 0)
-  assert.equal(messages.length, 5)
+  assert.equal(messages.length, 6)
+})
+
+test('Every request goes straight to T3, even with an environment proxy that Node would use', { timeout: 20_000 }, async (t) => {
+  const stub = await startStub(t)
+  const proxied: string[] = []
+  const proxy = createNetServer((socket) => socket.once('data', (data) => {
+    proxied.push(data.toString('latin1').split('\r\n', 1)[0] ?? '')
+    socket.destroy()
+  }))
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  t.after(() => proxy.close())
+  const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-proxy-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const child = spawn(process.execPath, ['--input-type=module', '-e', proxyChild, new URL('../src/server/t3-mcp.ts', import.meta.url).href, stub.origin, join(dir, 't3.json')], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, NO_PROXY: '', no_proxy: '' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  let output = ''
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString('utf8') })
+  const [code] = await once(child, 'close') as [number]
+  assert.equal(code, 0, output)
+  // Only the child's own control request, over Node's global fetch, went through the proxy.
+  assert.deepEqual(proxied.filter((line) => !line.includes('/control')), [], 'a request to T3 went through the proxy')
+  if (honorsEnvProxy) assert.equal(proxied.length, 1, 'the environment proxy was in force')
+  assert.deepEqual(JSON.parse(output).outcome, { connected: true, state: 'connected' })
+  assert.deepEqual(stub.log.filter(({ path }) => path !== '/control').map(({ path, method }) => method ?? path), ['/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token', 'initialize', 'notifications/initialized', 'ping'])
+})
+
+/** Whether this Node routes `fetch` and its global agent through `HTTP_PROXY` under `NODE_USE_ENV_PROXY`: from 22.21 and 24.5. */
+const honorsEnvProxy = (() => {
+  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number)
+  return major > 24 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21)
+})()
+
+/** The child of the test above: connect and a status check against the stub, then a control request over the global fetch. */
+const proxyChild = `
+const { createT3Mcp } = await import(process.argv[1])
+const [origin, tokenFile] = process.argv.slice(2)
+const client = createT3Mcp({ origin, access: 'auto', tokenFile, version: '0', timeout: 5000 })
+const connected = await client.connect('AUTO-FIRST0000001').then(() => true, (error) => error.message)
+const { state } = await client.status().catch((error) => ({ state: error.message }))
+const control = await fetch(origin + '/control', { method: 'POST', signal: AbortSignal.timeout(5000) }).then((response) => response.status, (error) => error.name)
+console.log(JSON.stringify({ outcome: { connected, state }, control }))
+`
+
+test('An event stream may end its lines with CR alone, or split a CRLF across writes', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  stub.answer = 'sse'
+  for (const lineEnd of ['cr', 'crlf-split'] as const) {
+    stub.lineEnd = lineEnd
+    assert.deepEqual(await client.status(), { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' }, lineEnd)
+  }
+})
+
+test('An answer over the cap is refused, counted in bytes: an MCP answer over 4 MiB, as JSON or a stream, and an OAuth answer over 64 KiB', async (t) => {
+  const { stub, client, tokenFile } = await startClient(t)
+  stub.oauthPad = 65 * 1024
+  await assert.rejects(client.connect('AUTO-FIRST0000001'), (error) => error instanceof T3ConnectError && error.reason === 't3')
+  await assert.rejects(stat(tokenFile), { code: 'ENOENT' })
+  stub.oauthPad = 0
+  await client.connect('AUTO-SECOND000002')
+  for (const answer of ['json', 'sse'] as const) {
+    stub.answer = answer
+    // 2 Mi two-byte characters: 4 MiB of bytes, under 4 Mi characters.
+    stub.mcpPad = 4 * 1024 * 1024
+    await assert.rejects(client.status(), (error) => error instanceof T3Error && error.kind === 'uncertain', answer)
+    assert.deepEqual(await client.status(), { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' }, `${answer}: the next answer reads`)
+  }
 })
 
 /**
@@ -441,7 +561,7 @@ async function startApp(t: TestContext) {
   const fwd = async (rid: string) => (await handle.posted(`app:${rid}`)).labels.fwd
   const delivered = () => [...coordinatorThreads.values()].flatMap((threadId) => stub.fake.messages(threadId))
     .flatMap(({ role, text }) => (role === 'user' ? /^\[devchat delivery\] id=(\S+)$/m.exec(text.split('\n', 1)[0] ?? '')?.[1] ?? [] : []))
-  return { stub, handle, loop, call, t3State, write, fwd, delivered, dir }
+  return { stub, handle, loop, bridge, call, t3State, write, fwd, delivered, dir }
 }
 
 test('A token revoked while the bridge is idle shows not-connected at the next status check; nothing is marked; after a new approval the waiting message arrives once', async (t) => {
@@ -473,6 +593,50 @@ test('A token revoked while the bridge is idle shows not-connected at the next s
   assert.equal(await app.t3State(), 'connected')
   assert.ok(await app.fwd(ui(2)))
   assert.deepEqual(app.delivered(), [ui(1), ui(2)])
+})
+
+for (const failure of ['rpc-internal', 'tool-unknown'] as const) {
+  test(`A send T3 performed but answered with ${failure === 'rpc-internal' ? 'a JSON-RPC internal error' : 'a tool error devchat does not know'} stays held; after a re-approval the read finds it, and it arrives once`, async (t) => {
+    const app = await startApp(t)
+    const logged = t.mock.method(console, 'error', () => {})
+    assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })).status, 200)
+    await app.loop.wake()
+    await app.write(ui(1), 'A message.')
+    app.stub.afterSend = failure
+    await app.loop.wake()
+    assert.equal(await app.fwd(ui(1)), undefined)
+    // A re-approval starts a new namespace for clientRequestId: a resend now would be a second message.
+    assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-SECOND000002' })).status, 200)
+    await app.loop.wake()
+    await app.loop.wake()
+    assert.ok(await app.fwd(ui(1)))
+    assert.deepEqual(app.delivered(), [ui(1)])
+    assert.equal(app.stub.log.filter(({ tool }) => tool === t3Tools.send).length, 1)
+    assert.ok(logged.mock.calls.length > 0)
+  })
+}
+
+test('A reconciliation read that answers an empty page with a numeric earlierPosition reads on from it: before a Send again, the send is found, not made again', async (t) => {
+  const app = await startApp(t)
+  t.mock.method(console, 'error', () => {})
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })).status, 200)
+  await app.loop.wake()
+  // The first message starts the coordinator's thread; the second's send is taken and its answer lost.
+  await app.write(ui(1), 'A message.')
+  await app.loop.wake()
+  await app.write(ui(2), 'Another message.')
+  app.stub.fake.failNext({ kind: 'lost' })
+  await app.loop.wake()
+  assert.equal(await app.fwd(ui(2)), undefined)
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-SECOND000002' })).status, 200)
+  // The user asks to send it again: the bridge reads the thread first, and the read's first page is empty.
+  assert.equal(await app.bridge.resend(ui(2), ui(900)), 'resend')
+  app.stub.emptyRead = true
+  await app.loop.wake()
+  await app.loop.wake()
+  assert.ok(await app.fwd(ui(2)))
+  assert.deepEqual(app.delivered(), [ui(1), ui(2)])
+  assert.equal(app.stub.log.filter(({ tool }) => tool === t3Tools.send).length, 2)
 })
 
 test('Against the stub, the app calls only initialize, ping, and the three thread tools', async (t) => {
@@ -513,14 +677,17 @@ test('With t3 or coordinator unset there is no T3 connection: no client, no coor
   t.after(() => rm(dir, { recursive: true, force: true }))
   const t3 = { origin: stub.origin, access: 'auto' as const }
   const coordinator = { projectId: 'project-1', model: 'claudeAgent/claude-opus-5-5', summaryTime: '00:00' }
-  const fetches: string[] = []
-  const fetch = async (url: string) => (fetches.push(url), new Response('{}'))
+  const posts: string[] = []
+  const post = async (url: string): Promise<never> => {
+    posts.push(url)
+    throw new Error('no request is expected')
+  }
   for (const settings of [{ allowlist: [], machines: {} }, { allowlist: [], machines: {}, t3 }, { allowlist: [], machines: {}, coordinator }]) {
-    assert.equal(createT3Connection({ settings, stateDir: dir, version: '0', fetch }), null, JSON.stringify(settings))
+    assert.equal(createT3Connection({ settings, stateDir: dir, version: '0', post }), null, JSON.stringify(settings))
   }
   // Both set: building it calls nothing either; the loop's first run does.
-  assert.ok(createT3Connection({ settings: { allowlist: [], machines: {}, t3, coordinator }, stateDir: dir, version: '0', fetch }))
-  assert.deepEqual({ fetches, stub: stub.log }, { fetches: [], stub: [] })
+  assert.ok(createT3Connection({ settings: { allowlist: [], machines: {}, t3, coordinator }, stateDir: dir, version: '0', post }))
+  assert.deepEqual({ posts, stub: stub.log }, { posts: [], stub: [] })
   // Without a connection, /devchat.json says off and the route answers T3 is off.
   const { handle, close } = createMemoryBoard()
   t.after(close)

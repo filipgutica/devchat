@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { Agent, request as httpRequest } from 'node:http'
 import { z } from 'zod'
 import { t3Access, t3Origin } from '../host/settings.ts'
 import { readPrivateFile, writePrivateFile } from './private-file.ts'
@@ -38,24 +39,57 @@ class SessionGone extends Error {}
 const definite = (message: string, state?: T3Status['state']) => new T3Error(message, { kind: 'definite', ...(state ? { state } : {}) })
 const uncertain = (message: string) => new T3Error(message, { kind: 'uncertain' })
 
+/** One HTTP answer, as the client reads it: its status, a header, and its body's bytes, which `close` stops. */
+type T3Answer = { status: number; header: (name: string) => string | undefined; body: AsyncIterable<Uint8Array>; close: () => void }
+/** Posts `body` and answers once the headers arrive; `signal` ends the request, answer included. Tests pass a fake. */
+type T3Post = (url: string, headers: Record<string, string>, body: string, signal: AbortSignal) => Promise<T3Answer>
+
 /**
- * A fetch that failed before an answer. A refused connection reached nothing; a timeout or a reset
+ * The client's own connections. Node's environment proxy (`NODE_USE_ENV_PROXY` with `HTTP_PROXY`)
+ * applies to `fetch` and the global agent, and a proxy on loopback would see the approval code and the
+ * token, so every request goes straight to T3 over this agent. `node:http` follows no redirect.
+ */
+const direct = new Agent()
+
+const postDirect: T3Post = (url, headers, body, signal) => new Promise((resolve, reject) => {
+  const sent = httpRequest(url, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, agent: direct, signal }, (response) => {
+    resolve({
+      status: response.statusCode ?? 0,
+      header: (name) => [response.headers[name]].flat()[0],
+      body: response,
+      close: () => response.destroy(),
+    })
+  })
+  sent.on('error', reject)
+  sent.end(body)
+})
+
+/**
+ * A request that failed before an answer. A refused connection reached nothing; a timeout or a reset
  * may have reached T3 after it acted.
  */
-function connectionFailure(error: unknown) {
-  const cause = error instanceof Error && 'cause' in error ? error.cause : undefined
-  const code = cause instanceof Error && 'code' in cause ? cause.code : undefined
+function connectionFailure(error: unknown, signal: AbortSignal) {
+  if (signal.aborted) return uncertain('T3 did not answer in time')
+  const code = error instanceof Error && 'code' in error ? error.code : undefined
   if (code === 'ECONNREFUSED') return definite('T3 refused the connection', 'not-connected')
-  return uncertain(error instanceof Error && error.name === 'TimeoutError' ? 'T3 did not answer in time' : 'the connection to T3 failed')
+  return uncertain('the connection to T3 failed')
 }
 
-/** T3's tool failures (P4 Q4): a declared failure arrives as its message alone, so these match its start. */
-const internalFailure = 'Tool execution failed due to an internal server error.'
+/**
+ * T3's tool failures (P4 Q4): a declared failure arrives as its message alone, so these match its
+ * start. Only these prove T3 refused before acting: a thread above the token's level, and a thread
+ * that does not exist.
+ */
 const aboveLimit = /^Thread "[^"]*" runs in \S+, above this caller's \S+ limit\./
 const missingThread = (message: string, threadId: string) =>
   ['The thread was not found.', `Thread ${threadId} was not found.`, `Thread ${threadId} is no longer available.`].some((start) => message.startsWith(start))
 
-/** A tool's failure as a `T3Error`: a refusal T3 encoded with its `code`, or its message. */
+/**
+ * A tool's failure as a `T3Error`, in fixed words: T3's text can quote what the call carried, so it
+ * only decides the kind and never reaches a message or a log. A failure T3 says it refused before
+ * acting is `definite`; any other, an internal error included, is `uncertain`, since T3 may have
+ * acted before it failed and a retry after a re-approval would send the message again.
+ */
 function toolFailure(text: string, threadId: string | undefined) {
   let code: unknown
   let message = text
@@ -68,65 +102,106 @@ function toolFailure(text: string, threadId: string | undefined) {
   } catch {
     // Plain text: the usual form.
   }
-  const said = `T3 refused the call: ${message.split('\n', 1)[0]?.slice(0, 300) ?? ''}`
-  if (message === internalFailure) return uncertain(said)
-  if (code === 'runtime_mode_escalation_denied' || aboveLimit.test(message)) return definite(said, 'mode-denied')
+  if (code === 'runtime_mode_escalation_denied' || aboveLimit.test(message)) return definite('T3 refused the call: the thread runs above devchat\'s access level', 'mode-denied')
   const gone = threadId !== undefined && (missingThread(message, threadId) || (code === 'thread_not_found' && message !== 'The calling thread was not found.'))
-  return gone ? new T3Error(said, { kind: 'definite', reason: 'thread-missing' }) : definite(said)
+  if (gone) return new T3Error('T3 refused the call: the thread does not exist', { kind: 'definite', reason: 'thread-missing' })
+  return uncertain('T3 answered the call with an error')
 }
 
-/** The data lines of each complete event in an SSE text, joined, in order (WHATWG `text/event-stream`). */
-function events(text: string, final: boolean) {
-  const blocks = text.split(/\r?\n\r?\n/)
-  if (!final) blocks.pop()
-  return blocks.map((block) => block.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(line.startsWith('data: ') ? 6 : 5)).join('\n'))
+/**
+ * JSON-RPC errors a server answers before it runs the method: the request did not parse, is not a
+ * request, names no method it has, or has arguments it refuses. Any other, such as -32603 (internal
+ * error), may come after the tool acted.
+ */
+const refusedBeforeRunning = new Set([-32700, -32600, -32601, -32602])
+
+/**
+ * Reads an event stream (WHATWG `text/event-stream`): `feed` takes each decoded chunk and returns the
+ * data of each event it completed, in order. Lines end in CRLF, LF, or CR alone, also with a CRLF
+ * split across chunks; each chunk is scanned once, so a long stream costs its length, not its square.
+ */
+function eventStream() {
+  let line = ''
+  let data: string[] = []
+  let afterCR = false
+  return (chunk: string) => {
+    const events: string[] = []
+    let text = afterCR && chunk.startsWith('\n') ? chunk.slice(1) : chunk
+    afterCR = text.endsWith('\r')
+    for (let end = text.search(/[\r\n]/); end !== -1; end = text.search(/[\r\n]/)) {
+      const full = line + text.slice(0, end)
+      line = ''
+      text = text.slice(text.startsWith('\r\n', end) ? end + 2 : end + 1)
+      if (full === '') {
+        if (data.length > 0) events.push(data.join('\n'))
+        data = []
+      } else if (full === 'data' || full.startsWith('data:')) {
+        data.push(full.slice(full.startsWith('data: ') ? 6 : 5))
+      }
+    }
+    line += text
+    return events
+  }
 }
 
 const maxAnswer = 4 * 1024 * 1024
+/** An OAuth answer is a small JSON object: anything larger is not one. */
+const maxOAuthAnswer = 64 * 1024
 const rpcAnswer = z.object({ jsonrpc: z.literal('2.0'), id: z.number(), result: z.unknown().optional(), error: z.object({ code: z.number() }).loose().optional() })
+
+/** Each chunk of `answer`'s body, in order, while the bytes so far stay within `cap`; `tooLarge` past it. */
+async function* capped(answer: T3Answer, cap: number, tooLarge: () => Error) {
+  let bytes = 0
+  for await (const chunk of answer.body) {
+    bytes += chunk.byteLength
+    if (bytes > cap) throw tooLarge()
+    yield chunk
+  }
+}
+
+/** The whole body as text, up to `cap` bytes; it rejects past it. */
+async function readText(answer: T3Answer, cap: number, tooLarge: () => Error) {
+  const chunks: Uint8Array[] = []
+  for await (const chunk of capped(answer, cap, tooLarge)) chunks.push(chunk)
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** The JSON-RPC answer with `id` in `text`, or none. */
+function rpcMessage(text: string, id: number) {
+  try {
+    const message = rpcAnswer.safeParse(JSON.parse(text))
+    return message.success && message.data.id === id ? message.data : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * The JSON-RPC answer with `id`, from a JSON body or an event stream, read up to 4 MiB. The stream may
- * carry other messages first; it is cancelled once the answer is in.
+ * carry other messages first; it is closed once the answer is in.
  */
-async function readAnswer(response: Response, id: number) {
-  const stream = response.headers.get('content-type')?.startsWith('text/event-stream') ?? false
-  const reader = response.body?.getReader()
-  if (!reader) throw uncertain('T3 sent no answer')
-  const decoder = new TextDecoder()
-  const find = (text: string, final: boolean) => events(text, final).flatMap((data) => {
-    try {
-      const message = rpcAnswer.safeParse(JSON.parse(data))
-      return message.success && message.data.id === id ? [message.data] : []
-    } catch {
-      return []
-    }
-  })[0]
-  let text = ''
+async function readAnswer(answer: T3Answer, id: number) {
+  const tooLarge = () => uncertain('T3 sent an answer too large to read')
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (value) text += decoder.decode(value, { stream: true })
-      if (text.length > maxAnswer) throw uncertain('T3 sent an answer too large to read')
-      if (stream) {
-        const found = find(text, done)
-        if (found) return found
-      }
-      if (done) break
+    if (!answer.header('content-type')?.startsWith('text/event-stream')) {
+      const message = rpcMessage(await readText(answer, maxAnswer, tooLarge), id)
+      if (message) return message
+      throw uncertain('T3 sent an answer devchat cannot read')
     }
+    const decoder = new TextDecoder()
+    const feed = eventStream()
+    for await (const chunk of capped(answer, maxAnswer, tooLarge)) {
+      for (const data of feed(decoder.decode(chunk, { stream: true }))) {
+        const message = rpcMessage(data, id)
+        if (message) return message
+      }
+    }
+    throw uncertain('T3 ended the stream without an answer')
   } catch (error) {
     throw error instanceof T3Error ? error : uncertain('T3 broke off its answer')
   } finally {
-    reader.cancel().catch(() => {})
+    answer.close()
   }
-  if (stream) throw uncertain('T3 ended the stream without an answer')
-  try {
-    const message = rpcAnswer.safeParse(JSON.parse(text))
-    if (message.success && message.data.id === id) return message.data
-  } catch {
-    // Not JSON: below.
-  }
-  throw uncertain('T3 sent an answer devchat cannot read')
 }
 
 const toolResult = z.object({
@@ -142,8 +217,6 @@ const readPage = z.object({
   earlierPosition: z.number().int().nullable().optional(),
 })
 
-type Fetch = (url: string, init: RequestInit) => Promise<Response>
-
 type T3McpOptions = {
   /** `t3.origin` from the host's settings: `http://127.0.0.1:<port>`, and no other. */
   origin: string
@@ -153,7 +226,8 @@ type T3McpOptions = {
   tokenFile: string
   /** The app's version, which `initialize` names. */
   version: string
-  fetch?: Fetch
+  /** Tests only: what sends each request, in place of the direct connection. */
+  post?: T3Post
   now?: () => Date
   /** Milliseconds each request may take, start to end. */
   timeout?: number
@@ -166,7 +240,7 @@ type T3McpOptions = {
  * again when T3 answers 404 or 400 for it, as after a T3 restart. A 401 is `not-connected`; a send
  * to a thread above the token's level is `mode-denied`. No error or log holds the token or a code.
  */
-export function createT3Mcp({ origin: configured, access, tokenFile, version, fetch: send = fetch, now = () => new Date(), timeout = 20_000 }: T3McpOptions) {
+export function createT3Mcp({ origin: configured, access, tokenFile, version, post: send = postDirect, now = () => new Date(), timeout = 20_000 }: T3McpOptions) {
   const origin = t3Origin.parse(configured)
   const endpoint = `${origin}/mcp`
   let session: Promise<string | null> | null = null
@@ -195,38 +269,49 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, fe
     return null
   }
 
-  const post = (url: string, headers: Record<string, string>, body: string) =>
-    send(url, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeout) })
+  /** One POST, with the whole request and its answer within `timeout`. A failure before an answer throws as it came. */
+  const post = (url: string, headers: Record<string, string>, body: string) => {
+    const signal = AbortSignal.timeout(timeout)
+    return { signal, answer: send(url, headers, body, signal) }
+  }
 
   /** One JSON-RPC request or notification under `sessionId`; the answer's result, or none for a notification. */
   async function request(token: TokenFile, sessionId: string | null, method: string, params: object, notification = false) {
     const id = ++nextId
-    let response: Response
+    const { signal, answer: sending } = post(endpoint, {
+      authorization: `Bearer ${token.token}`,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...(sessionId === null ? {} : { 'mcp-session-id': sessionId, 'mcp-protocol-version': protocolVersion }),
+    }, JSON.stringify({ jsonrpc: '2.0', method, params, ...(notification ? {} : { id }) }))
+    let response: T3Answer
     try {
-      response = await post(endpoint, {
-        authorization: `Bearer ${token.token}`,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        ...(sessionId === null ? {} : { 'mcp-session-id': sessionId, 'mcp-protocol-version': protocolVersion }),
-      }, JSON.stringify({ jsonrpc: '2.0', method, params, ...(notification ? {} : { id }) }))
+      response = await sending
     } catch (error) {
-      throw connectionFailure(error)
+      throw connectionFailure(error, signal)
     }
-    if (response.status === 401) throw definite('T3 refused the token', 'not-connected')
-    if (sessionId !== null && (response.status === 404 || response.status === 400)) throw new SessionGone()
-    if (response.status >= 500) throw uncertain(`T3 answered HTTP ${response.status}`)
-    if (!response.ok) throw definite(`T3 refused the call: HTTP ${response.status}`)
+    const { status } = response
+    const ok = status >= 200 && status <= 299
+    if (!ok || notification) response.close()
+    if (status === 401) throw definite('T3 refused the token', 'not-connected')
+    if (sessionId !== null && (status === 404 || status === 400)) throw new SessionGone()
+    if (status >= 500) throw uncertain(`T3 answered HTTP ${status}`)
+    if (!ok) throw definite(`T3 refused the call: HTTP ${status}`)
     if (notification) return { response, result: undefined }
     const answer = await readAnswer(response, id)
-    // The error's message could quote the request: only its code is kept.
-    if (answer.error) throw definite(`T3 refused the call: JSON-RPC error ${answer.error.code}`)
+    // The error's message could quote the request: only its code is kept, and only a refusal before
+    // the method ran is definite.
+    if (answer.error) {
+      const said = `T3 answered JSON-RPC error ${answer.error.code}`
+      throw refusedBeforeRunning.has(answer.error.code) ? definite(said) : uncertain(said)
+    }
     return { response, result: answer.result }
   }
 
   /** A new MCP session: `initialize`, then `notifications/initialized`. T3 names the session in a header. */
   async function initialize(token: TokenFile) {
     const { response } = await request(token, null, 'initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'devchat', version } })
-    const sessionId = response.headers.get('mcp-session-id')
+    const sessionId = response.header('mcp-session-id') ?? null
     await request(token, sessionId, 'notifications/initialized', {}, true)
     return sessionId
   }
@@ -296,7 +381,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, fe
         if (role === 'user' && (text === null || textTruncated)) throw uncertain('T3 cut a message in the thread, so the read proves nothing')
         return { id: itemId, position, role, text: text ?? '', createdAt: updatedAt }
       })
-      return { messages: messages.sort((a, b) => a.position - b.position), atStart: earlierPosition === null }
+      return { messages: messages.sort((a, b) => a.position - b.position), ...(earlierPosition === undefined ? {} : { earlierPosition }) }
     },
     async status() {
       const token = await savedToken()
@@ -313,19 +398,27 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, fe
     },
   }
 
-  /** One OAuth request's JSON answer. A 4xx from the decision means T3 refused the code; anything else odd is `t3`. */
+  /**
+   * One OAuth request's JSON answer, read up to 64 KiB. A 4xx from the decision means T3 refused the
+   * code; anything else odd is `t3`.
+   */
   async function oauth(path: string, body: string, contentType: string, refusal: T3ConnectError['reason'] = 't3'): Promise<unknown> {
-    let response: Response
+    let status: number
     let text: string
     try {
-      response = await post(`${origin}${path}`, { 'content-type': contentType, accept: 'application/json' }, body)
-      text = await response.text()
+      const response = await post(`${origin}${path}`, { 'content-type': contentType, accept: 'application/json' }, body).answer
+      status = response.status
+      try {
+        text = await readText(response, maxOAuthAnswer, () => new T3ConnectError('t3'))
+      } finally {
+        response.close()
+      }
     } catch {
       throw new T3ConnectError('t3')
     }
-    if (response.status >= 400 && response.status < 500) throw new T3ConnectError(refusal)
+    if (status >= 400 && status < 500) throw new T3ConnectError(refusal)
     // A redirect is refused too: the app follows none.
-    if (response.status !== 200 && response.status !== 201) throw new T3ConnectError('t3')
+    if (status !== 200 && status !== 201) throw new T3ConnectError('t3')
     try {
       return JSON.parse(text)
     } catch {

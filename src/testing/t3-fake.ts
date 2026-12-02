@@ -97,7 +97,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
       if (!all) throw missing(threadId)
       const list = all.filter((message) => beforePosition === undefined || message.position < beforePosition)
       const messages = list.slice(-Math.min(limit, pageSize))
-      return { messages, atStart: messages.length === list.length }
+      return { messages, earlierPosition: messages.length === list.length ? null : messages[0]?.position ?? null }
     },
     async status() {
       calls.status += 1

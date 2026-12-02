@@ -175,21 +175,23 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * the thread (`role: 'user'`; the agent may quote one) whose last line carries a try's key. Only the
    * key counts, never a time, so T3's clock can't make a delivered envelope read as absent; each key is
    * random and used once. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
-   * It reads back a page at a time to the thread's start, which T3 marks (`atStart`) or an empty page
-   * shows, at most `readPages` pages: `unknown` past them, or when a page does not move back past the
-   * last, so a misbehaving read ends rather than loops.
+   * It reads back a page at a time from each page's `earlierPosition` to the thread's start, which T3
+   * marks with a null one, at most `readPages` pages: `unknown` past them, or when a page does not
+   * move back past the last, so a misbehaving read ends rather than loops. An empty page with a
+   * numeric `earlierPosition` reads on from it; only a peer that gives none ends at an empty page.
    */
   async function sentSince(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
     const keys = new Set(tries.map(({ key }) => attemptLine(key)))
     const shows = ({ role, text }: T3Message) => role === 'user' && keys.has(text.split('\n').at(-1) ?? '')
     let beforePosition: number | undefined
     for (let page = 0; page < readPages; page += 1) {
-      const { messages, atStart } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
+      const { messages, earlierPosition } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
       if (messages.some(shows)) return 'found'
-      const oldest = messages[0]
-      if (!oldest || atStart) return 'absent'
-      if (beforePosition !== undefined && oldest.position >= beforePosition) return 'unknown'
-      beforePosition = oldest.position
+      if (earlierPosition === null) return 'absent'
+      const next = earlierPosition ?? messages[0]?.position
+      if (next === undefined) return 'absent'
+      if (beforePosition !== undefined && next >= beforePosition) return 'unknown'
+      beforePosition = next
     }
     return 'unknown'
   }

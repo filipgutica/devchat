@@ -2083,6 +2083,23 @@ test.describe('the T3 connection notice, not connected', () => {
   })
 })
 
+test.describe('the T3 connection notice, when the connect answer is a redirect', () => {
+  test.use({ hostOptions: { t3: 'not-connected' } })
+
+  test('the code is not carried on to where the redirect points', async ({ page, host }) => {
+    const carried: string[] = []
+    page.on('request', (request) => { if (request.url().includes('/api/ui/elsewhere')) carried.push(`${request.method()} ${request.postData() ?? ''}`) })
+    await page.route('**/api/ui/t3/connect', (route) => route.fulfill({ status: 307, headers: { location: '/api/ui/elsewhere' } }))
+    await host.pass()
+    await open(page, host, '#/needs-you')
+    const notice = page.locator('.t3-notice')
+    await notice.getByRole('textbox', { name: 'T3 approval code' }).fill('AUTO-DEVCHAT00001')
+    await notice.getByRole('button', { name: 'Connect' }).click()
+    await expect(notice.getByRole('alert')).toBeVisible()
+    expect(carried).toEqual([])
+  })
+})
+
 test.describe('the T3 connection notice, mode denied', () => {
   test.use({ hostOptions: { t3: 'mode-denied' } })
 

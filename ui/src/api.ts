@@ -122,6 +122,8 @@ export async function connectT3(code: string): Promise<string | null> {
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ code }),
       cache: 'no-store',
+      // The code goes to this route alone: a redirect would carry it, body and all, somewhere else.
+      redirect: 'error',
     })
   } catch {
     return "devchat can't be reached. Try again when it's back."
