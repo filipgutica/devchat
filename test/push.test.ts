@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { createIngestLoop } from '../src/server/ingest-loop.ts'
 import { createPush, maxSubscriptions, type PushSend, type PushSubscription } from '../src/server/push.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import type { Intent, UserPostWrite } from '../src/shared/layout.ts'
@@ -36,8 +41,8 @@ function holdSend() {
 
 /**
  * A board in memory, the state writer, and push over a fake sender: no test reaches a push service.
- * `answer` decides each send's HTTP status by endpoint, or throws for no answer; a promise that never
- * settles is a send the app died during. Each `push()` is a fresh app process on the same `push.json`.
+ * `answer` decides each send's HTTP status by endpoint, or throws for no answer; a promise it holds
+ * open is a send still out. Each `push()` is a fresh app process on the same `push.json`.
  */
 async function startHost(t: TestContext, { crashBeforeMark = () => false }: { crashBeforeMark?: () => boolean } = {}) {
   const { handle, close } = createMemoryBoard()
@@ -49,10 +54,13 @@ async function startHost(t: TestContext, { crashBeforeMark = () => false }: { cr
   const host = {
     file: join(dir, 'push.json'),
     sent,
+    /** The signal each send was given, in order. */
+    signals: [] as AbortSignal[],
     answer: (_endpoint: string): number | Promise<number> => 201,
-    async push({ enabled = true }: { enabled?: boolean } = {}) {
-      const send: PushSend = async ({ subscription, text }) => {
+    async push({ enabled = true, deadline }: { enabled?: boolean; deadline?: number } = {}) {
+      const send: PushSend = async ({ subscription, text, signal }) => {
         sent.push({ endpoint: subscription.endpoint, text })
+        host.signals.push(signal)
         return host.answer(subscription.endpoint)
       }
       // `pushed` is the one label push writes: a crash before it leaves the root as it was.
@@ -60,10 +68,15 @@ async function startHost(t: TestContext, { crashBeforeMark = () => false }: { cr
         if (crashBeforeMark()) throw new Error('the app died before the mark')
         return handle.label(id, change)
       }
-      return createPush({ enabled, file: host.file, send, openBoard: () => ({ ...handle, label }) })
+      return createPush({ enabled, file: host.file, send, ...(deadline === undefined ? {} : { deadline }), openBoard: () => ({ ...handle, label }) })
     },
-    async submit(...intents: Intent[]) {
+    /** Puts intents in the inbox for the writer's next pass. */
+    async post(...intents: Intent[]) {
       for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+    },
+    pass: () => writer.pass(),
+    async submit(...intents: Intent[]) {
+      await host.post(...intents)
       await writer.pass()
     },
     async write(write: UserPostWrite) {
@@ -239,8 +252,9 @@ test('A crash after a send but before its record sends again to that subscriptio
   await first.subscribe(subscription(2))
   await host.submit(work, blockingAsk('ask-1'))
   // The app dies while subscription 2's send is out, after subscription 1's was recorded.
-  host.answer = (endpoint) => endpoint === subscription(2).endpoint ? new Promise<number>(() => {}) : 201
-  void first.run()
+  const hold = holdSend()
+  host.answer = (endpoint) => endpoint === subscription(2).endpoint ? hold.send() : 201
+  const abandoned = first.run()
   for (let tries = 0; !(await host.stored())[0]?.delivered?.includes('ask-1'); tries++) {
     if (tries === 100) throw new Error('subscription 1 never recorded the turn')
     await delay(20)
@@ -250,6 +264,9 @@ test('A crash after a send but before its record sends again to that subscriptio
   await (await host.push()).run()
   assert.deepEqual(host.sent.map(({ endpoint }) => endpoint), [1, 2, 2].map((n) => subscription(n).endpoint))
   assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+  // The dead process's send fails, so it writes nothing before the test's folder goes.
+  hold.answer(503)
+  await abandoned
 })
 
 test('A subscription the push service reports gone is deleted with the turns it took', async (t) => {
@@ -328,6 +345,120 @@ test('Items the user answers while a send is out: the one being sent is not mark
   assert.equal((await host.labels('work-1')).pushed, undefined)
   assert.equal((await host.labels('work-2')).pushed, undefined)
 })
+
+test('A send that never settles fails at its deadline, aborting its signal, and the next pass sends again', { timeout: 5_000 }, async (t) => {
+  const host = await startHost(t)
+  const push = await host.push({ deadline: 50 })
+  await push.subscribe(subscription(1))
+  await host.submit(work, blockingAsk('ask-1'))
+  const logged: string[] = []
+  t.mock.method(console, 'error', (...args: unknown[]) => void logged.push(args.map(String).join(' ')))
+  // A sender that ignores its signal and never answers: the pass still ends.
+  host.answer = () => new Promise<number>(() => {})
+  await push.run()
+  assert.equal(host.signals[0]?.aborted, true)
+  assert.deepEqual(logged, ['devchat: push send failed: no answer in time'])
+  assert.equal((await host.labels('work-1')).pushed, undefined)
+  host.answer = () => 201
+  await push.run()
+  assert.equal(host.sent.length, 2)
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+})
+
+test('A run while a push pass is in flight starts none', { timeout: 5_000 }, async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await host.submit(work, blockingAsk('ask-1'))
+  const hold = holdSend()
+  host.answer = hold.send
+  const first = push.run()
+  await hold.reached
+  await push.run()
+  assert.equal(host.sent.length, 1)
+  hold.answer(201)
+  await first
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+})
+
+test('A subscription that fails is skipped for the rest of the pass, so a stalled push service costs a pass one send, not one per item', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await push.subscribe(subscription(2))
+  host.answer = (endpoint) => endpoint === subscription(2).endpoint ? 503 : 201
+  for (const n of [1, 2, 3]) await host.submit({ ...work, rid: `work-${n}` }, blockingAsk(`ask-${n}`, { root: `work-${n}` }))
+  await push.run()
+  assert.deepEqual([host.sentTo(1), host.sentTo(2)], [3, 1])
+  host.answer = () => 201
+  await push.run()
+  assert.deepEqual([host.sentTo(1), host.sentTo(2)], [3, 4], 'the next pass tries it on each item again')
+  for (const n of [1, 2, 3]) assert.equal((await host.labels(`work-${n}`)).pushed, `ask-${n}`)
+})
+
+test('The writer loop goes on applying intents while a push send is out', { timeout: 5_000 }, async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  const hold = holdSend()
+  host.answer = hold.send
+  const passes: Promise<void>[] = []
+  const run = () => {
+    const started = push.run()
+    passes.push(started)
+    return started
+  }
+  const loop = createIngestLoop({ pass: host.pass, push: { run }, every: 60_000 })
+  t.after(loop.stop)
+  await host.post(work, blockingAsk('ask-1'))
+  await loop.wake()
+  await hold.reached
+  await host.post({ ...work, rid: 'work-2' }, blockingAsk('ask-2', { root: 'work-2' }))
+  await loop.wake()
+  assert.equal((await host.labels('work-2')).status, 'blocked', 'the writer applied the intents posted while the send was out')
+  assert.equal(host.sent.length, 1)
+  assert.equal(passes.length, 2, 'the second pass started push, which started nothing')
+  hold.answer(503)
+  // The push pass the loop started settles before the test's folder goes.
+  await Promise.all(passes)
+})
+
+test('A push goes straight to the push service, even with an environment proxy that Node would use', { timeout: 20_000 }, async () => {
+  const connects: string[] = []
+  const proxy = createNetServer((socket) => socket.once('data', (data) => {
+    connects.push(data.toString('latin1').split(' ')[1] ?? '')
+    socket.destroy()
+  }))
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
+  const child = spawn(process.execPath, ['--input-type=module', '-e', proxyChild, new URL('../src/server/push.ts', import.meta.url).href], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl, NO_PROXY: '', no_proxy: '' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  let output = ''
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString('utf8') })
+  const [code] = await once(child, 'close') as [number]
+  proxy.close()
+  assert.equal(code, 0, output)
+  // The child's own request over Node's global agent shows the proxy is in force.
+  assert.deepEqual(connects, ['control.invalid:443'], output)
+})
+
+/** The child of the test above: one push with real keys to an endpoint that does not resolve, then a control request. */
+const proxyChild = `
+const { sendWebPush } = await import(process.argv[1])
+const { createECDH, randomBytes } = await import('node:crypto')
+const { request } = await import('node:https')
+const { default: webPush } = await import('web-push')
+const key = createECDH('prime256v1')
+key.generateKeys()
+const subscription = { endpoint: 'https://push.invalid/send/device', expirationTime: null, keys: { p256dh: key.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') } }
+const push = await sendWebPush({ subscription, text: 'An agent is waiting on you', vapid: webPush.generateVAPIDKeys(), signal: AbortSignal.timeout(10_000) }).catch((error) => error.code ?? error.name)
+const control = await new Promise((resolve) => request('https://control.invalid/', { method: 'POST' }, () => resolve('answered')).on('error', (error) => resolve(error.code)).end())
+console.log(JSON.stringify({ push, control }))
+`
 
 test('push.json is mode 600 and holds the VAPID keys and at most 20 subscriptions; a renewed endpoint replaces its subscription', async (t) => {
   const host = await startHost(t)

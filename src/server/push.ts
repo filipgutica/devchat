@@ -1,5 +1,6 @@
 import { board, BoardError, type Board } from '@vercel/board'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { Agent, request } from 'node:https'
 import webPush from 'web-push'
 import { z } from 'zod'
 import { channels } from '../shared/layout.ts'
@@ -69,37 +70,50 @@ type Store = z.infer<typeof storeSchema>
 const sameSubscription = (a: PushSubscription, b: PushSubscription) => a.endpoint === b.endpoint && a.keys.p256dh === b.keys.p256dh && a.keys.auth === b.keys.auth
 
 /**
- * Sends one push and answers the push service's HTTP status; rejects when no answer came. Tests
- * pass a fake: nothing in a test reaches a push service.
+ * Sends one push and answers the push service's HTTP status; rejects when no answer came. `signal`
+ * aborts at the send's deadline. Tests pass a fake: nothing in a test reaches a push service.
  */
-export type PushSend = (input: { subscription: PushSubscription; text: PushText; vapid: VapidKeys }) => Promise<number>
+export type PushSend = (input: { subscription: PushSubscription; text: PushText; vapid: VapidKeys; signal: AbortSignal }) => Promise<number>
+
+/** How long one send may take, start to answer, before push counts it as failed. */
+const sendDeadline = 10_000
 
 /**
- * `web-push`'s send, with the VAPID header as its only credential. It makes one `https` request and
- * follows no redirect: any answer outside 2xx is the status it returns.
+ * Push's own connections. Node's environment proxy (`NODE_USE_ENV_PROXY` with `HTTPS_PROXY`) applies
+ * only to its global agent, so a push goes straight to the push service whatever the environment says.
  */
-const sendWebPush: PushSend = async ({ subscription, text, vapid }) => {
-  try {
-    const { statusCode } = await webPush.sendNotification(subscription, text, {
-      vapidDetails: { subject: vapidSubject, ...vapid },
-      TTL: 24 * 60 * 60,
-      urgency: 'high',
-      // A socket idle this long fails the send, so a stalled push service cannot hold up the app's loop.
-      timeout: 10_000,
-    })
-    return statusCode
-  } catch (error) {
-    if (error instanceof webPush.WebPushError) return error.statusCode
-    throw error
-  }
-}
+const direct = new Agent()
+
+/**
+ * Sends one push. `web-push` encrypts the text and signs the VAPID header, the only credential; the
+ * app makes the one `https` request itself, over `direct`, and follows no redirect. It answers the
+ * status once the response's headers arrive and reads no body, so a body that stalls or breaks off
+ * holds nothing up, and `signal` ends the request.
+ */
+export const sendWebPush: PushSend = ({ subscription, text, vapid, signal }) => new Promise((resolve, reject) => {
+  const { endpoint, method, headers, body } = webPush.generateRequestDetails(subscription, text, {
+    vapidDetails: { subject: vapidSubject, ...vapid },
+    TTL: 24 * 60 * 60,
+    urgency: 'high',
+  })
+  const sent = request(endpoint, { method, headers, agent: direct, signal }, (response) => {
+    resolve(response.statusCode ?? 0)
+    response.destroy()
+  })
+  sent.on('error', reject)
+  sent.end(body ?? undefined)
+})
+
+/** Rejects with the signal's reason once it aborts. */
+const aborted = (signal: AbortSignal) => new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
 
 /** A push service's answer for a subscription it no longer has (§14): the app deletes it. */
 const isGone = (status: number) => status === 404 || status === 410
 
 /** Why a send failed, for the log: a status or an error code, never the endpoint, a key, or a response body. */
 const failure = (outcome: number | unknown) => typeof outcome === 'number' ? `status ${outcome}`
-  : outcome instanceof Error && 'code' in outcome && typeof outcome.code === 'string' ? outcome.code : 'no answer'
+  : outcome instanceof Error && 'code' in outcome && typeof outcome.code === 'string' ? outcome.code
+    : outcome instanceof Error && outcome.name === 'TimeoutError' ? 'no answer in time' : 'no answer'
 
 async function readStore(file: string): Promise<Store | null> {
   let text: string
@@ -132,13 +146,15 @@ type PushOptions = {
   /** `push.json` in the app's state directory: the VAPID key pair and the subscriptions, mode 600. */
   file: string
   send?: PushSend
+  /** Milliseconds one send may take, start to answer; 10 seconds unless a test sets it. */
+  deadline?: number
   openBoard?: () => Board
 }
 
 /**
  * Push (§14). With `enabled`, the first start creates a VAPID key pair in `file`, beside which the
- * browsers' subscriptions are kept, at most 20. `run`, in the state writer's loop after each pass,
- * pushes once for each blocked ask: a work item with `ask=open` whose `turn` post carries
+ * browsers' subscriptions are kept, at most 20. `run`, started after each state writer pass and
+ * not awaited, pushes once for each blocked ask: a work item with `ask=open` whose `turn` post carries
  * `block=1`, and whose `pushed` label is not that turn. Each subscription gets the turn once: a send
  * it took is recorded in its `delivered` right after, and only subscriptions missing the turn are
  * sent to, so one that keeps failing is retried without the others hearing again. `pushed=<turn>`
@@ -146,7 +162,7 @@ type PushOptions = {
  * sends again to that subscription: a second notification is accepted, a lost one is not. Off, it
  * accepts no subscription and sends nothing.
  */
-export async function createPush({ enabled, file, send = sendWebPush, openBoard = () => board() }: PushOptions) {
+export async function createPush({ enabled, file, send = sendWebPush, deadline = sendDeadline, openBoard = () => board() }: PushOptions) {
   let store: Store | null = null
   if (enabled) {
     store = await readStore(file)
@@ -195,16 +211,21 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
   const unsubscribe = (endpoint: string) => editSubscriptions((subscriptions) => subscriptions.filter((one) => one.endpoint !== endpoint))
 
   /**
-   * Sends the blocked text to each subscription that has not taken `turn`, and records each answer
-   * as it comes: a 2xx adds the turn to that subscription's `delivered`, a 404 or 410 deletes it,
-   * anything else leaves it for the next loop. True when every subscription has the turn.
+   * Sends the blocked text to each subscription that has not taken `turn`, at once, and records each
+   * answer as it comes: a 2xx adds the turn to that subscription's `delivered`, a 404 or 410 deletes
+   * it, anything else leaves it for the next pass. A send gets `deadline` milliseconds, then counts as
+   * failed whatever its connection does. An endpoint in `failing` already failed in this pass and is
+   * skipped, so a stalled push service costs a pass one deadline, not one per blocked item. True
+   * when every subscription has the turn.
    */
-  async function pushTurn(turn: string) {
+  async function pushTurn(turn: string, failing: Set<string>) {
     if (!store) return false
     const { vapid } = store
     let gone = 0
-    await Promise.all(store.subscriptions.filter(({ delivered }) => !delivered.includes(turn)).map(async ({ delivered: _, ...subscription }) => {
-      const outcome = await send({ subscription, text: pushText.blocked, vapid }).catch((error: unknown) => error)
+    const targets = store.subscriptions.filter(({ endpoint, delivered }) => !delivered.includes(turn) && !failing.has(endpoint))
+    await Promise.all(targets.map(async ({ delivered: _, ...subscription }) => {
+      const signal = AbortSignal.timeout(deadline)
+      const outcome = await Promise.race([send({ subscription, text: pushText.blocked, vapid, signal }), aborted(signal)]).catch((error: unknown) => error)
       // Only the subscription that was sent to: one renewed since keeps its new keys and has not taken the turn.
       if (typeof outcome === 'number' && isGone(outcome)) {
         gone++
@@ -212,6 +233,7 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
       } else if (typeof outcome === 'number' && outcome >= 200 && outcome <= 299) {
         await editSubscriptions((subscriptions) => subscriptions.map((one) => sameSubscription(one, subscription) && !one.delivered.includes(turn) ? { ...one, delivered: [...one.delivered, turn] } : one))
       } else {
+        failing.add(subscription.endpoint)
         console.error(`devchat: push send failed: ${failure(outcome)}`)
       }
     }))
@@ -220,10 +242,11 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
   }
 
   /** One push for each blocked ask not pushed yet (see above), from the folded root labels. */
-  async function run() {
+  async function pass() {
     if (!store || store.subscriptions.length === 0) return
     const port = createBoardPort(openBoard())
     const waiting = new Set<string>()
+    const failing = new Set<string>()
     const waitsOn = (labels: Record<string, string>, turn: string) => labels.status === 'blocked' && labels.ask === 'open' && labels.turn === turn && labels.pushed !== turn
     for (const { message: root } of await allThreads(port, { channel: channels.work, label: ['status=blocked'] })) {
       const { rid, turn } = root.labels
@@ -234,7 +257,7 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
       // before sending, so an item answered or resolved meanwhile sends nothing.
       const live = rid === undefined ? null : await findOwn(port, `app:${rid}`)
       if (!live || live.deleted || !waitsOn(live.labels, turn)) continue
-      if (!await pushTurn(turn)) {
+      if (!await pushTurn(turn, failing)) {
         waiting.add(turn)
         continue
       }
@@ -251,6 +274,21 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
       const delivered = one.delivered.filter((turn) => waiting.has(turn))
       return delivered.length === one.delivered.length ? one : { ...one, delivered }
     }))
+  }
+
+  /**
+   * Runs one push pass, unless one is in flight: then it starts none and resolves at once. The app's
+   * loop starts it without waiting, so push runs beside the writer, one pass at a time.
+   */
+  let inFlight = false
+  async function run() {
+    if (inFlight) return
+    inFlight = true
+    try {
+      await pass()
+    } finally {
+      inFlight = false
+    }
   }
 
   return {
