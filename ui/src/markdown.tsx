@@ -23,10 +23,10 @@ function linkUrl(given: string) {
   }
 }
 
-/** Markdown percent-encodes a URL's spaces, so `< >` arrives as `%20`. */
+/** Markdown percent-encodes a URL's spaces and control characters, so `< >` arrives as `%20`. */
 function isBlank(url: string) {
   try {
-    return !decodeURI(url).trim()
+    return !decodeURI(url).replace(/[\u0000-\u001f\u007f]/g, '').trim()
   } catch {
     return !url.trim()
   }

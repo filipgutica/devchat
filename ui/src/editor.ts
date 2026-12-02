@@ -123,7 +123,9 @@ function mountEditor(parent: HTMLDivElement, initial: EditorOptions) {
         else options.onSend()
         return true
       },
-      drop: (event) => Boolean(event.dataTransfer?.files.length),
+      // A file is read and inserted later, even once the field is read-only; HTML with no plain text
+      // (an image dragged from a page) would go in as markup. Text drops stay with the editor.
+      drop: (event) => Boolean(event.dataTransfer && (event.dataTransfer.files.length || !event.dataTransfer.getData('text/plain'))),
     })),
     EditorView.updateListener.of(({ docChanged, state }) => {
       if (docChanged) options.onChange(state.doc.toString())

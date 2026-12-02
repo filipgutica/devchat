@@ -269,7 +269,7 @@ test('The composer formats the selection and cursor, and locks formatting until 
   expect(host.writes).toHaveLength(1)
 })
 
-test('The composer cancels a dropped file without editing the draft', { tag: '@composer' }, async ({ page, host }) => {
+test('The composer cancels a dropped file or HTML without editing the draft', { tag: '@composer' }, async ({ page, host }) => {
   await open(page, host, '#/global')
   const field = composer(page, 'New todo in #global')
   await field.fill('Keep this')
@@ -279,7 +279,22 @@ test('The composer cancels a dropped file without editing the draft', { tag: '@c
     return !element.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
   })
   expect(dropCanceled).toBe(true)
+  // HTML with no plain text, such as an image dragged from another page, would go into the field as markup.
+  const htmlDropCanceled = await field.evaluate((element) => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.setData('text/html', '<img src="https://example.com/dragged.png">')
+    return !element.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
+  })
+  expect(htmlDropCanceled).toBe(true)
   await expectDraft(field, 'Keep this')
+  // Plain text still drops in.
+  await field.evaluate((element) => {
+    const { right, top, height } = element.querySelector('.cm-line')!.getBoundingClientRect()
+    const dataTransfer = new DataTransfer()
+    dataTransfer.setData('text/plain', ' and this')
+    element.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true, clientX: right - 1, clientY: top + height / 2 }))
+  })
+  await expectDraft(field, 'Keep this and this')
 })
 
 test('An answer goes under the work item with re set to the question the pane showed', async ({ page, host }) => {
@@ -1093,7 +1108,7 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
     '',
     '<script>window.__xss = 1</script><img src=https://example.com/raw.png onerror="window.__xss = 2"><a href="javascript:window.__xss = 3">Raw link</a><svg onload="window.__xss = 4"></svg><iframe src="https://example.com/frame"></iframe>',
     '',
-    '[VB link](vbscript:msgbox%281%29), [Tab link](java&#x09;script:alert%281%29), [Empty link](), [Space link](< >), []() and a [Protocol link](//example.com/x) and a note[^1].',
+    '[VB link](vbscript:msgbox%281%29), [Tab link](java&#x09;script:alert%281%29), [Empty link](), [Space link](< >), [Null link](%00), []() and a [Protocol link](//example.com/x) and a note[^1].',
     '',
     '[^1]: The footnote.',
   ].join('\n')
@@ -1127,6 +1142,8 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   await expect(body.getByRole('link', { name: 'Empty link' })).toHaveCount(0)
   await expect(body.getByText('Space link', { exact: true })).toBeVisible()
   await expect(body.getByRole('link', { name: 'Space link' })).toHaveCount(0)
+  await expect(body.getByText('Null link', { exact: true })).toBeVisible()
+  await expect(body.getByRole('link', { name: 'Null link' })).toHaveCount(0)
   // A link leaves the app without telling the site where it came from or a handle on this window.
   for (const link of await body.locator('a[href^="http"], a[href^="mailto:"], a[href^="//"]').all()) await expect(link).toHaveAttribute('rel', 'noreferrer noopener')
   await expect(body.getByRole('link', { name: 'Protocol link' })).toHaveAttribute('rel', 'noreferrer noopener')
