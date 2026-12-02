@@ -177,8 +177,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * random and used once. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
    * It reads back a page at a time from each page's `earlierPosition` to the thread's start, which T3
    * marks with a null one, at most `readPages` pages: `unknown` past them, or when a page does not
-   * move back past the last, so a misbehaving read ends rather than loops. An empty page with a
-   * numeric `earlierPosition` reads on from it; only a peer that gives none ends at an empty page.
+   * move back past the last, so a misbehaving read ends rather than loops. A page with messages must
+   * name its oldest one's position as `earlierPosition`: any other cursor could skip a message, so
+   * it is `unknown`. An empty page with a numeric `earlierPosition` reads on from it; only a peer that
+   * gives none ends at an empty page.
    */
   async function sentSince(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
     const keys = new Set(tries.map(({ key }) => attemptLine(key)))
@@ -188,7 +190,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       const { messages, earlierPosition } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
       if (messages.some(shows)) return 'found'
       if (earlierPosition === null) return 'absent'
-      const next = earlierPosition ?? messages[0]?.position
+      const oldest = messages[0]?.position
+      if (oldest !== undefined && earlierPosition !== undefined && earlierPosition !== oldest) return 'unknown'
+      const next = earlierPosition ?? oldest
       if (next === undefined) return 'absent'
       if (beforePosition !== undefined && next >= beforePosition) return 'unknown'
       beforePosition = next
@@ -594,24 +598,25 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /**
    * Whether the user may stop trying this delivery: T3 refuses its send (a refused retry, or a refused
-   * resend while a try is unresolved), or a Send again waits on reads of the earlier tries that keep
-   * failing (`checking`), which no run can end on its own.
+   * resend while a try is unresolved), a send held as `uncertain`, which T3 may never show, or a Send
+   * again that waits on reads of the earlier tries that keep failing (`checking`). No run can end any
+   * of these on its own.
    */
   const isStoppable = (state: BridgeState, delivery: string) => {
     const attempt = state.attempts[delivery]
-    return attempt?.refused === true || (attempt?.resend === true && attempt.unchecked === true)
+    return attempt?.refused === true || (attempt?.held === true && attempt.resend !== true) || (attempt?.resend === true && attempt.unchecked === true)
       || state.pending.some(({ rid, refused }) => rid === delivery && refused)
   }
 
   /**
-   * The user's "Stop trying" for a delivery T3 refuses, or one stuck `checking` (UI route `stop`), as request `request`: the
+   * The user's "Stop trying" for a delivery T3 refuses, one held `uncertain`, or one stuck `checking` (UI route `stop`), as request `request`: the
    * record gets `undeliverable=given-up`, with `unconfirmed=1` while a try is unresolved, in one
    * update, and its thread's later messages go on. What came of it:
    * - `stopped`: given up now.
    * - `replay`: already given up; stopping is final, so any request for it says so.
    * - `sent`: the message already carries `fwd`.
    * - `conflict`: the rid names another delivery's Stop trying or Send again request.
-   * - `refused`: the delivery is neither refused nor checking, or the state file is from another epoch.
+   * - `refused`: the delivery is not refused, uncertain, or checking, or the state file is from another epoch.
    */
   async function stop(delivery: string, request: string): Promise<'stopped' | 'replay' | 'sent' | 'conflict' | 'refused'> {
     const port = createBoardPort(openBoard())

@@ -945,7 +945,6 @@ test('Stop trying on a held delivery whose resends T3 refuses keeps unconfirmed,
   host.fake.failNext({ kind: 'timeout' })
   const bridge = host.bridge()
   await bridge.run()
-  assert.equal(await bridge.stop(ui(1), ui(900)), 'refused', 'only a delivery T3 refuses can be stopped')
   assert.equal(await bridge.resend(ui(1), ui(901)), 'resend')
   refuse = true
   await bridge.run()
@@ -956,6 +955,59 @@ test('Stop trying on a held delivery whose resends T3 refuses keeps unconfirmed,
   const [record] = await host.records()
   assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', '1'])
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+})
+
+test('Stop trying ends a delivery left uncertain: the record is given up with unconfirmed=1, and nothing more is sent', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out.' })
+  host.fake.failNext({ kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+  assert.equal(await bridge.stop(ui(1), ui(900)), 'stopped')
+  const [record] = await host.records()
+  assert.deepEqual([record?.undeliverable, record?.unconfirmed], ['given-up', '1'])
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+  const sends = host.fake.calls.send
+  await bridge.run()
+  assert.equal(host.fake.calls.send, sends, 'nothing more is sent')
+})
+
+test('A read page whose earlierPosition is not its oldest message proves nothing: the held delivery is not sent again', async (t) => {
+  let skewed = false
+  const host = await startHost(t, {
+    pageSize: 100,
+    wrap: (port) => ({
+      ...port,
+      // The probe's page: its oldest item is at 5, its cursor says 2, and the send T3 took sits at 3.
+      async read(input) {
+        const page = await port.read(input)
+        if (!skewed || input.beforePosition !== undefined) return page
+        skewed = false
+        return { messages: page.messages.filter(({ position }) => position >= 5), earlierPosition: 2 }
+      },
+    }),
+  })
+  await host.bridge().run()
+  const threadId = await host.coordinatorThread('2026-12-02')
+  host.fake.post(threadId, 'assistant', 'Ready.')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its answer is lost.' })
+  host.fake.failNext({ kind: 'lost' })
+  const bridge = host.bridge()
+  await bridge.run()
+  host.fake.post(threadId, 'assistant', 'On it.')
+  host.fake.post(threadId, 'assistant', 'Still on it.')
+  host.fake.post(threadId, 'assistant', 'Done.')
+  assert.deepEqual(host.fake.messages(threadId).map(({ position, role }) => [position, role]), [[1, 'user'], [2, 'assistant'], [3, 'user'], [4, 'assistant'], [5, 'assistant'], [6, 'assistant']])
+  // A re-approval, then Send again: a resend now would be a second message.
+  host.fake.changeNamespace()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  skewed = true
+  await bridge.run()
+  assert.equal(host.fake.accepted.send, 1, 'not sent again')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
 })
 
 test('A crash after Stop trying updates the Board, before the state file saves, reads given-up, asked for or not', async (t) => {

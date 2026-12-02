@@ -245,7 +245,7 @@ export async function startUiHost({
      * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
      * one whose coordinator thread is gone, one T3 took whose thread then went before the bridge
      * could confirm it, one T3 refuses (paused, with Stop trying), one the user stopped trying, one
-     * whose send timed out (Delivery uncertain, with Send again), one sent again whose check of the
+     * whose send timed out (Delivery uncertain, with Send again and Stop trying), one sent again whose check of the
      * earlier send keeps timing out (checking, with Stop trying), and the rest
      * sent to the coordinator, one with its reply and one an answer in a work thread.
      */

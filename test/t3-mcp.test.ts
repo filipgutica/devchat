@@ -57,6 +57,10 @@ async function startStub(t: TestContext) {
     afterSend: undefined as 'rpc-internal' | 'tool-unknown' | undefined,
     /** The next read answers an empty page with a numeric `earlierPosition`, as a page of hidden items may. */
     emptyRead: false,
+    /** Threads archived in T3: a send to one is refused before it is dispatched (T3's sendToThread). */
+    archived: new Set<string>(),
+    /** The next MCP request in a session gets this HTTP status and nothing else. */
+    httpFail: 0,
     /** An event stream's line ends: LF, CR alone, or CRLF with the CR and LF in separate writes. */
     lineEnd: 'lf' as 'lf' | 'cr' | 'crlf-split',
     /** Pads the next MCP answer with this many bytes, or the token endpoint's answer with `oauthPad`. */
@@ -96,6 +100,7 @@ async function startStub(t: TestContext) {
         return { error }
       }
       if (name === t3Tools.send) {
+        if (stub.archived.has(threadId)) return { error: `Thread ${threadId} is archived and cannot receive messages.` }
         if (stub.aboveLimit) {
           return { error: `Thread "${threadId}" runs in full-access/default, above this caller's auto/default limit. For linked calls, this limit is also capped by the link's approved access.` }
         }
@@ -146,6 +151,11 @@ async function startStub(t: TestContext) {
     }
     if (typeof session !== 'string' || !sessions.has(session)) return send(response, stub.lostSession, { error: 'unknown session' })
     if (message.method === 'notifications/initialized') return void response.writeHead(202).end()
+    if (stub.httpFail) {
+      const status = stub.httpFail
+      stub.httpFail = 0
+      return send(response, status, { error: 'stub failure' })
+    }
     let result: unknown
     if (message.method === 'ping') result = {}
     else if (message.method === 'tools/call') {
@@ -298,6 +308,15 @@ test('Errors: a 401 is not-connected, a send above the token\'s level is mode-de
   stub.revoke((await saved()).token)
   await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'c' }), definite('not-connected'))
   assert.deepEqual(await client.status(), { state: 'not-connected', expiresAt: '2027-01-01T12:00:00.000Z' })
+  assert.equal(stub.fake.accepted.send, 0)
+})
+
+test('A send to an archived thread is a definite refusal: T3 refuses it before dispatch', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const { threadId } = await client.launch({ title: 'one', projectId: 'p', model: 'claudeAgent/m', message: 'm', clientRequestId: 'a' })
+  stub.archived.add(threadId)
+  await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'b' }), definite())
   assert.equal(stub.fake.accepted.send, 0)
 })
 
@@ -494,7 +513,7 @@ test('An answer over the cap is refused, counted in bytes: an MCP answer over 4 
     stub.answer = answer
     // 2 Mi two-byte characters: 4 MiB of bytes, under 4 Mi characters.
     stub.mcpPad = 4 * 1024 * 1024
-    await assert.rejects(client.status(), (error) => error instanceof T3Error && error.kind === 'uncertain', answer)
+    await assert.rejects(client.read({ threadId: 'thread-1', limit: 1 }), (error) => error instanceof T3Error && error.kind === 'uncertain', answer)
     assert.deepEqual(await client.status(), { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' }, `${answer}: the next answer reads`)
   }
 })
@@ -637,6 +656,38 @@ test('A reconciliation read that answers an empty page with a numeric earlierPos
   assert.ok(await app.fwd(ui(2)))
   assert.deepEqual(app.delivered(), [ui(1), ui(2)])
   assert.equal(app.stub.log.filter(({ tool }) => tool === t3Tools.send).length, 2)
+})
+
+test('A send to an archived thread reads refused, not uncertain: Stop trying gives it up, and T3 got nothing', async (t) => {
+  const app = await startApp(t)
+  t.mock.method(console, 'error', () => {})
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })).status, 200)
+  await app.loop.wake()
+  await app.write(ui(1), 'Starts the thread.')
+  await app.loop.wake()
+  const [launched] = app.stub.fake.launched
+  assert.ok(launched)
+  app.stub.archived.add(launched.threadId)
+  await app.write(ui(2), 'To an archived thread.')
+  await app.loop.wake()
+  assert.deepEqual(await app.bridge.deliveries([ui(2)]), { [ui(2)]: 'refused' })
+  assert.equal(await app.bridge.stop(ui(2), ui(900)), 'stopped')
+  assert.deepEqual(await app.bridge.deliveries([ui(2)]), { [ui(2)]: 'given-up' })
+  assert.deepEqual(app.delivered(), [ui(1)])
+})
+
+test('A status check that fails after a good one reports not-connected, with the token\'s expiry', async (t) => {
+  const app = await startApp(t)
+  t.mock.method(console, 'error', () => {})
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })).status, 200)
+  await app.loop.wake()
+  const t3 = async () => (JSON.parse((await app.call('/devchat.json')).text) as { t3: { state: string; expiresAt?: string } }).t3
+  const { state, expiresAt } = await t3()
+  assert.equal(state, 'connected')
+  assert.ok(expiresAt)
+  app.stub.httpFail = 500
+  await app.loop.wake()
+  assert.deepEqual(await t3(), { state: 'not-connected', expiresAt })
 })
 
 test('Against the stub, the app calls only initialize, ping, and the three thread tools', async (t) => {

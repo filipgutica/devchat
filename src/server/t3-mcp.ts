@@ -77,12 +77,14 @@ function connectionFailure(error: unknown, signal: AbortSignal) {
 
 /**
  * T3's tool failures (P4 Q4): a declared failure arrives as its message alone, so these match its
- * start. Only these prove T3 refused before acting: a thread above the token's level, and a thread
- * that does not exist.
+ * start. Only these prove T3 refused before acting: a thread above the token's level, a thread that
+ * does not exist, and an archived thread, which T3's `sendToThread` refuses before anything else
+ * (`ThreadManagementThreadArchivedError`, mapped to `thread_not_sendable`).
  */
 const aboveLimit = /^Thread "[^"]*" runs in \S+, above this caller's \S+ limit\./
 const missingThread = (message: string, threadId: string) =>
   ['The thread was not found.', `Thread ${threadId} was not found.`, `Thread ${threadId} is no longer available.`].some((start) => message.startsWith(start))
+const archivedThread = (message: string, threadId: string) => message.startsWith(`Thread ${threadId} is archived and cannot receive messages.`)
 
 /**
  * A tool's failure as a `T3Error`, in fixed words: T3's text can quote what the call carried, so it
@@ -105,6 +107,8 @@ function toolFailure(text: string, threadId: string | undefined) {
   if (code === 'runtime_mode_escalation_denied' || aboveLimit.test(message)) return definite('T3 refused the call: the thread runs above devchat\'s access level', 'mode-denied')
   const gone = threadId !== undefined && (missingThread(message, threadId) || (code === 'thread_not_found' && message !== 'The calling thread was not found.'))
   if (gone) return new T3Error('T3 refused the call: the thread does not exist', { kind: 'definite', reason: 'thread-missing' })
+  // Archived, not gone: T3 can unarchive it, so the send is refused, and the user may stop trying.
+  if (threadId !== undefined && archivedThread(message, threadId)) return definite('T3 refused the call: the thread is archived')
   return uncertain('T3 answered the call with an error')
 }
 
@@ -392,7 +396,8 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
         await rpc(token, 'ping', {})
         return { state: 'connected', expiresAt }
       } catch (error) {
-        if (error instanceof T3Error && error.state) return { state: error.state, expiresAt }
+        // A ping that failed in any way, such as an HTTP 500 or no answer, shows nothing works now.
+        if (error instanceof T3Error) return { state: error.state ?? 'not-connected', expiresAt }
         throw error
       }
     },
