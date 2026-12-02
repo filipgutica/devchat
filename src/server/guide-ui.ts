@@ -105,6 +105,20 @@ const receiptPost = (write: Extract<GuideWrite, { kind: 'guide-retire' | 'guide-
 })
 
 /**
+ * Whether the app's post under a request's `app:<rid>` is that request's receipt under this root:
+ * live, a reply to it, with the text the app wrote. Only the app posts under its own client ID, but
+ * the tailnet login can relabel any post in `guide/*`, so `kind` is never read: the text decides.
+ */
+const isReceipt = (post: MessageView, root: MessageView, text: string) => !post.deleted && post.re === root.id && post.text === text
+
+/**
+ * An edit's receipt: the app's reply under the edited record, under the request's own `app:<rid>`,
+ * posted before the edit's first write. Its text names the replacement and the `act` that write gives it.
+ */
+const editReceiptText = (rid: string, act: string) => `Edited to ${rid} at act ${act}.`
+const editReceiptPattern = /^Edited to (g-[0-9a-f]{32}) at act ([1-9][0-9]*)\.$/
+
+/**
  * Retire, undo, or pin a record, with the write `guide.json` gives for it. After a retire or undo
  * lands, the app posts its receipt (`receiptPost`). A request is a replay only when its receipt is
  * under the record, as a UI post replays only by its own `app:<rid>`; a record that merely shows the
@@ -123,7 +137,7 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
   }
   const receipt = await findOwn(port, `app:${write.rid}`)
   if (receipt) {
-    return !receipt.deleted && receipt.re === record.message.id && receipt.labels.kind === write.kind
+    return isReceipt(receipt, record.message, receiptPost(write).text)
       ? { outcome: 'replayed', record }
       : { outcome: 'refused', refused: 'taken', message: `another post of the app's holds the request ID ${write.rid}` }
   }
@@ -144,6 +158,18 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
  * A UI edit (`uiEdit`): before any root post it reads `label=rid=<rid>` for the edited text's rid,
  * and when a record has it, it reactivates the oldest such root instead of posting. Then it
  * supersedes the edited record. Each write holds on the labels read; a 409 answers `stale`.
+ *
+ * The writes run in this order, so that a retry after a stop anywhere never answers a false success:
+ * 1. The receipt (`editReceiptText`), under the edited record: the replacement's rid, and the `act`
+ *    the next write gives it. It writes no record label, so a stop after it changes nothing.
+ * 2. The replacement: posted at act 1, or activated from the act read.
+ * 3. The edited record, superseded.
+ * A retry reads its receipt first. It goes on only while the replacement still shows what this
+ * request wrote or would write: it is active at the receipt's `act` with `edit=<request ID>`, or a
+ * write from the state read gives it that `act`. A later write to the replacement (a client's
+ * retire, another edit) raises its `act` past the receipt's, so the retry answers `stale`, even
+ * after all three writes landed. A replacement this request wrote with no receipt was never
+ * written by this order: `stale` too.
  */
 async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-edit' }>, guard: Guard, today: string): Promise<GuideWriteResult> {
   const { channel, target, text } = write
@@ -156,6 +182,9 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
   // Only case, spacing, or end punctuation changed, from the rid's learning or from the stored text:
   // a migrated record keeps its planned rid after a preview edit rewords its text.
   if (rid === target || rid === ridOf(edited.message.text)) return { outcome: 'refused', refused: 'text', message: `the edit leaves the learning of ${target} as it was` }
+  const receipt = await findOwn(port, `app:${write.rid}`)
+  const recorded = receipt && !receipt.deleted && receipt.re === edited.message.id ? editReceiptPattern.exec(receipt.text) : null
+  if (receipt && recorded?.[1] !== rid) return { outcome: 'refused', refused: 'taken', message: `another post of the app's holds the request ID ${write.rid}` }
   const existing = await guideRecord(port, channel, rid)
   const result = uiEdit({
     request: { id: write.rid, act: write.act },
@@ -165,7 +194,12 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
     created: today,
     guard,
   })
-  if (result.outcome === 'unchanged') return { outcome: 'replayed', record: await reread(port, channel, rid, 'edit') }
+  const moved = async () => ({ outcome: 'refused', refused: 'stale', message: `${rid} changed since this edit wrote it`, record: await reread(port, channel, rid, 'edit') }) as const
+  if (result.outcome === 'unchanged') {
+    // Both writes landed. The replacement must still be as this request left it.
+    const intact = existing !== null && existing.labels.state === 'active' && existing.labels.edit === write.rid && existing.labels.act === recorded?.[2]
+    return intact ? { outcome: 'replayed', record: existing } : moved()
+  }
   if (result.outcome === 'refused') return { outcome: 'refused', refused: 'state', message: result.message, record: edited }
   if (result.outcome === 'conflict') {
     // The record under the rid holds another learning when its own text fingerprints to another rid.
@@ -174,6 +208,10 @@ async function edit(port: BoardPort, write: Extract<GuideWrite, { kind: 'guide-e
       ? { outcome: 'refused', refused: 'wording', message: result.message }
       : { outcome: 'refused', refused: 'stale', message: result.message, record: edited }
   }
+  // The replacement's `act` once this request's write to it lands (or landed, on a retry).
+  const act = result.post?.labels.act ?? result.activate?.set?.act ?? existing?.labels.act
+  if (recorded ? act !== recorded[2] : existing?.labels.edit === write.rid || act === undefined) return moved()
+  if (!recorded) await port.reply(edited.message.id, { id: `app:${write.rid}`, text: editReceiptText(rid, act!), labels: { kind: 'guide-edit' } })
   const stale = async () => ({ outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record: await reread(port, channel, target, 'edit') }) as const
   if (result.post) {
     let posted: MessageView

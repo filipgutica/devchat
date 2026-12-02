@@ -136,10 +136,12 @@ export function captureTextRefusal(text: string, guard: (text: string) => string
  * Board reads a mention where an `@` follows no word character, `@`, `.`, or `-` and starts a name
  * or `[`, outside code spans and fences (its `src/contract/mentions.ts`). This refuses every such
  * `@`, a superset of what Board rewrites, so guidance a UI edit writes is stored as the user wrote it.
+ * The pattern keeps Board's flags, `i` without `u`: with both, `\w` also matches the Kelvin sign
+ * (U+212A) and long s (U+017F), so `\u212A@user` would pass here while Board rewrites its mention.
  */
 export function mentionRefusal(text: string): string | null {
   const prose = text.replace(/```[\s\S]*?```/gu, ' ').replace(/`[^`\n]*`/gu, ' ')
-  return /(?<![\w@.-])@(?:\[|[a-z0-9])/iu.test(prose) ? 'holds an @mention, which the board would rewrite' : null
+  return /(?<![\w@.-])@(?:\[|[a-z0-9])/i.test(prose) ? 'holds an @mention, which the board would rewrite' : null
 }
 
 const retiredStates: ReadonlySet<GuideState> = new Set(['superseded', 'withdrawn', 'archived'])
