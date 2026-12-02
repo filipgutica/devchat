@@ -109,7 +109,7 @@ A morning summary root (`kind=summary`) starts as `status=done`. The coordinator
 
 ## Guidance
 
-From release 3 a client posts and labels in `guide/*` itself, as the tailnet login; no app writes there. It does so only while `/devchat.json` reports `contract` 3 or more, and it queues a work-lane todo only then too. `@filipgutica/devchat/fixtures/guide.json` pins every rule below with examples, and `src/shared/guide.ts` is the code it is checked against.
+From release 3 a client posts and labels in `guide/*` itself, as the tailnet login. The app does not write there yet; the Guidance tab (D3.2) adds the user's edits through the UI route, under the same rules. It does so only while `/devchat.json` reports `contract` 3 or more, and it queues a work-lane todo only then too. `@filipgutica/devchat/fixtures/guide.json` pins every rule below with examples, and `src/shared/guide.ts` is the code it is checked against.
 
 **Channels.** `guide/global`, and `guide/gh/<owner>/<repo>` for an allowlisted repo. A project channel's name is the repo lowercased, so the case of a remote URL never splits a scope.
 

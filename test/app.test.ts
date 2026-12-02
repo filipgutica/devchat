@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -33,6 +34,9 @@ test('/devchat.json keeps working across a board restart, which mints a new owne
     app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, contract: 3, t3: { state: 'off' }, push: { enabled: false },
   })
   assert.doesNotMatch(before, new RegExp(server.ownerToken))
+  // Clients write in guide/* only under the contract fixtures/guide.json names; this app must report it.
+  const guide = JSON.parse(readFileSync(new URL('../fixtures/guide.json', import.meta.url), 'utf8')) as { contract: { minimum: number } }
+  assert.ok(JSON.parse(before).contract >= guide.contract.minimum)
 
   const cached = board()
   await cached.me()
