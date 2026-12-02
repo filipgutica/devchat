@@ -760,7 +760,8 @@ test('The brief: the fixed rules, then state from labels alone that names no rep
  * Repo names in the text the app puts into the brief's state and the summary state: each form names
  * `other/secret`, whose owner is off the allowlist, and comes out as `[another repo]`, with the
  * punctuation around it kept. An allowlisted name, prose with a slash, a pair of numbers, and a path
- * of three or more segments stay as they are.
+ * of three or more segments stay as they are. The boundary the rule draws, both ways: a two-segment
+ * path reads as a repo, and a bare repo path with no domain (`other/secret/pull/3`) is kept.
  */
 const redacted = [
   ['https://github.com/other/secret/pull/3', '[another repo]'],
@@ -772,8 +773,9 @@ const redacted = [
   ['other/secret,', '[another repo],'],
   ['(other/secret)', '([another repo])'],
   ['(https://github.com/other/secret).', '([another repo]).'],
+  ['docs/layout.md', '[another repo]'],
 ] as const
-const kept = ['example/project', 'Example/Project.', 'https://github.com/example/project/pull/3', 'and/or', 'CSV/JSON', '12/02', 'src/server/brief.ts', '@other/secret']
+const kept = ['example/project', 'Example/Project.', 'https://github.com/example/project/pull/3', 'and/or', 'CSV/JSON', '12/02', 'src/server/brief.ts', 'other/secret/pull/3', '@other/secret']
 
 test('The brief\'s state and the summary state name no repo off the allowlist, in any form, and keep allowlisted names and prose', () => {
   const item = (machine: string): BriefItem => ({ rid: 'work-1', channel: 'work', repo: 'example/project', machine, state: 'question open', days: 0 })
