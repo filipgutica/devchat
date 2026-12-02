@@ -11,7 +11,7 @@ The app is the only writer in `todos`, `work`, `msg`, and `sched`. Agents submit
 | `msg` | Message threads | `rid`, `status`, `repo`, `kind=summary`, `fwd`, `ask`, `turn`, `dest` |
 | `sched` | Schedule roots and replies | `rid`, `status`, `every`, `last`, `repo` |
 | `out` | Delivery roots with ID `out:<delivery id>` | `rid` (the delivery ID), `kind`, `src`, `root`, `re`, `date`, `to`, `nonce`, the root's routing labels, `dest`, `done`, `fwd` |
-| `sys` | Board marker with ID `board` and machine markers with ID `machine:<name>` | `epoch`, `migrating` on the board marker. `mode`, `synced`, `private` on a machine marker. |
+| `sys` | Board marker with ID `board`, machine markers with ID `machine:<name>`, and from release 3 the migration source list and receipts (see Guidance) | `epoch`, `migrating` on the board marker. `mode`, `synced`, `private` on a machine marker. `kind=migration-sources` on the source list; `kind=migration-receipt`, `plan`, `sources`, `done` on a receipt. |
 | `guide/global`, `guide/gh/<owner>/<repo>` | Guidance roots and observation replies | Root labels `rid`, `state`, `act`, `subject`, `origin`, `generic`, `created`, `linked`, `trigger.<event>`, `superseded-by`, `pin`, `used.<machine>`, `mig.<n>`. Observation labels `signal`, `src`, `ctx`, `counts`. |
 | `dream` | Nightly runs with ID `dream:<date>` and their replies | `run`, `done` |
 
@@ -164,15 +164,27 @@ A promotion write at flush carries `if` on the `state` and `act` the client read
 
 **Migration.** `migrate collect` writes one bundle per machine: `{schema: 1, machine, digest, records, index}` and nothing else. A record is `{id, fingerprint, scope, subject, text, state, origin, created, triggers, repo?}`: `id` and `fingerprint` as Field Guide stores them, `scope` `shared` or `project`, `repo` (lowercase `<owner>/<repo>`) exactly on a project record, and `text` the old learning, which may be over 400 characters until `migrate plan` rewrites or rejects it. `index` lists `{id, fingerprint}`. `digest` hashes the ID, fingerprint, and state of every record in the old store; the client computes and compares it.
 
-`devchat-host migrate` makes the three `sys` writes of §9 as the service account, each behind `sudo`:
+`devchat-host migrate` makes the three `sys` writes of §9 as the service account. Each runs one `sudo bash`; they share one sudo session, so a person types the password once, or three times with `timestamp_timeout=0`. All three hold one host lock (`flock` on `/var/lib/devchat/migrate.lock`) for the whole write, so a plan's source write never interleaves with another plan's release and claim. Claim and release also keep Board's compare-and-set on `migrating`.
 
 | Command | Does | Refuses (exit 1) |
 | --- | --- | --- |
 | `devchat-host migrate claim --plan <sha256>` | Sets `migrating=<sha256>` on the board marker, on the condition that `migrating` is unset. Exits 0 also when the marker already holds this hash, so an interrupted apply resumes. | Another hash holds the marker |
-| `devchat-host migrate sources --plan <sha256> --file <ids>` | Posts the root with client ID `migration` in `sys`, then one reply per line, with client ID `migration:<Field Guide ID>` and the ID as its text. A rerun replays every post and writes nothing new. | The marker does not hold this hash; any line is not a Field Guide ID (nothing is posted) |
-| `devchat-host migrate release --plan <sha256>` | Unsets `migrating`, on the condition that it holds this hash. Exits 0 when it is already unset. | Another hash holds the marker |
+| `devchat-host migrate sources --plan <sha256> --file <ids>` | Adds each source ID not yet listed to the source list, then posts the plan's receipt. A rerun posts only what is missing, and nothing once complete. | The marker does not hold this hash; any line is not a Field Guide ID (nothing is posted) |
+| `devchat-host migrate release --plan <sha256>` | Sets `done=1` on the plan's receipt, then unsets `migrating` on the condition that it holds this hash. Exits 0 when the receipt has `done=1` and `migrating` is unset. | Another hash holds the marker; the plan has no receipt (no `sources` yet); `migrating` is unset and the plan never completed |
 
-The source list is one set for every plan: a reply names only a source ID, so a later plan that lists the same source replays its post. The tailnet login still only reads `sys`.
+How a client reads them (pinned in `guide.json` under `migration`; only the service account writes in `sys`, so every root there is its own):
+
+- **Source list:** `GET /threads?channel=sys&label=kind=migration-sources`. The oldest such root; each reply's text is one source ID. The list is one set for every plan, and has no plan identity: a later plan that lists a source already there adds nothing.
+- **Receipt:** `GET /threads?channel=sys&label=kind=migration-receipt&label=plan=<sha256>`. Labels `kind=migration-receipt`, `plan`, `sources` (the plan's count of distinct source IDs), and `done=1` once released. A plan's apply finished when its receipt holds `done=1` and the board marker holds no `migrating`; `migrate local` requires that for its own plan hash. Two plans with the same list, or both empty, have two receipts.
+- None of these posts has a client ID: they are found by their labels, so an ID another post already uses cannot block them.
+
+**Notes on the spec (Revision 9 records them).**
+
+- Every guidance record's `rid` is `g-<32 hex>`, migrated records included, so a migrated record and a fresh capture of the same learning match. The spec's "a kept record keeps its Field Guide ID as `rid`" no longer holds; `mig.<n>` keeps the Field Guide IDs.
+- `src` is the SHA-256 of a public domain constant and the session key, not a secret salt, so the fixture can pin it. It is linkable, not secret: anyone who knows a session ID can tell which observations came from that session. Session IDs never reach the board.
+- A source-list reply's text is the Field Guide ID, since Board refuses empty text.
+- Undoing a retire returns the record to `active`, also a retired candidate, as Field Guide does; `act` is raised, so no earlier confirmation applies again.
+- **Residual risk, by design:** release 3 puts no server gate on `guide/*`. Any tailnet client can post there and write any label, so `origin` and `state` are as honest as the clients that write them. Authority does not depend on them: the hook never turns board text or labels into `[confirmed]`, which comes only from the user's own typed confirmation on each machine (§6).
 
 ## Deliveries
 

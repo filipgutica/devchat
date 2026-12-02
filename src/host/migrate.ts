@@ -42,10 +42,18 @@ export async function withHostLock<T>(file: string, task: () => Promise<T>): Pro
 /** A plan's hash, as `migrate plan` prints it: SHA-256 in lowercase hex. */
 export const planHash = z.string().regex(/^[0-9a-f]{64}$/, 'A plan is its SHA-256 in lowercase hex')
 
-/** The root of the source list in `sys` (§9): one reply per source a plan retired or rejected. */
-export const migrationRoot = { id: 'migration', channel: channels.sys, text: 'devchat migration source list' } as const
-/** A source's reply ID. The prefix keeps it apart from any other post that names a Field Guide ID. */
-export const sourceReplyId = (source: string) => `migration:${source}`
+/**
+ * The source list in `sys` (§9): one root, found by its label, whose replies each hold one source ID
+ * a plan retired or rejected. One set for every plan. Posts carry no client ID, so no other post's
+ * ID can block them; the host lock keeps a second root or a repeated reply from appearing.
+ */
+export const sourceList = { channel: channels.sys, labels: { kind: 'migration-sources' }, text: 'devchat migration source list' } as const
+/**
+ * A plan's receipt in `sys`: `sources` posts it once the plan's whole list is on the board, and
+ * `release` sets `done=1` before it lets go of the board marker. So a receipt with `done=1` and the
+ * marker without `migrating` mean that plan's apply finished, whatever its list held.
+ */
+export const migrationReceipt = { channel: channels.sys, kind: 'migration-receipt', text: 'devchat migration receipt' } as const
 
 /**
  * The source IDs of a `--file`: one Field Guide ID per line, a final newline allowed. Any other line
@@ -65,11 +73,22 @@ const isLabelConflict = (error: unknown) => error instanceof BoardError && error
 
 /** The board marker, after checking that this handle is the service account that posted it. */
 async function readMarker(handle: Board) {
-  await serviceAccount(handle)
+  await serviceAccount(handle, 'devchat-host migrate')
   return handle.posted(boardMarker.id)
 }
 
 const holder = (migrating: string | undefined) => (migrating === undefined ? 'migrating is unset' : `migrating=${migrating}`)
+
+/** The oldest root in `sys` with all of `labels`, written by this handle's own account. */
+async function findSysRoot(handle: Board, labels: Record<string, string>) {
+  const { principal } = await handle.me()
+  const { threads } = await handle.threads({ channel: channels.sys, label: labels })
+  return threads.map(({ message }) => message)
+    .filter((message) => message.by.principal === principal)
+    .sort((a, b) => Number(a.id) - Number(b.id))[0] ?? null
+}
+
+const findReceipt = (handle: Board, plan: string) => findSysRoot(handle, { kind: migrationReceipt.kind, plan })
 
 /** Sets `migrating=<plan>` while it is unset. Holding it already is success, so an interrupted apply resumes. */
 export async function claimMigration(handle: Board, plan: string, log: Log) {
@@ -85,32 +104,57 @@ export async function claimMigration(handle: Board, plan: string, log: Log) {
   }
 }
 
-/** Unsets `migrating` while it holds `plan`. Already unset is success; another plan's hash is refused. */
+/**
+ * Posts the plan's sources in the source list, then the plan's receipt, while the board marker
+ * holds `plan`. A rerun posts only what is missing, so an interrupted run resumes.
+ */
+export async function postSources(handle: Board, plan: string, sources: readonly string[], log: Log) {
+  const { migrating } = (await readMarker(handle)).labels
+  if (migrating !== plan) throw new Error(`the board marker does not hold this plan: ${holder(migrating)}`)
+  const root = await findSysRoot(handle, sourceList.labels)
+    ?? await handle.post(sourceList.channel, { text: sourceList.text, labels: { ...sourceList.labels } })
+  const listed = new Set((await readWholeThread(createBoardPort(handle), root.id)).replies.map(({ text }) => text))
+  const wanted = [...new Set(sources)]
+  const missing = wanted.filter((source) => !listed.has(source))
+  for (const source of missing) await handle.reply(root.id, { text: source })
+  log(missing.length > 0 ? `applied: ${missing.length} source ID(s) added to the source list` : 'unchanged: source list')
+  log(`unchanged: ${wanted.length - missing.length} source ID(s) already listed`)
+  if (await findReceipt(handle, plan)) {
+    log(`unchanged: receipt for plan ${plan}`)
+    return
+  }
+  await handle.post(migrationReceipt.channel, {
+    text: migrationReceipt.text,
+    labels: { kind: migrationReceipt.kind, plan, sources: String(wanted.length) },
+  })
+  log(`applied: receipt for plan ${plan} (${wanted.length} source IDs)`)
+}
+
+/**
+ * Completes the plan's receipt and unsets `migrating`, while the marker holds `plan`. A plan with
+ * no receipt (no `sources` yet) is refused. Once released, a rerun with a complete receipt is a
+ * no-op; another plan's hash, or a plan that never completed, is refused.
+ */
 export async function releaseMigration(handle: Board, plan: string, log: Log) {
   const marker = await readMarker(handle)
+  const { migrating } = marker.labels
+  const receipt = await findReceipt(handle, plan)
+  if (migrating === undefined) {
+    if (receipt?.labels.done !== '1') throw new Error(`plan ${plan} is not complete: it holds no receipt with done=1, and migrating is unset`)
+    log(`unchanged: plan ${plan} is complete and migrating is unset`)
+    return
+  }
+  if (migrating !== plan) throw new Error(`another plan holds the board: ${holder(migrating)}`)
+  if (!receipt) throw new Error(`plan ${plan} has no source list yet: run migrate sources first`)
+  if (receipt.labels.done !== '1') {
+    await handle.label(receipt.id, { set: { done: '1' } })
+    log(`applied: receipt for plan ${plan} complete`)
+  }
   try {
     await handle.label(marker.id, { unset: ['migrating'], if: { migrating: plan } })
     log('applied: migrating unset on the board marker')
   } catch (error) {
     if (!isLabelConflict(error)) throw error
-    const { migrating } = (await handle.posted(boardMarker.id)).labels
-    if (migrating !== undefined) throw new Error(`another plan holds the board: ${holder(migrating)}`)
-    log('unchanged: migrating is unset on the board marker')
+    throw new Error(`another plan holds the board: ${holder((await handle.posted(boardMarker.id)).labels.migrating)}`)
   }
-}
-
-/**
- * Posts the source list while the board marker holds `plan`. Every post has a fixed client ID, so a
- * rerun replays each one and writes nothing new; the log counts the replies the thread gained.
- */
-export async function postSources(handle: Board, plan: string, sources: readonly string[], log: Log) {
-  const { migrating } = (await readMarker(handle)).labels
-  if (migrating !== plan) throw new Error(`the board marker does not hold this plan: ${holder(migrating)}`)
-  const port = createBoardPort(handle)
-  const root = await handle.post(migrationRoot.channel, { id: migrationRoot.id, text: migrationRoot.text })
-  const before = (await readWholeThread(port, root.id)).replies.length
-  for (const source of sources) await handle.reply(root.id, { id: sourceReplyId(source), text: source })
-  const added = (await readWholeThread(port, root.id)).replies.length - before
-  log(added > 0 ? `applied: ${added} source ID(s) added to the source list` : 'unchanged: source list')
-  log(`unchanged: ${sources.length - added} source ID(s) already listed`)
 }

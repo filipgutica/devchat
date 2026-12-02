@@ -1611,5 +1611,34 @@
         }
       }
     ]
+  },
+  "migration": {
+    "sourceList": {
+      "channel": "sys",
+      "query": [
+        "kind=migration-sources"
+      ],
+      "read": "The oldest root in sys with these labels, written by the service account. Each reply holds one source ID as its text; the list is one set for every plan."
+    },
+    "receipt": {
+      "channel": "sys",
+      "query": [
+        "kind=migration-receipt",
+        "plan=<sha256>"
+      ],
+      "labels": {
+        "kind": "migration-receipt",
+        "plan": "<sha256>",
+        "sources": "<count>",
+        "done": "1"
+      },
+      "read": "A plan's apply is complete when its receipt holds done=1 and the board marker holds no migrating label. sources counts the plan's distinct source IDs.",
+      "example": {
+        "kind": "migration-receipt",
+        "plan": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sources": "0",
+        "done": "1"
+      }
+    }
   }
 }

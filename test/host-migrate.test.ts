@@ -1,19 +1,27 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { board, type Board } from '@vercel/board'
+import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { claimMigration, migrationRoot, parseSourceIds, postSources, releaseMigration, sourceReplyId, withHostLock } from '../src/host/migrate.ts'
+import { claimMigration, parseSourceIds, postSources, releaseMigration, withHostLock } from '../src/host/migrate.ts'
 import { migrateSteps, renderScript } from '../src/host/script.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
 const planA = 'a'.repeat(64)
 const planB = 'b'.repeat(64)
+const [planC, planD, planE, planF, planG] = ['c', 'd', 'e', 'f', '0'].map((digit) => digit.repeat(64)) as [string, string, string, string, string]
+/** The client's reads of the source list and a receipt, as fixtures/guide.json pins them. */
+const { migration: pinnedReads } = z.object({ migration: z.object({
+  sourceList: z.object({ query: z.array(z.string()) }), receipt: z.object({ query: z.array(z.string()) }),
+}) }).parse(JSON.parse(readFileSync(new URL('../fixtures/guide.json', import.meta.url), 'utf8')))
+const threadsPage = z.object({ threads: z.array(z.object({ message: z.object({ id: z.string(), text: z.string(), labels: z.record(z.string(), z.string()) }) })) })
 const source = (n: number) => `guidance:v1:${n.toString(16).padStart(64, '0')}`
 const sources = [1, 2, 3, 4, 5].map(source)
 const silent = () => {}
@@ -50,10 +58,26 @@ test('migrate against vb serve: claim, sources, and release as the service accou
   await setupBoard(board(), login, silent)
   const owner = board()
   const marker = async () => (await owner.posted('board')).labels
-  const listed = async () => {
-    const root = await owner.posted(migrationRoot.id)
-    return (await owner.thread(root.id)).replies.map(({ text }) => text)
+  // The client's reads, pinned in guide.json: roots in sys found by their labels, as the tailnet login.
+  const sysRoots = async (...labels: string[]) => {
+    const query = labels.map((label) => `label=${encodeURIComponent(label)}`).join('&')
+    const response = await server.tailnet.request(`/threads?channel=sys&${query}`)
+    assert.equal(response.status, 200, response.body)
+    return threadsPage.parse(JSON.parse(response.body)).threads.map(({ message }) => message)
   }
+  const listed = async () => {
+    const roots = await sysRoots(...pinnedReads.sourceList.query)
+    assert.ok(roots.length <= 1, 'one source list')
+    return roots[0] ? (await owner.thread(roots[0].id)).replies.map(({ text }) => text) : []
+  }
+  const receiptRoots = (plan: string) => sysRoots(...pinnedReads.receipt.query.map((label) => label.replace('<sha256>', plan)))
+  const receipts = async (plan: string) => (await receiptRoots(plan)).map(({ labels }) => labels)
+
+  await t.test('IDs another post already uses do not block the source list or the receipt', async () => {
+    // Posts by the same account, elsewhere, under the client IDs release 3's first build used.
+    await owner.post('dream', { id: 'migration', text: 'another post' })
+    await owner.post('dream', { id: `migration:${source(1)}`, text: 'another post' })
+  })
 
   await t.test('claim with one hash twice succeeds; with another hash it fails and changes nothing', async () => {
     const first: string[] = []
@@ -66,104 +90,125 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     assert.deepEqual(await marker(), { epoch: '1', migrating: planA })
   })
 
-  await t.test('sources refuses another plan, and a bad line posts nothing', async () => {
+  await t.test('sources refuses another plan; release refuses a plan with no sources yet', async () => {
     await assert.rejects(postSources(owner, planB, sources, silent), new RegExp(`does not hold this plan: migrating=${planA}`))
-    await assert.rejects(owner.posted(migrationRoot.id), /no post of yours/)
+    await assert.rejects(releaseMigration(owner, planA, silent), new RegExp(`plan ${planA} has no source list yet: run migrate sources first`))
+    assert.deepEqual(await listed(), [])
+    assert.deepEqual(await marker(), { epoch: '1', migrating: planA })
   })
 
   await t.test('an interrupted sources run resumes under the same claim, and a rerun posts nothing new', async () => {
     await assert.rejects(postSources(interrupted(owner, 2), planA, sources, silent), /interrupted/)
     assert.deepEqual(await listed(), sources.slice(0, 2))
+    assert.deepEqual(await receipts(planA), [], 'no receipt before every source is listed')
     await claimMigration(owner, planA, silent)
     const resumed: string[] = []
     await postSources(owner, planA, sources, (line) => resumed.push(line))
-    assert.deepEqual(resumed, ['applied: 3 source ID(s) added to the source list', 'unchanged: 2 source ID(s) already listed'])
+    assert.deepEqual(resumed, [
+      'applied: 3 source ID(s) added to the source list', 'unchanged: 2 source ID(s) already listed',
+      `applied: receipt for plan ${planA} (5 source IDs)`,
+    ])
     const rerun: string[] = []
     await postSources(owner, planA, sources, (line) => rerun.push(line))
-    assert.deepEqual(rerun, ['unchanged: source list', 'unchanged: 5 source ID(s) already listed'])
+    assert.deepEqual(rerun, ['unchanged: source list', 'unchanged: 5 source ID(s) already listed', `unchanged: receipt for plan ${planA}`])
     assert.deepEqual(await listed(), sources)
-    const root = await owner.posted(migrationRoot.id)
-    assert.equal(root.channel, 'sys')
-    assert.equal((await owner.posted(sourceReplyId(sources[0] ?? ''))).text, sources[0])
+    assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5' }])
   })
 
-  await t.test('the tailnet login cannot post, reply, or label in sys: not the marker, not the source list', async () => {
+  await t.test('the tailnet login cannot post, reply, or label in sys: not the marker, the source list, or a receipt', async () => {
     const markerId = (await owner.posted('board')).id
-    const rootId = (await owner.posted(migrationRoot.id)).id
+    const [list] = await sysRoots(...pinnedReads.sourceList.query)
+    const [receipt] = await receiptRoots(planA)
+    assert.ok(list && receipt)
     const tailnet = server.tailnet.request
-    assert.equal((await tailnet('/messages', { method: 'POST', body: { channel: 'sys', text: 'probe' } })).status, 403)
+    assert.equal((await tailnet('/messages', { method: 'POST', body: { channel: 'sys', text: 'probe', labels: { kind: 'migration-receipt', plan: planB } } })).status, 403)
     assert.equal((await tailnet(`/messages/${markerId}/labels`, { method: 'POST', body: { unset: ['migrating'] } })).status, 403)
     assert.equal((await tailnet(`/messages/${markerId}/labels`, { method: 'POST', body: { set: { migrating: planB } } })).status, 403)
-    assert.equal((await tailnet('/messages', { method: 'POST', body: { re: rootId, id: sourceReplyId(source(9)), text: source(9) } })).status, 403)
+    assert.equal((await tailnet(`/messages/${receipt.id}/labels`, { method: 'POST', body: { set: { done: '1' } } })).status, 403)
+    assert.equal((await tailnet('/messages', { method: 'POST', body: { re: list.id, text: source(9) } })).status, 403)
     assert.equal((await marker()).migrating, planA)
   })
 
-  await t.test('release with another hash fails; with this one it unsets migrating, and again is a no-op; epoch stays', async () => {
+  await t.test('release with another hash fails; with this one it completes the receipt and unsets migrating; a rerun changes nothing', async () => {
     await assert.rejects(releaseMigration(owner, planB, silent), new RegExp(`another plan holds the board: migrating=${planA}`))
     const released: string[] = []
     await releaseMigration(owner, planA, (line) => released.push(line))
     await releaseMigration(owner, planA, (line) => released.push(line))
-    assert.deepEqual(released, ['applied: migrating unset on the board marker', 'unchanged: migrating is unset on the board marker'])
+    assert.deepEqual(released, [
+      `applied: receipt for plan ${planA} complete`, 'applied: migrating unset on the board marker',
+      `unchanged: plan ${planA} is complete and migrating is unset`,
+    ])
     assert.deepEqual(await marker(), { epoch: '1' })
+    assert.deepEqual(await receipts(planA), [{ kind: 'migration-receipt', plan: planA, sources: '5', done: '1' }])
     await assert.rejects(postSources(owner, planA, sources, silent), /does not hold this plan: migrating is unset/)
+    await assert.rejects(releaseMigration(owner, planB, silent), new RegExp(`plan ${planB} is not complete: it holds no receipt`))
+  })
+
+  await t.test('two plans with the same list, and two with an empty one, each get their own receipt', async () => {
+    for (const [plan, list] of [[planB, sources], [planC, []], [planD, []]] as const) {
+      await claimMigration(owner, plan, silent)
+      await postSources(owner, plan, list, silent)
+      await releaseMigration(owner, plan, silent)
+    }
+    assert.deepEqual(await receipts(planB), [{ kind: 'migration-receipt', plan: planB, sources: '5', done: '1' }])
+    assert.deepEqual(await receipts(planC), [{ kind: 'migration-receipt', plan: planC, sources: '0', done: '1' }])
+    assert.deepEqual(await receipts(planD), [{ kind: 'migration-receipt', plan: planD, sources: '0', done: '1' }])
+    assert.deepEqual(await listed(), sources)
   })
 
   await t.test('two plans claiming at once: exactly one holds the marker', async () => {
-    const results = await Promise.allSettled([claimMigration(board(), planA, silent), claimMigration(board(), planB, silent)])
+    const results = await Promise.allSettled([claimMigration(board(), planE, silent), claimMigration(board(), planF, silent)])
     assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1)
     const winner = (await marker()).migrating
-    assert.ok(winner === planA || winner === planB)
+    assert.ok(winner === planE || winner === planF)
+    await postSources(owner, winner, [], silent)
     await releaseMigration(owner, winner, silent)
   })
 
   await t.test('a migrate write refuses any principal but the loopback owner, before it writes', async () => {
     const asLogin: Board = { ...owner, me: async () => ({ ...await owner.me(), principal: `tailscale:user:${login}` }) }
     for (const write of [claimMigration(asLogin, planA, silent), releaseMigration(asLogin, planA, silent), postSources(asLogin, planA, sources, silent)]) {
-      await assert.rejects(write, /board setup needs the loopback owner/)
+      await assert.rejects(write, /devchat-host migrate needs the loopback owner \(the service account\), not tailscale:user:/)
     }
     assert.equal((await marker()).migrating, undefined)
   })
 
-  await t.test('the internal command, as the install runs it: exit codes and stdin', async () => {
+  await t.test('the internal command, as the install runs it: exit codes, stdin, and the host lock', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'devchat-migrate-'))
     t.after(() => rm(dir, { recursive: true, force: true }))
     const config = join(dir, 'app.json')
     await writeFile(config, JSON.stringify({ login, host: 'board.example.test', httpsPort: 8443, boardPort: 4100, appPort: 4101, allowlist: [], machines: {} }))
     const cli = fileURLToPath(new URL('../src/host/cli.ts', import.meta.url))
-    let lockedClaim: Promise<unknown[]> = Promise.resolve([])
-    const run = (args: string[], input = '') => spawnSync(process.execPath, [cli, 'migrate-board', ...args, '--config', config, '--lock', join(dir, 'migrate.lock')], {
-      input, encoding: 'utf8', env: { ...process.env, BOARD_URL: server.url, XDG_CONFIG_HOME: server.configHome },
-    })
-    const claimed = run(['claim', '--plan', planB])
+    const lock = join(dir, 'migrate.lock')
+    const env = { ...process.env, BOARD_URL: server.url, XDG_CONFIG_HOME: server.configHome }
+    const run = (args: string[], input = '') => spawnSync(process.execPath, [cli, 'migrate-board', ...args, '--config', config, '--lock', lock], { input, encoding: 'utf8', env })
+    const claimed = run(['claim', '--plan', planG])
     assert.equal(claimed.status, 0, claimed.stderr)
     const refused = run(['claim', '--plan', planA])
     assert.equal(refused.status, 1)
-    assert.match(refused.stderr, new RegExp(`error: another plan holds the board: migrating=${planB}`))
-    const bad = run(['sources', '--plan', planB], `${source(7)}\nnot an id\n`)
+    assert.match(refused.stderr, new RegExp(`error: another plan holds the board: migrating=${planG}`))
+    const bad = run(['sources', '--plan', planG], `${source(7)}\nnot an id\n`)
     assert.equal(bad.status, 1)
     assert.match(bad.stderr, /line 2 of the source file is not a Field Guide ID/)
     assert.deepEqual(await listed(), sources)
-    const posted = run(['sources', '--plan', planB], `${source(7)}\n`)
+    const posted = run(['sources', '--plan', planG], `${source(7)}\n`)
     assert.equal(posted.status, 0, posted.stderr)
     assert.match(posted.stdout, /applied: 1 source ID\(s\) added/)
-    assert.equal(run(['release', '--plan', planB]).status, 0)
+    assert.equal(run(['release', '--plan', planG]).status, 0)
     assert.equal((await marker()).migrating, undefined)
 
     // While another migrate write holds the host lock, the command waits for it.
-    await withHostLock(join(dir, 'migrate.lock'), async () => {
-      const waiting = spawn(process.execPath, [cli, 'migrate-board', 'claim', '--plan', planB, '--config', config, '--lock', join(dir, 'migrate.lock')], {
-        env: { ...process.env, BOARD_URL: server.url, XDG_CONFIG_HOME: server.configHome }, stdio: 'ignore',
-      })
+    let lockedClaim: Promise<unknown[]> = Promise.resolve([])
+    await withHostLock(lock, async () => {
+      const waiting = spawn(process.execPath, [cli, 'migrate-board', 'claim', '--plan', planA, '--config', config, '--lock', lock], { env, stdio: 'ignore' })
       t.after(() => waiting.kill())
-      const exited = once(waiting, 'exit')
+      lockedClaim = once(waiting, 'exit')
       await new Promise((resolve) => setTimeout(resolve, 1000))
       assert.equal(waiting.exitCode, null, 'the claim ran while the lock was held')
       assert.equal((await marker()).migrating, undefined)
-      lockedClaim = exited
     })
     assert.deepEqual(await lockedClaim, [0, null])
-    assert.equal((await marker()).migrating, planB)
-    assert.equal(run(['release', '--plan', planB]).status, 0)
+    assert.equal((await marker()).migrating, planA)
   })
 })
 

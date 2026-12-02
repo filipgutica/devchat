@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { board } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
+import { migrationReceipt, sourceList } from '../src/host/migrate.ts'
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
@@ -95,6 +96,10 @@ const fixture = z.strictObject({
   bundles: z.strictObject({
     valid: z.array(z.strictObject({ name: z.string(), bundle: z.unknown() })),
     invalid: z.array(z.strictObject({ name: z.string(), bundle: z.unknown() })),
+  }),
+  migration: z.strictObject({
+    sourceList: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), read: z.string() }),
+    receipt: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), labels, read: z.string(), example: labels }),
   }),
 }).parse(read('guide.json'))
 
@@ -285,6 +290,15 @@ test('guide.json record labels and bundles: valid examples parse, invalid ones a
   for (const { name, labels: invalid } of fixture.recordLabels.invalid) assert.equal(guideRecordLabels.safeParse(invalid).success, false, name)
   for (const { name, bundle } of fixture.bundles.valid) assert.deepEqual(migrationBundle.parse(bundle), bundle, name)
   for (const { name, bundle } of fixture.bundles.invalid) assert.equal(migrationBundle.safeParse(bundle).success, false, name)
+})
+
+test('guide.json migration: the source list and receipt labels are the ones devchat-host migrate writes', () => {
+  const { sourceList: list, receipt } = fixture.migration
+  assert.deepEqual(list.query, Object.entries(sourceList.labels).map(([key, value]) => `${key}=${value}`))
+  assert.deepEqual(receipt.query, [`kind=${migrationReceipt.kind}`, 'plan=<sha256>'])
+  assert.deepEqual(Object.keys(receipt.example).sort(), Object.keys(receipt.labels).sort())
+  assert.equal(receipt.example.kind, migrationReceipt.kind)
+  // test/host-migrate.test.ts reads a real board with these queries.
 })
 
 test('guide.json contract: guidance writes need the contract the app reports', async () => {
