@@ -15,7 +15,7 @@ import { createApp } from '../src/server/app.ts'
 import { foldState, foldVersion, isStateLabel } from '../src/server/fold.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import { appMarker, boardMarker, refusalReasons, type Intent, type UserWrite } from '../src/shared/layout.ts'
-import { createMemoryBoard, startBoardServer } from '../src/testing/index.ts'
+import { createMemoryBoard, deliveryRecord, startBoardServer } from '../src/testing/index.ts'
 import { sha256, withoutDigest } from './digest.ts'
 import { foldFixture } from './fold-fixture.ts'
 
@@ -462,10 +462,12 @@ test('Ingest: a root deleted on the board stalls nothing: its fold is skipped, a
 /** The board as rids: each conversation post's labels and text, the reply counts, and inbox decisions. */
 async function boardState(host: Awaited<ReturnType<typeof startHost>>) {
   const posts: Record<string, { labels: Labels; text: string }> = {}
-  for (const channel of ['todos', 'work', 'msg']) {
+  for (const channel of ['todos', 'work', 'msg', 'out']) {
     for (const { labels, text } of await host.messages(channel)) {
-      assert.ok(labels.rid && !(labels.rid in posts), `one post per rid: ${labels.rid}`)
-      posts[labels.rid] = { labels, text }
+      // A delivery record shares the rid of the message it delivers.
+      const key = channel === 'out' ? `out:${labels.rid}` : labels.rid
+      assert.ok(labels.rid && key && !(key in posts), `one post per rid: ${key}`)
+      posts[key] = { labels, text }
     }
   }
   const inbox = (await host.messages('inbox')).map(({ text, labels }) => ({ text, refused: labels.refused }))
@@ -482,7 +484,13 @@ async function assertAppliedCoversOnlyFolded(host: Awaited<ReturnType<typeof sta
   const covered = inbox.slice(0, inbox.findIndex(({ id }) => id === marker.labels.applied) + 1)
   for (const message of covered) {
     if (message.id === marker.id || message.labels.refused) continue
-    const written = await host.canonical((JSON.parse(message.text) as { rid: string }).rid)
+    const intent = JSON.parse(message.text) as { rid: string; kind: string; delivery?: string }
+    // An ack writes no post: it sets `done` on its delivery record.
+    if (intent.kind === 'ack') {
+      assert.equal((await host.owner.posted(`out:${intent.delivery}`)).labels.done, '1', `applied covers an unapplied ack: ${message.text}`)
+      continue
+    }
+    const written = await host.canonical(intent.rid)
     assert.ok(written, `applied covers an undecided intent: ${message.text}`)
     const { message: root, replies } = await host.owner.thread(written.re ?? written.id)
     const state = Object.fromEntries(Object.entries(root.labels).filter(([key]) => isStateLabel(key)))
@@ -492,12 +500,22 @@ async function assertAppliedCoversOnlyFolded(host: Awaited<ReturnType<typeof sta
   }
 }
 
-/** Two passes' worth of intents, a user answer between them, and the second pass's inbox. */
+const crashMessage = 'ui-00000000-0000-4000-8000-000000000020'
+
+/**
+ * Two passes' worth of intents, a user answer and message between them, and the second pass's
+ * inbox: release 1 kinds, and the coordinator's summary, queue, and ack with a worker's reply and
+ * resolve with text under the queued message.
+ */
 async function crashWorkload(host: Awaited<ReturnType<typeof startHost>>) {
   await host.submit(work('work-1', { machine: 'laptop', thread: 'thread-1', issue: 'example/project#1' }))
   await host.submit({ ...base, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Proceed?', block: 1 })
   await host.writer().pass()
   await host.userReply('work-1', { rid: 'answer-1', re: 'ask-1' })
+  await host.userRoot('msg', { rid: crashMessage, repo: 'example/project' }, 'Run the import.')
+  const record = deliveryRecord({ id: crashMessage, kind: 'order', src: crashMessage, root: crashMessage, date: '2026-12-01', to: 'thread-coordinator', nonce: '0123456789abcdef0123456789abcdef' })
+  await host.owner.post(record.channel, record)
+  const coordinator = { v: 1, by: 'coordinator' } as const
   const note = { ...base, rid: 'note-1', kind: 'note', root: 'work-1', text: 'A late note.' }
   for (const intent of [
     note,
@@ -507,6 +525,11 @@ async function crashWorkload(host: Awaited<ReturnType<typeof startHost>>) {
     work('work-x', { repo: 'other/project' }),
     { ...base, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'Ship it?', block: 1 },
     { ...base, rid: 'done-1', kind: 'done', root: 'work-1', text: '' },
+    { ...coordinator, rid: 'summary-1', kind: 'msg', channel: 'msg', text: 'Morning: one item open.', summary: 1 },
+    { ...coordinator, rid: 'ack-1', kind: 'ack', delivery: crashMessage, nonce: record.labels.nonce, thread: 'thread-coordinator' },
+    { ...coordinator, rid: 'queue-1', kind: 'queue', root: crashMessage, dest: 'example/project', text: '' },
+    { ...base, rid: 'note-3', kind: 'note', root: crashMessage, re: crashMessage, text: 'Picked it up.' },
+    { ...base, rid: 'done-2', kind: 'done', root: crashMessage, text: 'Imported 12 rows.' },
   ]) await host.submit(intent)
   await host.submit(note, 'note-1-again')
 }
@@ -525,6 +548,10 @@ test('State writer: a crash after any post, and a replay from an older cursor, l
   assert.ok(reference.writes > 10)
   assert.equal(reference.state.inbox.filter(({ refused }) => refused).length, 1)
   assert.equal(reference.state.posts['work-1']?.labels.status, 'done')
+  assert.equal(reference.state.posts[crashMessage]?.labels.status, 'done')
+  assert.equal(reference.state.posts['done-2']?.text, 'Imported 12 rows.')
+  assert.equal(reference.state.posts['summary-1']?.labels.status, 'done')
+  assert.equal(reference.state.posts[`out:${crashMessage}`]?.labels.done, '1')
 
   for (let crashAt = 1; crashAt <= reference.writes; crashAt += 1) {
     await t.test(`crash after write ${crashAt} of ${reference.writes}`, async (t) => {
