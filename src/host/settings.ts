@@ -50,7 +50,8 @@ const t3Access = z.enum(['read-only', 'approval-required', 'auto-accept-edits', 
 /** T3 Code's server on this host: plain HTTP on 127.0.0.1 and a port, and no other origin. */
 const t3Origin = z.string()
   .regex(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/, 'T3 on this host: http://127.0.0.1:<port>')
-  .refine((origin) => Number(new URL(origin).port) <= 65_535, 'a port from 1 to 65535')
+  // Zod runs this check even after the pattern failed, so it reads the port without parsing a URL.
+  .refine((origin) => Number(origin.slice(origin.lastIndexOf(':') + 1)) <= 65_535, 'a port from 1 to 65535')
 const summaryTime = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'HH:MM, 24-hour')
 
 /** Push notifications (§14): off unless enabled. */

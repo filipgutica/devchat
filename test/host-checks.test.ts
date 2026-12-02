@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import type { GrantView } from '@vercel/board'
 import { desiredGrants, lockProblems } from '../src/host/grants.ts'
 import { parseSelfName, parseServeStatus, planServe } from '../src/host/serve.ts'
-import { blockFlags, listFlags, mergeSettings, rootFileProblems, settingsSchema, type Settings } from '../src/host/settings.ts'
+import { blockFlags, installSettingsSchema, listFlags, mergeSettings, rootFileProblems, settingsSchema, type Settings } from '../src/host/settings.ts'
 import { parseUnitShow } from '../src/host/verify.ts'
 
 const settings: Settings = { login: 'user@example.com', host: 'host.example.ts.net', httpsPort: 8443, boardPort: 4100, appPort: 4101, allowlist: [], machines: {} }
@@ -161,6 +161,8 @@ test('install flags: push, t3, and coordinator merge field by field, a rerun wit
     { ...full, push: { enabled: false }, t3: { ...full.t3, access: 'full-access' }, coordinator: { ...full.coordinator, summaryTime: '07:30' } })
   const { t3: _t3, ...withoutT3 } = full
   assert.deepEqual(merge({ 't3-origin': '' }, full), withoutT3)
+  // The flags pass install's own schema first, as `devchat-host install` parses them.
+  assert.deepEqual(installSettingsSchema.parse({ ...ports, ...blockFlags({ 't3-origin': '' }) }).t3, { origin: '' })
   // A partial block on a first install names the flag it misses; values outside their shape are refused.
   assert.throws(() => merge({ 't3-access': 'auto' }, settings), /--t3-origin and --t3-access/)
   assert.throws(() => merge({ 'summary-time': '07:30' }, settings), /--coordinator-project and --coordinator-model/)
