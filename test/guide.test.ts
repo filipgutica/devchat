@@ -36,7 +36,8 @@ const migratedRecord = z.discriminatedUnion('scope', [
 ])
 const recaptureLabels = z.strictObject({ rid: z.string(), state, act: z.string().optional(), 'superseded-by': z.string().optional() })
 const recaptureResult = z.discriminatedUnion('outcome', [
-  z.strictObject({ outcome: z.literal('observe') }),
+  // An observation, then, for an explicit capture of a candidate, its explicit activation.
+  z.strictObject({ outcome: z.literal('observe'), activate: change.nullable() }),
   z.strictObject({ outcome: z.literal('reactivate'), change }),
   z.strictObject({ outcome: z.literal('refused'), message: z.string() }),
 ])
@@ -72,13 +73,17 @@ const fixture = z.strictObject({
     })),
     edits: z.array(z.strictObject({
       name: z.string(),
+      // The UI request: its ui- ID, and the edited record's act when the user began the edit.
+      request: z.strictObject({ id: z.string(), act: z.string().nullable() }),
       edited: z.strictObject({ channel: z.string(), labels }),
       text: z.string(),
       created: z.string(),
-      existing: labels.nullable(),
+      // The record that already has the edit's rid: its stored text and labels.
+      existing: z.strictObject({ text: z.string(), labels }).nullable(),
       result: z.discriminatedUnion('outcome', [
         z.strictObject({ outcome: z.literal('edit'), rid: z.string(), post: post.nullable(), activate: change.nullable(), supersede: change }),
         z.strictObject({ outcome: z.literal('unchanged'), rid: z.string() }),
+        z.strictObject({ outcome: z.literal('conflict'), message: z.string() }),
         z.strictObject({ outcome: z.literal('refused'), message: z.string() }),
       ]),
       after: z.strictObject({ edited: labels, target: labels }).optional(),
@@ -211,34 +216,50 @@ for (const c of fixture.capture.recapture) {
   test(`guide.json recapture: ${c.name}`, () => assert.deepEqual(recapture(c), c.result))
 }
 
-test('guide.json UI edits cover an edit back to an older wording, a withdrawn, archived, candidate, and active target, and a retry', () => {
-  const targets = fixture.capture.edits.flatMap((c) => (c.result.outcome === 'edit' && c.existing ? [c.existing.state] : []))
+test('guide.json recapture: an explicit capture of a candidate activates it as explicit, an inferred one only observes', () => {
+  const candidate = fixture.capture.recapture.filter(({ labels }) => labels.state === 'candidate')
+  assert.deepEqual(candidate.map(({ explicit, result }) => [explicit, result.outcome === 'observe' && result.activate !== null]).sort(), [[false, false], [true, true]])
+})
+
+test('guide.json UI edits cover every target state, a stale request, other wording under the rid, and retries', () => {
+  const edits = fixture.capture.edits
+  const targets = edits.flatMap((c) => (c.result.outcome === 'edit' && c.existing ? [c.existing.labels.state] : []))
   for (const target of ['superseded', 'withdrawn', 'archived', 'candidate', 'active']) assert.ok(targets.includes(target), target)
-  assert.ok(fixture.capture.edits.some((c) => c.result.outcome === 'unchanged'), 'a retry after both writes')
+  assert.ok(edits.some((c) => c.result.outcome === 'unchanged'), 'a retry after both writes')
+  assert.ok(edits.some((c) => c.result.outcome === 'edit' && c.existing?.labels.edit === c.request.id), 'a retry after the first write')
+  assert.ok(edits.some((c) => c.result.outcome === 'conflict' && c.request.act !== (c.edited.labels.act ?? null)), 'a stale request')
+  assert.ok(edits.some((c) => c.result.outcome === 'conflict' && c.existing && c.existing.text !== c.text), 'other wording under the rid')
 })
 
 for (const c of fixture.capture.edits) {
   test(`guide.json UI edit: ${c.name}`, () => {
-    const result = uiEdit({ edited: c.edited as never, text: c.text, existing: c.existing as never, created: c.created, guard: guardReason })
+    const result = uiEdit({ request: c.request, edited: c.edited as never, text: c.text, existing: c.existing as never, created: c.created, guard: guardReason })
     assert.deepEqual({ ...result }, c.result)
     if (result.outcome !== 'edit') return
     // The rid of an edit is the rid a capture of the edited text gets, origin=explicit.
     assert.equal(result.rid, guideRid(guideFingerprint({ channel: c.edited.channel, subject: c.edited.labels.subject!, text: c.text })))
     assert.equal(result.post === null, c.existing !== null, 'an edit posts a record only when none has its rid')
-    if (result.post) assert.equal(result.post.labels.origin, 'explicit')
+    assert.equal(c.request.act, c.edited.labels.act ?? null, 'an edit writes only from the act the user saw')
     assert.equal(result.supersede.set?.['superseded-by'], result.rid)
-    const target = c.existing ? (result.activate ? applyChange(c.existing, result.activate) : c.existing) : result.post!.labels
+    assert.equal(result.supersede.set?.edit, c.request.id, 'the supersede records the request')
+    const existing = c.existing?.labels
+    const target = existing ? (result.activate ? applyChange(existing, result.activate) : existing) : result.post!.labels
     assert.deepEqual({ edited: applyChange(c.edited.labels, result.supersede), target }, c.after)
-    if (c.existing && c.existing.state !== 'active') assert.equal(target.origin, 'explicit', 'the user acted: the target is explicit')
-    if (c.existing?.state === 'withdrawn') {
+    // The user acted: the target is active and explicit, and records the request, so a retry does not write it again.
+    assert.deepEqual([target.state, target.origin, target.edit], ['active', 'explicit', c.request.id])
+    if (existing && existing.edit !== c.request.id) assert.equal(Number(target.act), Number(existing.act ?? '0') + 1, 'act is raised')
+    if (existing?.state === 'withdrawn') {
       // The contrast: an agent's capture of a withdrawn record is refused, a UI edit reaching it reactivates it.
       assert.equal(c.recapture?.outcome, 'refused')
-      assert.deepEqual(recapture({ labels: c.existing as never, explicit: true }), c.recapture)
+      assert.deepEqual(recapture({ labels: existing as never, explicit: true }), c.recapture)
     }
-    if (c.existing?.state === 'archived') {
-      // The same write as an explicit capture of that archived record.
-      const captured = recapture({ labels: c.existing as never, explicit: true })
-      assert.deepEqual(captured, { outcome: 'reactivate', change: result.activate })
+    if (existing?.state === 'archived') {
+      // The write of an explicit capture of that archived record, and the request ID.
+      const captured = recapture({ labels: existing as never, explicit: true })
+      assert.ok(captured.outcome === 'reactivate' && result.activate)
+      const { edit, ...set } = result.activate.set ?? {}
+      assert.equal(edit, c.request.id)
+      assert.deepEqual(captured.change, { ...result.activate, set })
       assert.deepEqual(c.recapture, captured)
     }
   })
@@ -368,7 +389,7 @@ test('guide.json lanes: each request holds only the fields the fixture names', a
   assert.deepEqual(accepted?.intent, todo.example)
 })
 
-test('guide.json UI edits on a real board, as the tailnet login: an edit and an edit back to the older wording', async (t) => {
+test('guide.json UI edits on a real board, as the tailnet login: an edit, an edit back to the older wording, and a replay of each request', async (t) => {
   const server = await startBoardServer()
   t.after(server.stop)
   process.env.BOARD_URL = server.url
@@ -399,14 +420,30 @@ test('guide.json UI edits on a real board, as the tailnet login: an edit and an 
   // The edit back posts nothing: it reactivates the superseded record, then supersedes the edited one.
   assert.equal(back.result.post, null)
   assert.ok(back.result.activate)
-  await write(back.existing!.rid!, back.result.activate)
+  const older = back.existing!.labels.rid!
+  await write(older, back.result.activate)
   await write(back.edited.labels.rid!, back.result.supersede)
-  assert.deepEqual({ edited: await labelsOf(back.edited.labels.rid!), target: await labelsOf(back.existing!.rid!) }, back.after)
+  assert.deepEqual({ edited: await labelsOf(back.edited.labels.rid!), target: await labelsOf(older) }, back.after)
   // Each write held on the state and act it read: again, it answers 409 and changes nothing.
-  for (const [rid, change] of [[back.existing!.rid!, back.result.activate], [back.edited.labels.rid!, back.result.supersede]] as const) {
+  for (const [rid, change] of [[older, back.result.activate], [back.edited.labels.rid!, back.result.supersede]] as const) {
     const stale = await request(`/messages/${ids.get(rid)}/labels`, { method: 'POST', body: change })
     assert.equal(stale.status, 409, stale.body)
   }
+  // A replay of either request reads the board as it is now: the first is stale, the second is done.
+  const live = async (rid: string) => {
+    const { message: root } = await board().thread(ids.get(rid)!)
+    return { text: root.text, labels: root.labels }
+  }
+  for (const [replayed, outcome] of [[edit, 'conflict'], [back, 'unchanged']] as const) {
+    const edited = await live(replayed.edited.labels.rid!)
+    const rid = replayed.result.outcome === 'edit' ? replayed.result.rid : ''
+    const result = uiEdit({
+      request: replayed.request, edited: { channel: replayed.edited.channel, labels: edited.labels as never }, text: replayed.text,
+      existing: await live(rid) as never, created: replayed.created, guard: guardReason,
+    })
+    assert.equal(result.outcome, outcome, replayed.name)
+  }
+  assert.deepEqual({ edited: await labelsOf(back.edited.labels.rid!), target: await labelsOf(older) }, back.after, 'a replay writes nothing')
 })
 
 test("guide.json record labels at Board's limits: the client's schema and a real Board agree on every example", async (t) => {

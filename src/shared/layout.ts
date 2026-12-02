@@ -29,7 +29,7 @@ export const labelKeys = [
   'root', 're', 'date', 'to', 'done', 'refused', 'applied', 'state', 'act',
   'subject', 'origin', 'generic', 'created', 'linked', 'superseded-by', 'pin',
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
-  'private', 'block', 'react', 'digest', 'nonce', 'plan', 'sources', 'listed',
+  'private', 'block', 'react', 'digest', 'nonce', 'plan', 'sources', 'listed', 'edit',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
@@ -253,6 +253,8 @@ const guideRecordFixedLabels = {
   }, 'linked is up to 16 distinct subject keys, comma-separated').optional(),
   'superseded-by': rid.optional(),
   pin: z.literal('1').optional(),
+  // The UI edit request that last wrote the record, so a retry of that request does not write it again.
+  edit: uiRid.optional(),
 }
 /** A guidance record root's labels (§2): the fixed keys above, plus `trigger.<event>`, `used.<machine>`, and `mig.<n>`. */
 export const guideRecordLabels = z.looseObject(guideRecordFixedLabels).superRefine((labels, context) => {

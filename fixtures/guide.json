@@ -193,14 +193,37 @@
     ],
     "recapture": [
       {
-        "name": "a candidate gains an observation",
+        "name": "an inferred capture of a candidate adds an observation; promotion decides its state",
         "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
           "state": "candidate"
         },
         "explicit": false,
         "result": {
-          "outcome": "observe"
+          "outcome": "observe",
+          "activate": null
+        }
+      },
+      {
+        "name": "an explicit capture of a candidate adds its observation, then makes it active and explicit, act raised",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "observe",
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          }
         }
       },
       {
@@ -212,7 +235,8 @@
         },
         "explicit": false,
         "result": {
-          "outcome": "observe"
+          "outcome": "observe",
+          "activate": null
         }
       },
       {
@@ -282,6 +306,10 @@
     "edits": [
       {
         "name": "an edit posts the edited text's record, active and explicit, then supersedes the edited record",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000001",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -313,7 +341,8 @@
               "origin": "explicit",
               "generic": "1",
               "created": "2026-12-02",
-              "trigger.pr-open": "1"
+              "trigger.pr-open": "1",
+              "edit": "ui-00000000-0000-4000-8000-000000000001"
             }
           },
           "activate": null,
@@ -321,7 +350,8 @@
             "set": {
               "state": "superseded",
               "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
-              "act": "2"
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000001"
             },
             "if": {
               "state": "active",
@@ -339,7 +369,8 @@
             "created": "2026-11-01",
             "trigger.pr-open": "1",
             "act": "2",
-            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
           },
           "target": {
             "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
@@ -349,12 +380,17 @@
             "origin": "explicit",
             "generic": "1",
             "created": "2026-12-02",
-            "trigger.pr-open": "1"
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
           }
         }
       },
       {
         "name": "an edit back to the older wording posts nothing: it reactivates the superseded record as explicit and supersedes the edited one",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000002",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -365,21 +401,26 @@
             "origin": "explicit",
             "generic": "1",
             "created": "2026-12-02",
-            "trigger.pr-open": "1"
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
           }
         },
         "text": "Run the full test suite before you open a pull request.",
         "created": "2026-12-02",
         "existing": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "superseded",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-11-01",
-          "trigger.pr-open": "1",
-          "act": "2",
-          "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          }
         },
         "result": {
           "outcome": "edit",
@@ -389,6 +430,7 @@
             "set": {
               "state": "active",
               "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000002",
               "act": "3"
             },
             "unset": [
@@ -403,7 +445,8 @@
             "set": {
               "state": "superseded",
               "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c",
-              "act": "2"
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000002"
             },
             "if": {
               "state": "active",
@@ -421,6 +464,7 @@
             "generic": "1",
             "created": "2026-12-02",
             "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000002",
             "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c"
           },
           "target": {
@@ -431,12 +475,180 @@
             "generic": "1",
             "created": "2026-11-01",
             "trigger.pr-open": "1",
-            "act": "3"
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000002"
+          }
+        }
+      },
+      {
+        "name": "a replay of the first request after the edit back is stale: a conflict, and nothing is written",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000001",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000002"
+          }
+        },
+        "text": "Run the full test suite and the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the full test suite and the linter before you open a pull request.",
+          "labels": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "superseded",
+            "act": "2",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000002",
+            "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c"
+          }
+        },
+        "result": {
+          "outcome": "conflict",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c changed since the edit began (act 3, the edit saw 1): nothing is written"
+        }
+      },
+      {
+        "name": "a replay of the edit back after both of its writes changes nothing",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000002",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "superseded",
+            "act": "2",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000002",
+            "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c"
+          }
+        },
+        "text": "Run the full test suite before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000002"
+          }
+        },
+        "result": {
+          "outcome": "unchanged",
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+        }
+      },
+      {
+        "name": "a retry after the new record was posted only supersedes the edited record",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000001",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Run the full test suite and the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the full test suite and the linter before you open a pull request.",
+          "labels": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "active",
+            "act": "1",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          }
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+          "post": null,
+          "activate": null,
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000001"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          },
+          "target": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "active",
+            "act": "1",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
           }
         }
       },
       {
         "name": "an edit reaching a withdrawn record reactivates it as explicit, where an agent's capture of it is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000003",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -453,14 +665,17 @@
         "text": "Run the linter before you open a pull request.",
         "created": "2026-12-02",
         "existing": {
-          "rid": "g-be3c0c1d5663ca424bcb855684d5a8b2",
-          "state": "withdrawn",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-11-01",
-          "trigger.pr-open": "1",
-          "act": "2"
+          "text": "Run the linter before you open a pull request.",
+          "labels": {
+            "rid": "g-be3c0c1d5663ca424bcb855684d5a8b2",
+            "state": "withdrawn",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2"
+          }
         },
         "result": {
           "outcome": "edit",
@@ -470,6 +685,7 @@
             "set": {
               "state": "active",
               "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000003",
               "act": "3"
             },
             "if": {
@@ -481,7 +697,8 @@
             "set": {
               "state": "superseded",
               "superseded-by": "g-be3c0c1d5663ca424bcb855684d5a8b2",
-              "act": "2"
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000003"
             },
             "if": {
               "state": "active",
@@ -499,7 +716,8 @@
             "created": "2026-11-01",
             "trigger.pr-open": "1",
             "act": "2",
-            "superseded-by": "g-be3c0c1d5663ca424bcb855684d5a8b2"
+            "superseded-by": "g-be3c0c1d5663ca424bcb855684d5a8b2",
+            "edit": "ui-00000000-0000-4000-8000-000000000003"
           },
           "target": {
             "rid": "g-be3c0c1d5663ca424bcb855684d5a8b2",
@@ -509,7 +727,8 @@
             "generic": "1",
             "created": "2026-11-01",
             "trigger.pr-open": "1",
-            "act": "3"
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000003"
           }
         },
         "recapture": {
@@ -518,7 +737,11 @@
         }
       },
       {
-        "name": "an edit reaching an archived record makes the write of an explicit capture of it",
+        "name": "an edit reaching an archived record makes the write of an explicit capture of it, with the request ID",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000004",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -535,14 +758,17 @@
         "text": "Ask for review once the checks pass.",
         "created": "2026-12-02",
         "existing": {
-          "rid": "g-245f626fa6b8cc5419739a318c2ba66e",
-          "state": "archived",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-11-01",
-          "trigger.pr-open": "1",
-          "act": "3"
+          "text": "Ask for review once the checks pass.",
+          "labels": {
+            "rid": "g-245f626fa6b8cc5419739a318c2ba66e",
+            "state": "archived",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3"
+          }
         },
         "result": {
           "outcome": "edit",
@@ -552,6 +778,7 @@
             "set": {
               "state": "active",
               "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000004",
               "act": "4"
             },
             "if": {
@@ -563,7 +790,8 @@
             "set": {
               "state": "superseded",
               "superseded-by": "g-245f626fa6b8cc5419739a318c2ba66e",
-              "act": "2"
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000004"
             },
             "if": {
               "state": "active",
@@ -581,7 +809,8 @@
             "created": "2026-11-01",
             "trigger.pr-open": "1",
             "act": "2",
-            "superseded-by": "g-245f626fa6b8cc5419739a318c2ba66e"
+            "superseded-by": "g-245f626fa6b8cc5419739a318c2ba66e",
+            "edit": "ui-00000000-0000-4000-8000-000000000004"
           },
           "target": {
             "rid": "g-245f626fa6b8cc5419739a318c2ba66e",
@@ -591,7 +820,8 @@
             "generic": "1",
             "created": "2026-11-01",
             "trigger.pr-open": "1",
-            "act": "4"
+            "act": "4",
+            "edit": "ui-00000000-0000-4000-8000-000000000004"
           }
         },
         "recapture": {
@@ -611,6 +841,10 @@
       },
       {
         "name": "an edit reaching a candidate makes it active and explicit",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000005",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -627,13 +861,16 @@
         "text": "Link the issue in the pull request.",
         "created": "2026-12-02",
         "existing": {
-          "rid": "g-94ced87a033a1f43701724ba76e05679",
-          "state": "candidate",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-11-01",
-          "trigger.pr-open": "1"
+          "text": "Link the issue in the pull request.",
+          "labels": {
+            "rid": "g-94ced87a033a1f43701724ba76e05679",
+            "state": "candidate",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1"
+          }
         },
         "result": {
           "outcome": "edit",
@@ -643,6 +880,7 @@
             "set": {
               "state": "active",
               "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000005",
               "act": "1"
             },
             "if": {
@@ -654,7 +892,8 @@
             "set": {
               "state": "superseded",
               "superseded-by": "g-94ced87a033a1f43701724ba76e05679",
-              "act": "2"
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000005"
             },
             "if": {
               "state": "active",
@@ -672,7 +911,8 @@
             "created": "2026-11-01",
             "trigger.pr-open": "1",
             "act": "2",
-            "superseded-by": "g-94ced87a033a1f43701724ba76e05679"
+            "superseded-by": "g-94ced87a033a1f43701724ba76e05679",
+            "edit": "ui-00000000-0000-4000-8000-000000000005"
           },
           "target": {
             "rid": "g-94ced87a033a1f43701724ba76e05679",
@@ -682,12 +922,17 @@
             "generic": "1",
             "created": "2026-11-01",
             "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000005",
             "act": "1"
           }
         }
       },
       {
-        "name": "an edit reaching an active record writes nothing to it and supersedes the edited one",
+        "name": "an edit reaching an active inferred record makes it explicit and raises act, then supersedes the edited one",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000006",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -704,45 +949,8 @@
         "text": "Keep each pull request to one change.",
         "created": "2026-12-02",
         "existing": {
-          "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-11-01",
-          "trigger.pr-open": "1",
-          "act": "1"
-        },
-        "result": {
-          "outcome": "edit",
-          "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
-          "post": null,
-          "activate": null,
-          "supersede": {
-            "set": {
-              "state": "superseded",
-              "superseded-by": "g-0cdc0d4fd54e8255e8135ac3271c2765",
-              "act": "2"
-            },
-            "if": {
-              "state": "active",
-              "act": "1"
-            }
-          }
-        },
-        "after": {
-          "edited": {
-            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-            "state": "superseded",
-            "subject": "pr-review",
-            "origin": "inferred",
-            "generic": "1",
-            "created": "2026-11-01",
-            "trigger.pr-open": "1",
-            "act": "2",
-            "superseded-by": "g-0cdc0d4fd54e8255e8135ac3271c2765"
-          },
-          "target": {
+          "text": "Keep each pull request to one change.",
+          "labels": {
             "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
             "state": "active",
             "subject": "pr-review",
@@ -752,45 +960,29 @@
             "trigger.pr-open": "1",
             "act": "1"
           }
-        }
-      },
-      {
-        "name": "a retry after the new record was posted only supersedes the edited record",
-        "edited": {
-          "channel": "guide/global",
-          "labels": {
-            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-            "state": "active",
-            "subject": "pr-review",
-            "origin": "inferred",
-            "generic": "1",
-            "created": "2026-11-01",
-            "trigger.pr-open": "1",
-            "act": "1"
-          }
-        },
-        "text": "Run the full test suite and the linter before you open a pull request.",
-        "created": "2026-12-02",
-        "existing": {
-          "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
-          "state": "active",
-          "act": "1",
-          "subject": "pr-review",
-          "origin": "explicit",
-          "generic": "1",
-          "created": "2026-12-02",
-          "trigger.pr-open": "1"
         },
         "result": {
           "outcome": "edit",
-          "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+          "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
           "post": null,
-          "activate": null,
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000006",
+              "act": "2"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          },
           "supersede": {
             "set": {
               "state": "superseded",
-              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
-              "act": "2"
+              "superseded-by": "g-0cdc0d4fd54e8255e8135ac3271c2765",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000006"
             },
             "if": {
               "state": "active",
@@ -808,55 +1000,95 @@
             "created": "2026-11-01",
             "trigger.pr-open": "1",
             "act": "2",
-            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+            "superseded-by": "g-0cdc0d4fd54e8255e8135ac3271c2765",
+            "edit": "ui-00000000-0000-4000-8000-000000000006"
           },
           "target": {
-            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
             "state": "active",
-            "act": "1",
             "subject": "pr-review",
             "origin": "explicit",
             "generic": "1",
-            "created": "2026-12-02",
-            "trigger.pr-open": "1"
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "edit": "ui-00000000-0000-4000-8000-000000000006"
           }
         }
       },
       {
-        "name": "a retry after both writes changes nothing",
+        "name": "an edit whose rid holds other wording (a migrated record reworded in preview) is a conflict, and nothing is written",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000007",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
             "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-            "state": "superseded",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Name each schema migration in its release notes.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Name every schema migration in the release notes.",
+          "labels": {
+            "rid": "g-4679f9973abf4c531f98cb12a03cc5ba",
+            "state": "withdrawn",
             "subject": "pr-review",
             "origin": "inferred",
             "generic": "1",
             "created": "2026-11-01",
             "trigger.pr-open": "1",
             "act": "2",
-            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+            "mig.1": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000006"
+          }
+        },
+        "result": {
+          "outcome": "conflict",
+          "message": "g-4679f9973abf4c531f98cb12a03cc5ba holds other wording than this edit: nothing is written"
+        }
+      },
+      {
+        "name": "an edit whose record changed since the user began it is a conflict, and nothing is written",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000008",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "withdrawn",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2"
           }
         },
         "text": "Run the full test suite and the linter before you open a pull request.",
         "created": "2026-12-02",
-        "existing": {
-          "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
-          "state": "active",
-          "act": "1",
-          "subject": "pr-review",
-          "origin": "explicit",
-          "generic": "1",
-          "created": "2026-12-02",
-          "trigger.pr-open": "1"
-        },
+        "existing": null,
         "result": {
-          "outcome": "unchanged",
-          "rid": "g-cdcb9ab137583cbf17fca00263e421b0"
+          "outcome": "conflict",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c changed since the edit began (act 2, the edit saw 1): nothing is written"
         }
       },
       {
         "name": "an edit that changes only case, spacing, or trailing punctuation is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000009",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -880,6 +1112,10 @@
       },
       {
         "name": "an edit of a withdrawn record is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000010",
+          "act": "2"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
@@ -903,6 +1139,10 @@
       },
       {
         "name": "edited text a capture refuses is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000011",
+          "act": "1"
+        },
         "edited": {
           "channel": "guide/global",
           "labels": {
