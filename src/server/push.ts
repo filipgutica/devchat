@@ -62,8 +62,11 @@ type StoredSubscription = z.infer<typeof storedSubscription>
 const storeSchema = z.object({ vapid: vapidKeys, subscriptions: z.array(storedSubscription).max(maxSubscriptions) }).strict()
 type Store = z.infer<typeof storeSchema>
 
-/** One browser's subscription: a renewed one has the same endpoint and new keys. */
-const sameSubscription = (a: PushSubscription, b: PushSubscription) => a.endpoint === b.endpoint && a.keys.p256dh === b.keys.p256dh
+/**
+ * The same subscription: its endpoint and both keys. A browser that renews one keeps the endpoint
+ * and changes a key, so a send made before the renewal says nothing about the renewed one.
+ */
+const sameSubscription = (a: PushSubscription, b: PushSubscription) => a.endpoint === b.endpoint && a.keys.p256dh === b.keys.p256dh && a.keys.auth === b.keys.auth
 
 /**
  * Sends one push and answers the push service's HTTP status; rejects when no answer came. Tests
@@ -177,13 +180,15 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
 
   /**
    * Adds a subscription, or replaces the one with its endpoint: `added`, `replaced`, or `full` at 20.
-   * A replaced one keeps its `delivered`: its device already showed those turns.
+   * The same subscription sent again, as the page may, keeps its `delivered`; one with other keys
+   * is a new subscription and starts with none.
    */
   const subscribe = (subscription: PushSubscription) => change((current) => {
     const known = current.subscriptions.find(({ endpoint }) => endpoint === subscription.endpoint)
     if (!known && current.subscriptions.length >= maxSubscriptions) return { next: null, result: 'full' as const }
     const others = current.subscriptions.filter((one) => one !== known)
-    return { next: { ...current, subscriptions: [...others, { ...subscription, delivered: known?.delivered ?? [] }] }, result: known ? 'replaced' as const : 'added' as const }
+    const delivered = known && sameSubscription(known, subscription) ? known.delivered : []
+    return { next: { ...current, subscriptions: [...others, { ...subscription, delivered }] }, result: known ? 'replaced' as const : 'added' as const }
   })
 
   /** Deletes the subscription with this endpoint, if there is one. */
@@ -200,7 +205,7 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
     let gone = 0
     await Promise.all(store.subscriptions.filter(({ delivered }) => !delivered.includes(turn)).map(async ({ delivered: _, ...subscription }) => {
       const outcome = await send({ subscription, text: pushText.blocked, vapid }).catch((error: unknown) => error)
-      // Only the subscription that was sent to: one the browser renewed since keeps its new keys and has not taken the turn.
+      // Only the subscription that was sent to: one renewed since keeps its new keys and has not taken the turn.
       if (typeof outcome === 'number' && isGone(outcome)) {
         gone++
         await editSubscriptions((subscriptions) => subscriptions.filter((one) => !sameSubscription(one, subscription)))

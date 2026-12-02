@@ -22,6 +22,18 @@ const subscription = (n: number): PushSubscription => ({
 type Sent = { endpoint: string; text: string }
 type StoredSubscription = PushSubscription & { delivered: string[] }
 
+/** Subscription `n` renewed by the browser: its endpoint and `p256dh`, with the secret of `secret`. */
+const renewal = (n: number, secret: number): PushSubscription => ({ ...subscription(n), keys: { ...subscription(n).keys, auth: subscription(secret).keys.auth } })
+
+/** A send held open until the test answers it: `reached` settles once the app made it. */
+function holdSend() {
+  let reach = () => {}
+  let answer: (status: number) => void = () => {}
+  const reached = new Promise<void>((resolve) => { reach = resolve })
+  const status = new Promise<number>((resolve) => { answer = resolve })
+  return { reached, answer, send: () => (reach(), status) }
+}
+
 /**
  * A board in memory, the state writer, and push over a fake sender: no test reaches a push service.
  * `answer` decides each send's HTTP status by endpoint, or throws for no answer; a promise that never
@@ -255,6 +267,45 @@ test('A subscription the push service reports gone is deleted with the turns it 
   host.answer = (endpoint) => endpoint === subscription(2).endpoint ? 500 : 410
   await push.run()
   assert.deepEqual(await host.stored(), [{ ...subscription(2), delivered: [] }])
+})
+
+test('A re-subscription with the same keys keeps the turns it took; one with another key starts with none', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await push.subscribe(subscription(2))
+  host.answer = (endpoint) => endpoint === subscription(2).endpoint ? 503 : 201
+  await host.submit(work, blockingAsk('ask-1'))
+  await push.run()
+  await push.subscribe(subscription(1))
+  await push.run()
+  assert.equal(host.sentTo(1), 1)
+  await push.subscribe(renewal(1, 99))
+  await push.run()
+  assert.equal(host.sentTo(1), 2, 'the renewed subscription gets the turn')
+})
+
+test('A send answered after its subscription was renewed changes neither: a late 410 deletes no renewed one, a late 2xx records no turn for it', { timeout: 5_000 }, async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await host.submit(work, blockingAsk('ask-1'))
+  for (const [status, secret] of [[410, 98], [201, 99]] as const) {
+    const hold = holdSend()
+    host.answer = hold.send
+    const running = push.run()
+    await hold.reached
+    await push.unsubscribe(subscription(1).endpoint)
+    await push.subscribe(renewal(1, secret))
+    hold.answer(status)
+    await running
+    assert.deepEqual(await host.stored(), [{ ...renewal(1, secret), delivered: [] }], `a late ${status}`)
+    assert.equal((await host.labels('work-1')).pushed, undefined)
+  }
+  host.answer = () => 201
+  await push.run()
+  assert.equal(host.sent.length, 3, 'the next loop sends to the renewed subscription')
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
 })
 
 test('push.json is mode 600 and holds the VAPID keys and at most 20 subscriptions; a renewed endpoint replaces its subscription', async (t) => {
