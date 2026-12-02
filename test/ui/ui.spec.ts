@@ -1510,6 +1510,8 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.runFor(15_000)
     const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
     await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
+    // Only the test's runFor polls from here, so no poll lands between the click and the bridge pass.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1))
     const requests: string[] = []
     page.on('request', (request) => {
       const body = request.postDataJSON() as { kind?: string; rid?: string } | null
@@ -1520,13 +1522,13 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(row.getByRole('alert')).toBeVisible()
     // Before the next poll the bridge sends that request, and its answer is lost too.
     host.t3?.failNext({ kind: 'ok' }, { kind: 'timeout' })
+    // The same pass folds an agent's question. The row already reads Delivery uncertain, so it can't
+    // show the poll landed; the Needs you count can, and the app applies it with the resend count.
+    await host.submit({ ...agent, rid: 'work-poll', kind: 'work', channel: 'work', text: 'Marks the poll.' })
+    await host.submit({ ...agent, rid: 'ask-poll', root: 'work-poll', kind: 'ask', text: 'Did the poll land?' })
     await host.pass()
-    // The row already reads Delivery uncertain from before the pass, so wait for the poll that
-    // shows the bridge's resend; until it lands the UI's count is stale and a click would replay.
-    const polled = page.waitForResponse(async (response) => response.url().includes('/api/ui/deliveries?')
-      && Object.values(((await response.json()) as { resends?: Record<string, number> }).resends ?? {}).some((sent) => sent > 0))
     await page.clock.runFor(15_000)
-    await polled
+    await expect(page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Needs you 1' })).toBeVisible()
     await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
     await row.getByRole('button', { name: 'Send again' }).click()
     await expect(row.locator('.delivery')).toHaveText('Sending again')
