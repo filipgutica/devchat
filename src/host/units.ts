@@ -32,7 +32,9 @@ const unit = (sections: Record<string, string[]>) =>
 export function renderUnits(settings: InstallSettings): Record<string, string> {
   return {
     [unitNames.board]: unit({
-      Unit: ['Description=devchat board (vb serve, loopback only)', 'After=network.target'],
+      // Starting the board starts the app (devchat#10): the app ingests intents and runs the bridge,
+      // so a board without it accepts posts that nothing applies. The app's PartOf= stops it with the board.
+      Unit: ['Description=devchat board (vb serve, loopback only)', 'After=network.target', `Wants=${unitNames.app}`],
       Service: [
         ...sandbox,
         `ExecStart=${boardServeArgs(settings, { tailnet: true }).join(' ')}`,
