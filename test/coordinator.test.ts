@@ -783,6 +783,17 @@ test('The brief: the fixed rules, then state from labels alone that names no rep
   for (const brief of [today, later]) assert.doesNotMatch(brief ?? '', /secret|other\//i)
 })
 
+test('The brief puts the text of every command in single quotes, so board text never reaches the shell', () => {
+  assert.doesNotMatch(briefRules, /"<[^>]*>"/u, 'no command shows its text in double quotes')
+  for (const shown of [
+    "devchat msg post --summary '<text>'",
+    "devchat msg reply <root> '<text>'",
+    "devchat work note <root> --re <delivery id> '<what you did, or the next question>'",
+    "with each `'` in it written as `'\\''`",
+    "a quoted heredoc (`<<'EOF'`)",
+  ]) assert.ok(briefRules.includes(shown), shown)
+})
+
 /**
  * Repo names in the text the app puts into the brief's state and the summary state. The rule fails
  * closed by construction: every whitespace-separated word with a `/` in it comes out as
