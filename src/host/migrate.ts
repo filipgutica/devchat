@@ -11,11 +11,14 @@ import { serviceAccount } from './grants.ts'
 import { hostPaths } from './settings.ts'
 
 /**
- * The three `sys` writes of a guidance migration (§9), which the tailnet login cannot make:
+ * The `sys` writes of a guidance migration (§9), which the tailnet login cannot make:
  * `devchat-host migrate` runs them as the service account through loopback, as board setup does.
+ * `claim`, `sources`, and `release` are the steps of `devchat migrate apply`, which runs
+ * `release` only after its guidance posts landed. `abandon` is the recovery a person runs: it
+ * lets go of the board without completing the plan.
  */
 
-export const migrateActions = ['claim', 'sources', 'release'] as const
+export const migrateActions = ['claim', 'sources', 'release', 'abandon'] as const
 
 /** The host lock every `migrate` write holds, in the service account's state directory. */
 export const migrateLockFile = `${hostPaths.stateDir}/migrate.lock`
@@ -148,9 +151,20 @@ async function findSysRoot(handle: Board, labels: Record<string, string>) {
 
 const findReceipt = (handle: Board, plan: string) => findSysRoot(handle, { kind: migrationReceipt.kind, plan })
 
-/** Sets `migrating=<plan>` while it is unset. Holding it already is success, so an interrupted apply resumes. */
+/**
+ * Sets `migrating=<plan>` while it is unset. Holding it already is success, so an interrupted apply
+ * resumes. While the marker is free, a plan whose receipt is complete is not claimed again: a second
+ * apply that read the board before the first one released it finds the plan done, under the host lock.
+ */
 export async function claimMigration(handle: Board, plan: string, log: Log) {
   const marker = await readMarker(handle)
+  if (marker.labels.migrating === undefined) {
+    const receipt = await findReceipt(handle, plan)
+    if (receipt?.labels.listed === '1' && receipt.labels.done === '1') {
+      log(`unchanged: plan ${plan} is complete; the board marker is not claimed`)
+      return
+    }
+  }
   try {
     await handle.label(marker.id, { set: { migrating: plan }, if: { migrating: null } })
     log(`applied: migrating=${plan} on the board marker`)
@@ -227,6 +241,28 @@ export async function releaseMigration(handle: Board, plan: string, log: Log) {
   try {
     await handle.label(marker.id, { unset: ['migrating'], if: { migrating: plan } })
     log('applied: migrating unset on the board marker')
+  } catch (error) {
+    if (!isLabelConflict(error)) throw error
+    throw new Error(`another plan holds the board: ${holder((await handle.posted(boardMarker.id)).labels.migrating)}`)
+  }
+}
+
+/**
+ * Unsets `migrating` while the marker holds `plan`, and leaves the plan's receipt as it is: the
+ * plan stays incomplete, so its apply can claim the board again and resume. Unset already is a
+ * no-op; another plan's hash is refused.
+ */
+export async function abandonMigration(handle: Board, plan: string, log: Log) {
+  const marker = await readMarker(handle)
+  const { migrating } = marker.labels
+  if (migrating === undefined) {
+    log('unchanged: migrating is unset')
+    return
+  }
+  if (migrating !== plan) throw new Error(`another plan holds the board: ${holder(migrating)}`)
+  try {
+    await handle.label(marker.id, { unset: ['migrating'], if: { migrating: plan } })
+    log(`applied: migrating unset on the board marker; plan ${plan} stays incomplete`)
   } catch (error) {
     if (!isLabelConflict(error)) throw error
     throw new Error(`another plan holds the board: ${holder((await handle.posted(boardMarker.id)).labels.migrating)}`)

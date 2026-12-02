@@ -584,3 +584,14 @@ test('F4: plan --from refuses a record whose labels a guidance record cannot car
   const items = itemsOf([{ machine: 'host', records: [record] }])
   assert.equal(check({ plan: planOf([{ action: 'keep', sources: [record.id] }]), items }), 'line 1: the record would carry labels a guidance record cannot, such as a trigger key over 64 characters')
 })
+
+test('R1-5: a first work collect places an oversized record as release 3 did: held:work', () => {
+  const node = workMachine({ name: 'r1-5' })
+  const indexed = shared('Run the tests before you open a pull request.')
+  const long = shared(`Keep the notes short ${'and plain '.repeat(410)}.`)
+  const store = writeStore(join(root, 'store-r1-5'), [indexed, long])
+  const output = ok(node.run(['migrate', 'collect', '--guide-root', store, '--index', hostIndex]))
+  const { records } = readJson(join(node.migrateDir, 'collected.json'))
+  assert.deepEqual(records.map(({ id, disposition }) => [id, disposition]).sort(), [[idOf(indexed), 'bundled'], [idOf(long), 'held:work']].sort())
+  assert.match(output, /bundled 1, held:work 1/u)
+})

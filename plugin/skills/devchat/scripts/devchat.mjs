@@ -3744,11 +3744,15 @@ const guide = ({ args: [subcommand, ...args], ...context }) => {
   return guideCommands[subcommand]({ args, ...context })
 }
 
-// Migration (spec §9, R3.4a). `migrate collect` reads this machine's Field Guide store and writes
-// its bundle and manifest; `migrate plan` on the host reads every machine's bundle, prints the
-// items, and freezes the plan file the user approves under its hash. Neither opens a network
-// connection, writes to the board, or writes the switch flag. Every file is mode 600 under
-// `migrate/` in the state directory.
+// Migration (spec §9, R3.4a and R3.4b). `migrate collect` reads this machine's Field Guide store and
+// writes its bundle and manifest; `migrate plan` on the host reads every machine's bundle, prints
+// the items, and freezes the plan file the user approves under its hash (`plan --late` freezes a
+// late bundle whole). Neither writes to the board; only a work machine's `collect --late` opens a
+// connection, to read the board with GETs as its index (`guide/global` and the source list in
+// `sys`). `migrate apply` on the host is the one board writer: it runs `devchat-host migrate` for
+// the claim, the source list, and the release in `sys`, and between them posts the plan's records
+// to `guide/*` under the profile `migrate`. None of them writes the switch flag, `outbox/`, or the
+// snapshot. Every file is mode 600 under `migrate/` in the state directory.
 const migrateDir = (env) => join(stateDir(env), 'migrate')
 const manifestPath = (env) => join(migrateDir(env), 'collected.json')
 const hostBundlesDir = (env) => join(migrateDir(env), 'bundles')
@@ -3850,22 +3854,24 @@ const checkMachineName = ({ config, terms }) => {
 // The work path (plan §4): the host's records, then the approved candidates, each checked once more
 // against the term list as it is after the approval. No message names a term or quotes a record
 // that a check refused.
-const workBundle = ({ records, onHost, kept = [], config, values, out, ask }) => {
+const workBundle = ({ records, onHost, late = false, kept = [], config, values, out, ask }) => {
   const terms = workTerms(config)
   checkMachineName({ config, terms })
   out(terms === null
     ? 'Bundling as a work machine with no term list: only shared records the host\'s bundle holds leave this machine.'
     : 'Bundling as a work machine: shared records the host\'s bundle holds leave this machine, and others only once you approve them.')
-  const { indexed, candidates } = workCandidates({ records, onHost, terms, guardReason })
+  const { indexed, candidates } = workCandidates({ records, onHost, terms, guardReason, late })
   const approved = approveCandidates({ candidates, config, values, out, ask })
   const now = workTerms(config)
   if (terms !== null && now === null) throw new UsageError('the term list went away during the collect. Nothing was written.')
   checkMachineName({ config, terms: now })
   // `kept` are records an earlier collect already bundled: checked again, never offered again.
   const leaving = new Set(workFinal({ records: [...kept, ...indexed, ...approved], terms: now, guardReason }))
+  // A first collect holds every record that stays as `held:work`, as release 3's collect does; a
+  // late collect names an oversized one `held:too-long`.
   return [...kept, ...records].map((record) => {
     if (leaving.has(record)) return { record }
-    return { record, held: isTooLong(record) ? 'too-long' : 'work' }
+    return { record, held: late && isTooLong(record) ? 'too-long' : 'work' }
   })
 }
 
@@ -3907,15 +3913,18 @@ const placeLate = ({ manifest, records, config }) => {
   return same ? null : { placed, changed }
 }
 
-// A work machine's late collect: a new shared record leaves when the board holds it (`mig.<n>`, the
-// source list, or its learning), or once the user approves it; an earlier late record keeps its
-// placement, and one it bundled goes through the last check again with the term list as it is now.
+// A work machine's late collect: a new shared record leaves when the board holds it (the source
+// list or its learning), or once the user approves it; an earlier late record keeps its placement,
+// and one it bundled goes through the last check again with the term list as it is now. A project
+// record never leaves a work machine: one a personal late collect bundled is held as `held:work`.
 const placeLateWork = async ({ manifest, records, config, values, out, ask }) => {
   const { added, changed } = storeChanges({ manifest, records })
   const earlier = new Map(manifest.records.filter((entry) => entry.late).map(({ id, disposition }) => [id, disposition]))
   const onHost = onBoard(await readWorkIndex(config))
+  const bundledBefore = records.filter(({ id }) => earlier.get(id) === 'bundled')
   const placed = [
-    ...workBundle({ records: added, kept: records.filter(({ id }) => earlier.get(id) === 'bundled'), onHost, config, values, out, ask }),
+    ...workBundle({ records: added, late: true, kept: bundledBefore.filter(({ scope }) => scope === 'shared'), onHost, config, values, out, ask }),
+    ...bundledBefore.filter(({ scope }) => scope !== 'shared').map((record) => ({ record, held: 'work' })),
     ...records.filter(({ id }) => earlier.has(id) && earlier.get(id) !== 'bundled').map((record) => ({ record, held: earlier.get(record.id).slice('held:'.length) })),
   ]
   const same = changed.length === 0 && isDeepStrictEqual(lateEntries(placed), manifest.records.filter((entry) => entry.late).sort(byId))
@@ -4199,26 +4208,63 @@ const capRefusal = ({ resolved, board, config, outcome }) => {
   if (over) throw new UsageError(`${over.channel} would hold ${over.count} ${over.state} record(s), over its cap of ${over.cap}: retire records there, or reject lines of the plan. ${outcome}`)
 }
 
-// The receipt says this plan's apply finished, and no plan holds the board. A normal plan's list is
-// frozen, so its digest must match; a late plan resolves its list from the board as it is now, and
-// a later plan may have mapped a source it listed, so its receipt alone says it finished.
+// The receipt says this plan's board was released, and no plan holds the board. A normal plan's list
+// is frozen, so its digest must match; a late plan resolves its list from the board as it is now,
+// and a later plan may have mapped a source it listed, so it checks only the digest's form.
 const isComplete = ({ frozen, board, list }) => board.receipt?.listed === '1' && board.receipt.done === '1' && board.migrating === null
   && (frozen.kind === 'late' ? /^[0-9a-f]{64}$/u.test(board.receipt.digest ?? '') : board.receipt.digest === sourceListDigest(list))
+
+// This machine's record that an apply of the plan posted every record it resolved, under the claim,
+// before it ran `release`: the records and the list as posted. A late plan resolves against the
+// board as it is, so once later plans change the board only this record says its posts landed; a
+// release by hand completes the receipt without them.
+const appliedPath = (env, hash) => join(plansDir(env), `${hash}.applied.json`)
+
+const abandonLine = (hash) => `devchat-host migrate abandon --plan ${hash}`
 
 // A rid that stands without the record's sources keeps standing when it is retired, so only a new
 // plan resolves it.
 const unmappedReason = ({ line, rid }) => `line ${line}: ${rid} stands on the board without this plan's sources: edit or reject line ${line} in plan.json, then run devchat migrate plan --from again.`
 
+// Each Field Guide ID the board maps, with the records (`<channel> <rid>`) whose `mig.<n>` labels name it.
+const mappedOn = (board) => {
+  const holders = new Map()
+  for (const { channel, rid, labels } of board.records) {
+    for (const [key, id] of Object.entries(labels)) if (key.startsWith('mig.')) holders.set(id, [...(holders.get(id) ?? []), `${channel} ${rid}`])
+  }
+  return holders
+}
+
+// One source, one fate: a source a plan record maps must not be mapped by another record already,
+// or retired on the source list, and a source the plan lists must not be mapped. The plan's own
+// records and list, on a rerun, pass.
+const sourceRefusal = ({ resolved, board, outcome }) => {
+  const holders = mappedOn(board)
+  const listed = new Set(board.listed)
+  for (const { line, channel, rid, labels } of resolved.records) {
+    for (const [key, id] of Object.entries(labels)) {
+      if (!key.startsWith('mig.')) continue
+      const other = (holders.get(id) ?? []).find((holder) => holder !== `${channel} ${rid}`)
+      if (other) throw new UsageError(`line ${line}: source ${id} is already mapped to ${other.split(' ')[1]} in ${other.split(' ')[0]}: reject line ${line} in plan.json, then run devchat migrate plan --from again. ${outcome}`)
+      if (listed.has(id)) throw new UsageError(`line ${line}: source ${id} is on the source list as retired: reject line ${line} in plan.json, then run devchat migrate plan --from again. ${outcome}`)
+    }
+  }
+  const mappedSource = resolved.list.find((id) => holders.has(id))
+  if (mappedSource) throw new UsageError(`source ${mappedSource}, which this plan retires, is already mapped to ${holders.get(mappedSource)[0].split(' ')[1]}: plan it again with devchat migrate plan --from. ${outcome}`)
+}
+
 // The checks of the plan against the board as read, before the claim and again under it: a receipt
-// for another list, a standing record without the plan's sources, and the caps.
+// for another list, a standing record without the plan's sources, a source another plan already
+// mapped or listed, and the caps.
 const boardRefusal = ({ resolved, board, config, outcome }) => {
   if (board.receipt && board.receipt.digest !== sourceListDigest(resolved.list)) {
     const { plan } = board.receipt
-    const held = board.migrating === plan ? ` The claim for ${plan} is still held: release it with devchat-host migrate release --plan ${plan}.` : ''
+    const held = board.migrating === plan ? ` The claim for ${plan} is still held: let go of it with ${abandonLine(plan)}.` : ''
     throw new UsageError(`the board holds a receipt for this plan with another source list (digest ${controlSafe(String(board.receipt.digest))}): the board changed since this plan's apply began.${held} ${outcome}`)
   }
   const [unmapped] = unmappedStanding({ records: resolved.records, board })
   if (unmapped) throw new UsageError(`${unmappedReason(unmapped)} ${outcome}`)
+  sourceRefusal({ resolved, board, outcome })
   capRefusal({ resolved, board, config, outcome })
 }
 
@@ -4230,20 +4276,48 @@ const standsOn = (board) => {
 /** Runs one `devchat-host migrate` step with the terminal attached, for its sudo prompt. */
 const runHost = ({ hostBin, action, hash, file }) => {
   const result = spawnSync(hostBin, ['migrate', action, '--plan', hash, ...(file === undefined ? [] : ['--file', file])], { stdio: 'inherit' })
-  const resume = action === 'claim' ? 'Nothing was applied.' : 'This plan may still hold the board: run apply again to resume.'
+  const resume = action === 'claim' ? 'Nothing was applied.' : `This plan may still hold the board: run apply again to resume, or let go of it with ${abandonLine(hash)}.`
   if (result.error?.code === 'ENOENT') throw new UsageError(`${hostBin} was not found: install devchat-host on PATH, or pass --host-bin <path>. ${resume}`)
   if (result.error) throw new UsageError(`${hostBin} could not run (${result.error.code ?? result.error.message}). ${resume}`)
   if (result.status !== 0) throw new UsageError(`devchat-host migrate ${action} exited ${result.status ?? 'on a signal'}. ${resume}`)
 }
 
+// The guidance roots of one channel in one state, as the board holds them now.
+const rootsInState = async ({ client, channel, state }) => (await pullChannel({ client, channel }))
+  .filter((message) => isGuideRoot({ message, channel }) && message.labels.state === state)
+
+// A tailnet client may post to `guide/*` at any time, so the claim does not hold the caps: a record
+// is posted only while its channel has room for its state, counted right before the post.
+const capAtPost = async ({ client, planned, caps, hash }) => {
+  const { channel, labels: { state } } = planned
+  const count = (await rootsInState({ client, channel, state })).length
+  const cap = caps[channel === globalChannel ? 'global' : 'project'][state]
+  if (count >= cap) throw new UsageError(`${channel} holds ${count} ${state} record(s), at its cap of ${cap}, before line ${planned.line} (${planned.rid}) is posted: retire records there, then run apply again to resume, or let go of the board with ${abandonLine(hash)}. This plan holds the board.`)
+}
+
+// After the last post: every channel and state the plan posted to must be within its cap on the
+// board as it is now, or the apply does not finish (a record that landed beside the plan's own).
+const capAfterPosts = async ({ client, records, caps, hash }) => {
+  for (const key of new Set(records.map(({ channel, labels }) => `${channel} ${labels.state}`))) {
+    const [channel, state] = key.split(' ')
+    const roots = await rootsInState({ client, channel, state })
+    const cap = caps[channel === globalChannel ? 'global' : 'project'][state]
+    if (roots.length <= cap) continue
+    const ours = new Set(records.filter((record) => record.channel === channel).map(({ rid }) => rid))
+    const named = roots.map(({ labels }) => `${labels.rid}${ours.has(labels.rid) ? ' (this plan)' : ''}`).join(', ')
+    throw new UsageError(`${channel} holds ${roots.length} ${state} record(s), over its cap of ${cap}: ${named}. Retire records there, then run apply again to finish, or let go of the board with ${abandonLine(hash)}. This plan holds the board.`)
+  }
+}
+
 // Posts each record the board lacks, under its rid as client ID. Board replays an older post this
 // profile made under that ID, and answers duplicate_id when another profile holds it: either way
 // the record is read back, and a rid no guidance record holds in its channel stops the apply.
-const postRecords = async ({ client, records }) => {
+const postRecords = async ({ client, records, caps, hash }) => {
   let posted = 0
   for (const planned of records) {
     const { channel, rid, text, labels } = planned
     const standing = await readGuideRecord({ client, channel, rid })
+    if (!standing) await capAtPost({ client, planned, caps, hash })
     const { record } = standing ? { record: standing } : await landingRecord({ client, entry: { channel, text, labels, profile: migrateProfile }, laneRefusal: () => null })
     if (!record) throw new SyncStop(`${rid} is held on the board by a post that is not a guidance record in ${channel}`)
     if (!carriesSources({ held: record, record: planned })) throw new SyncStop(`line ${planned.line}: ${rid} stands on the board without this plan's sources`)
@@ -4262,6 +4336,21 @@ const outcomeLines = (outcomes) => {
   ]
 }
 
+// A plan whose receipt is complete: a normal plan's records must stand with their sources, and a
+// late plan needs this machine's record that its posts landed (`appliedPath`).
+const alreadyApplied = ({ frozen, hash, board, config, env, out }) => {
+  if (frozen.kind === 'late' && !existsSync(appliedPath(env, hash))) {
+    throw new UsageError(`plan ${hash}'s receipt is complete, but this machine holds no record that apply posted its records: the board was released by hand before apply finished. Write the bundle's records that the board lacks to a new bundle file, and run devchat migrate plan --late on it: a file that differs from this plan's in any byte plans under a new hash. Nothing was applied.`)
+  }
+  const { records } = resolveApply({ frozen, board, config })
+  const missing = frozen.kind === 'late' ? [] : records.filter((record) => !standsOn(board)(record))
+  if (missing.length > 0) throw new UsageError(`plan ${hash} is complete on the board, but ${missing.length} of its record(s) no longer stand there, such as ${missing[0].rid}. Nothing was applied.`)
+  const [unmapped] = frozen.kind === 'late' ? [] : unmappedStanding({ records, board })
+  if (unmapped) throw new UsageError(`plan ${hash} is complete on the board, but ${unmappedReason(unmapped)} Nothing was applied.`)
+  out(`plan ${hash} is already applied: every record stands and its source list is complete. Nothing was applied.`)
+  return 0
+}
+
 const applySteps = async ({ hash, hostBin, env, out }) => {
   const config = readConfig(env)
   const frozen = readFrozenPlan({ env, hash, allowlist: config.allowlist })
@@ -4269,28 +4358,26 @@ const applySteps = async ({ hash, hostBin, env, out }) => {
   const channels = planChannels(frozen)
   const before = await readApplyBoard({ client, config, hash, channels })
   const first = resolveApply({ frozen, board: before, config })
-  if (isComplete({ frozen, board: before, list: first.list })) {
-    // A late plan resolves against the board as it is now, so after its apply its records read as
-    // mapped, and one it left on its machine may fit now: its receipt alone says it finished.
-    const missing = frozen.kind === 'late' ? [] : first.records.filter((record) => !standsOn(before)(record))
-    if (missing.length > 0) throw new UsageError(`plan ${hash} is complete on the board, but ${missing.length} of its record(s) no longer stand there, such as ${missing[0].rid}. Nothing was applied.`)
-    const [unmapped] = frozen.kind === 'late' ? [] : unmappedStanding({ records: first.records, board: before })
-    if (unmapped) throw new UsageError(`plan ${hash} is complete on the board, but ${unmappedReason(unmapped)} Nothing was applied.`)
-    out(`plan ${hash} is already applied: every record stands and its source list is complete. Nothing was applied.`)
-    return 0
-  }
+  if (isComplete({ frozen, board: before, list: first.list })) return alreadyApplied({ frozen, hash, board: before, config, env, out })
   boardRefusal({ resolved: first, board: before, config, outcome: 'Nothing was applied.' })
   runHost({ hostBin, action: 'claim', hash })
   const board = await readApplyBoard({ client, config, hash, channels })
-  // devchat-host writes the host's own board: this machine's board must now hold this plan's claim.
-  if (board.migrating !== hash) throw new UsageError(`devchat-host claimed a board, but ${config.boardUrl} does not show this plan's claim: point this machine at the host's board. Run apply again once it does.`)
+  if (board.migrating !== hash) {
+    // Another apply of this plan finished between the read above and the claim: devchat-host does
+    // not claim a plan whose receipt is complete.
+    if (isComplete({ frozen, board, list: resolveApply({ frozen, board, config }).list })) return alreadyApplied({ frozen, hash, board, config, env, out })
+    // devchat-host writes the host's own board: this machine's board must now hold this plan's claim.
+    throw new UsageError(`devchat-host claimed a board, but ${config.boardUrl} does not show this plan's claim: point this machine at the host's board. Run apply again once it does.`)
+  }
   const resolved = resolveApply({ frozen, board, config })
-  boardRefusal({ resolved, board, config, outcome: 'This plan holds the board: make room, then run apply again to resume.' })
+  boardRefusal({ resolved, board, config, outcome: `This plan holds the board: run apply again to resume once that is fixed, or let go of it with ${abandonLine(hash)}.` })
   const idsFile = join(plansDir(env), `${hash}.ids`)
   writeAtomic(idsFile, resolved.list.map((id) => `${id}
 `).join(''))
   runHost({ hostBin, action: 'sources', hash, file: idsFile })
-  const posted = await postRecords({ client, records: resolved.records })
+  const posted = await postRecords({ client, records: resolved.records, caps: config.caps, hash })
+  await capAfterPosts({ client, records: resolved.records, caps: config.caps, hash })
+  writeJsonAtomic(appliedPath(env, hash), { schema: 1, plan: hash, records: resolved.records.map(({ channel, rid }) => ({ channel, rid })), list: resolved.list })
   runHost({ hostBin, action: 'release', hash })
   out(`plan ${hash} applied: ${posted} record(s) posted, ${resolved.records.length - posted} already on the board, ${resolved.list.length} source(s) listed`)
   for (const line of outcomeLines(resolved.outcomes)) out(line)
@@ -4306,7 +4393,7 @@ const migrateApply = async ({ args, env, out }) => {
     return await applySteps({ hash: values.plan, hostBin: values['host-bin'] ?? 'devchat-host', env, out })
   } catch (error) {
     if (!(error instanceof SyncStop)) throw error
-    throw new UsageError(`${error.message}. If the board was claimed, run apply again to resume.`)
+    throw new UsageError(`${error.message}. If the board was claimed, run apply again to resume, or let go of it with ${abandonLine(values.plan)}.`)
   }
 }
 

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { board, type Board } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { claimMigration, parseSourceIds, postSources, releaseMigration, withHostLock } from '../src/host/migrate.ts'
+import { abandonMigration, claimMigration, parseSourceIds, postSources, releaseMigration, withHostLock } from '../src/host/migrate.ts'
 import { migrateSteps, renderScript } from '../src/host/script.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
@@ -223,10 +223,12 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     assert.equal(run(['release', '--plan', planG]).status, 0)
     assert.equal((await marker()).migrating, undefined)
 
-    // While another migrate write holds the host lock, the command waits for it.
+    // While another migrate write holds the host lock, the command waits for it. The plan never
+    // completed: a complete plan's claim claims nothing.
+    const fresh = '2'.repeat(64)
     let lockedClaim: Promise<unknown[]> = Promise.resolve([])
     await withHostLock(lock, async () => {
-      const waiting = spawn(process.execPath, [cli, 'migrate-board', 'claim', '--plan', planA, '--config', config, '--lock', lock], { env, stdio: 'ignore' })
+      const waiting = spawn(process.execPath, [cli, 'migrate-board', 'claim', '--plan', fresh, '--config', config, '--lock', lock], { env, stdio: 'ignore' })
       t.after(() => waiting.kill())
       lockedClaim = once(waiting, 'exit')
       await new Promise((resolve) => setTimeout(resolve, 1000))
@@ -234,7 +236,7 @@ test('migrate against vb serve: claim, sources, and release as the service accou
       assert.equal((await marker()).migrating, undefined)
     })
     assert.deepEqual(await lockedClaim, [0, null])
-    assert.equal((await marker()).migrating, planA)
+    assert.equal((await marker()).migrating, fresh)
   })
 })
 
@@ -476,4 +478,31 @@ test('release with migrating unset requires a receipt with listed=1 as well as d
   const owner = await migrateBoard(t)
   await owner.post('sys', { text: 'devchat migration receipt', labels: { kind: 'migration-receipt', plan: planA, sources: '0', digest: digestOf([]), done: '1' } })
   await assert.rejects(releaseMigration(owner, planA, silent), new RegExp(`plan ${planA} is not complete`))
+})
+
+test('claim does not claim a plan whose receipt is complete, and abandon lets go without completing it (M2 Critic round 1)', async (t) => {
+  const owner = await migrateBoard(t)
+  const migrating = async () => (await owner.posted('board')).labels.migrating
+  const receipt = async () => (await sysThreads(owner)).find(({ labels }) => labels.kind === 'migration-receipt' && labels.plan === planA)?.labels
+  await claimMigration(owner, planA, silent)
+  await postSources(owner, planA, [sources[0]!], silent)
+  const abandoned: string[] = []
+  await abandonMigration(owner, planA, (line) => abandoned.push(line))
+  assert.deepEqual(abandoned, [`applied: migrating unset on the board marker; plan ${planA} stays incomplete`])
+  assert.equal(await migrating(), undefined)
+  assert.equal((await receipt())?.done, undefined, 'abandon leaves the receipt incomplete')
+  await claimMigration(owner, planA, silent)
+  assert.equal(await migrating(), planA, 'an abandoned plan can claim the board again')
+  await releaseMigration(owner, planA, silent)
+  assert.equal((await receipt())?.done, '1')
+  const claimed: string[] = []
+  await claimMigration(owner, planA, (line) => claimed.push(line))
+  assert.deepEqual(claimed, [`unchanged: plan ${planA} is complete; the board marker is not claimed`])
+  assert.equal(await migrating(), undefined, 'a complete plan is not claimed again')
+  await claimMigration(owner, planB, silent)
+  await assert.rejects(abandonMigration(owner, planA, silent), new RegExp(`another plan holds the board: migrating=${planB}`))
+  await abandonMigration(owner, planB, silent)
+  const again: string[] = []
+  await abandonMigration(owner, planB, (line) => again.push(line))
+  assert.deepEqual(again, ['unchanged: migrating is unset'])
 })

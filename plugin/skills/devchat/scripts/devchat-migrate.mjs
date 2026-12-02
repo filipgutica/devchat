@@ -235,13 +235,14 @@ export const inHostIndex = (index) => {
  * The work path's first two steps (plan §4) over this machine's shared records: `indexed`, those
  * the host already holds (`onHost`), and `candidates`, every other one that passes the guard, the
  * work guard, and the term list over its text, subject, and triggers. With no usable term list
- * (`terms` null) no record is a candidate. Project records stay here.
+ * (`terms` null) no record is a candidate. Project records stay here. Only a `late` collect keeps
+ * an oversized record it holds out of `indexed`; a first collect places it as release 3 did.
  */
-export const workCandidates = ({ records, onHost, terms, guardReason }) => {
+export const workCandidates = ({ records, onHost, terms, guardReason, late = false }) => {
   const shared = records.filter((record) => record.scope === 'shared')
   const passes = (record) => terms !== null && !isTooLong(record) && laneTextRefusal({ strings: textStrings(record), terms, guardReason }) === null
   return {
-    indexed: shared.filter((record) => onHost(record) && !isTooLong(record)),
+    indexed: shared.filter((record) => onHost(record) && !(late && isTooLong(record))),
     candidates: shared.filter((record) => !onHost(record) && passes(record)),
   }
 }
@@ -611,8 +612,13 @@ export const boardIndexOf = ({ records, listed }) => ({
   standing: new Set(records.map(({ channel, rid }) => `${channel} ${rid}`)),
 })
 
-/** Whether the board already holds a shared record of this machine, for a work machine's late collect. */
-export const onBoard = (index) => (record) => index.mapped.has(record.id) || index.listed.has(record.id)
+/**
+ * Whether the board already holds a shared record of this machine, for a work machine's late
+ * collect: its ID on the source list, which only the service account writes, or its learning
+ * standing in `guide/global`. A `mig.<n>` label alone is no evidence: the tailnet login can write
+ * one on any guidance record, so a record it names still needs the user's approval.
+ */
+export const onBoard = (index) => (record) => index.listed.has(record.id)
   || index.standing.has(`${globalChannel} ${migratedRid({ scope: 'shared', subject: record.subject, text: record.text }).rid}`)
 
 /** H of a late plan: the SHA-256 of `[1, "late", <SHA-256 of the bundle file>]`. */

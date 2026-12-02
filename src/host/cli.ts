@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { exportBoard } from './export.ts'
 import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
-import { claimMigration, migrateActions, migrateLockFile, parseSourceIds, planHash, postSources, releaseMigration, withHostLock } from './migrate.ts'
+import { abandonMigration, claimMigration, migrateActions, migrateLockFile, parseSourceIds, planHash, postSources, releaseMigration, withHostLock } from './migrate.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
 import { installSteps, migrateSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
 import {
@@ -195,7 +195,7 @@ function migrate(args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     plan: { type: 'string' }, file: { type: 'string' }, 'dry-run': { type: 'boolean' },
   } })
-  if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, or release')
+  if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, release, or abandon')
   const action = z.enum(migrateActions).parse(positionals[0])
   const plan = planHash.parse(values.plan)
   if ((action === 'sources') !== (values.file !== undefined)) throw new Error('--file goes with sources, and only with it')
@@ -223,6 +223,7 @@ async function migrateBoard(args: string[]) {
   await withHostLock(values.lock ?? migrateLockFile, async () => {
     if (action === 'claim') await claimMigration(handle, plan, log)
     else if (action === 'release') await releaseMigration(handle, plan, log)
+    else if (action === 'abandon') await abandonMigration(handle, plan, log)
     else await postSources(handle, plan, sources, log)
   })
   return 0

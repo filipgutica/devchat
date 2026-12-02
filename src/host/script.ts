@@ -409,12 +409,13 @@ if [ -e ${stateDir} ]; then run rm -rf ${stateDir}; applied '${stateDir} removed
  * The root script `devchat-host migrate <action>` runs: one `sys` write as the service account, from
  * the root-owned install, through loopback. `sources` reads its source IDs on stdin.
  */
-export function migrateSteps({ action, plan }: { action: 'claim' | 'sources' | 'release'; plan: string }): Step[] {
+export function migrateSteps({ action, plan }: { action: 'claim' | 'sources' | 'release' | 'abandon'; plan: string }): Step[] {
   if (!/^[0-9a-f]{64}$/.test(plan)) throw new Error('A plan is its SHA-256 in lowercase hex')
   const titles = {
     claim: `Claim the board marker for plan ${plan} (migrating, as ${account})`,
     sources: `Post plan ${plan}'s source list in sys (as ${account})`,
     release: `Release the board marker from plan ${plan} (migrating, as ${account})`,
+    abandon: `Let go of the board marker for plan ${plan} without completing it (migrating, as ${account})`,
   }
   return [{
     title: titles[action],
