@@ -655,6 +655,46 @@ test('An event stream may end its lines with CR alone, or split a CRLF across wr
   }
 })
 
+test('Event streams: the media type in any case and exactly, a CRLF with an empty chunk in it, and only message events', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-sse-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const origin = 'http://127.0.0.1:1'
+  const tokenFile = join(dir, 't3.json')
+  await writeFile(tokenFile, JSON.stringify({ origin, access: 'auto', token: 'token-1', expiresAt: '2027-01-01T12:00:00.000Z' }), { mode: 0o600 })
+  // T3 as a script: initialize and its notification answer plainly; each ping answers as `ping` says.
+  let ping: (id: number) => { type: string; chunks: string[] } = () => ({ type: 'application/json', chunks: [] })
+  const post: NonNullable<Parameters<typeof createT3Mcp>[0]['post']> = async (_url, _headers, body) => {
+    const { id, method } = JSON.parse(body) as { id?: number; method: string }
+    const answer = method === 'ping' ? ping(id ?? 0)
+      : method === 'initialize' ? { type: 'application/json', chunks: [JSON.stringify({ jsonrpc: '2.0', id, result: {} })] }
+      : { type: 'application/json', chunks: [] }
+    const encoder = new TextEncoder()
+    const headers = (name: string) => (name === 'content-type' ? [answer.type] : name === 'mcp-session-id' ? ['session-1'] : [])
+    const reply = {
+      status: method === 'notifications/initialized' ? 202 : 200, headers, header: (name: string) => headers(name)[0],
+      body: (async function* () { for (const chunk of answer.chunks) yield encoder.encode(chunk) })(), close: () => {},
+    }
+    return reply
+  }
+  const client = createT3Mcp({ origin, access: 'auto', tokenFile, version: '0', post, now: () => new Date('2026-12-02T12:00:00Z') })
+  const answer = (id: number) => JSON.stringify({ jsonrpc: '2.0', id, result: {} })
+  const cases: [string, typeof ping][] = [
+    ['a plain stream, as a control', (id) => ({ type: 'text/event-stream', chunks: [`data: ${answer(id)}\n\n`] })],
+    ['the media type in another case, with a parameter', (id) => ({ type: 'Text/Event-Stream; charset=UTF-8', chunks: [`data: ${answer(id)}\n\n`] })],
+    ['another media type that starts the same, holding JSON', (id) => ({ type: 'text/event-streamx', chunks: [answer(id)] })],
+    // Two data lines, CRLF between them, with an empty chunk after the CR.
+    ['a CRLF split by an empty chunk', (id) => ({ type: 'text/event-stream', chunks: [`data: {"jsonrpc":"2.0",\r`, '', `\ndata: "id":${id},"result":{}}\r\n\r\n`] })],
+    // A refusal for the same id under another event type comes first: skipped.
+    ['another event type first', (id) => ({ type: 'text/event-stream', chunks: [`event: other\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601 } })}\n\nevent: message\ndata: ${answer(id)}\n\n`] })],
+  ]
+  const states: Record<string, string> = {}
+  for (const [name, script] of cases) {
+    ping = script
+    states[name] = (await client.status()).state
+  }
+  assert.deepEqual(states, Object.fromEntries(cases.map(([name]) => [name, 'connected'])))
+})
+
 test('An answer over the cap is refused, counted in bytes: an MCP answer over 4 MiB, as JSON or a stream, and an OAuth answer over 64 KiB', async (t) => {
   const { stub, client, tokenFile } = await startClient(t)
   stub.oauthPad = 65 * 1024

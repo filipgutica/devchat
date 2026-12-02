@@ -144,9 +144,12 @@ const refusedBeforeRunning = new Set([-32700, -32600, -32601, -32602])
 function eventStream() {
   let line = ''
   let data: string[] = []
+  let type = ''
   let afterCR = false
   return (chunk: string) => {
     const events: string[] = []
+    // A chunk that decoded to nothing, such as the first byte of a character, leaves a pending CR as it was.
+    if (chunk === '') return events
     let text = afterCR && chunk.startsWith('\n') ? chunk.slice(1) : chunk
     afterCR = text.endsWith('\r')
     for (let end = text.search(/[\r\n]/); end !== -1; end = text.search(/[\r\n]/)) {
@@ -154,11 +157,18 @@ function eventStream() {
       line = ''
       text = text.slice(text.startsWith('\r\n', end) ? end + 2 : end + 1)
       if (full === '') {
-        if (data.length > 0) events.push(data.join('\n'))
+        // Only a `message` event, named or not, carries JSON-RPC; another type is skipped.
+        if (data.length > 0 && (type === '' || type === 'message')) events.push(data.join('\n'))
         data = []
-      } else if (full === 'data' || full.startsWith('data:')) {
-        data.push(full.slice(full.startsWith('data: ') ? 6 : 5))
+        type = ''
+        continue
       }
+      const colon = full.indexOf(':')
+      if (colon === 0) continue
+      const field = colon === -1 ? full : full.slice(0, colon)
+      const value = colon === -1 ? '' : full.slice(full.startsWith(': ', colon) ? colon + 2 : colon + 1)
+      if (field === 'data') data.push(value)
+      else if (field === 'event') type = value
     }
     line += text
     return events
@@ -210,7 +220,10 @@ function rpcMessage(text: string, id: number) {
 async function readAnswer(answer: T3Answer, id: number) {
   const tooLarge = () => uncertain('T3 sent an answer too large to read')
   try {
-    if (!answer.headers('content-type')[0]?.startsWith('text/event-stream')) {
+    // The media type exactly, in any case, with any parameters: `text/event-stream; charset=utf-8`.
+    const types = answer.headers('content-type')
+    const media = types.length === 1 ? types[0]?.split(';', 1)[0]?.trim().toLowerCase() : undefined
+    if (media !== 'text/event-stream') {
       const message = rpcMessage(await readText(answer, maxAnswer, tooLarge), id)
       if (message) return message
       throw uncertain('T3 sent an answer devchat cannot read')
