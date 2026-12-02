@@ -30,7 +30,7 @@ test('/devchat.json keeps working across a board restart, which mints a new owne
 
   const before = await info()
   assert.deepEqual(JSON.parse(before), {
-    app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, contract: 2, t3: { state: 'off' }, push: { enabled: false },
+    app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, contract: 3, t3: { state: 'off' }, push: { enabled: false },
   })
   assert.doesNotMatch(before, new RegExp(server.ownerToken))
 

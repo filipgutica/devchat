@@ -120,7 +120,7 @@ Pickup scope: a root's `dest` when set, else its `repo`.
 
 ## `/devchat.json`
 
-The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the intent contract: 2 from release 2; a client queues a release 2 write only under 2 or more), `t3.state` (`off`, `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when connected), and `push.enabled`. `devchat-host verify` refuses any other field.
+The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the board contract: 2 from release 2, 3 from release 3; a client queues a release 2 write only under 2 or more, and a work-lane todo or any post or label write in `guide/*` only under 3), `t3.state` (`off`, `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when connected), and `push.enabled`. `devchat-host verify` refuses any other field.
 
 ## Test helpers
 
