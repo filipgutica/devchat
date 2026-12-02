@@ -63,6 +63,10 @@ async function startStub(t: TestContext) {
     archived: new Set<string>(),
     /** The next MCP request in a session gets this HTTP status and nothing else. */
     httpFail: 0,
+    /** The next answer in a session is this, built from the request's id and the real result. */
+    rawAnswer: undefined as ((id: unknown, result: unknown) => unknown) | undefined,
+    /** An event stream sends T3's own request, with the call's id, before the answer. */
+    serverRequestFirst: false,
     /** The next initialize names the session with these `mcp-session-id` values, each a session the stub then serves. */
     sessionIds: undefined as string[] | undefined,
     /**
@@ -188,13 +192,16 @@ async function startStub(t: TestContext) {
     const pad = stub.mcpPad
     stub.mcpPad = 0
     // A two-byte character: the cap counts bytes, which a count of characters would halve.
-    const answer = { jsonrpc: '2.0', id: message.id, result: pad ? { ...result as object, pad: '\u00e9'.repeat(pad / 2) } : result }
+    const raw = stub.rawAnswer
+    stub.rawAnswer = undefined
+    const answer = raw ? raw(message.id, result) : { jsonrpc: '2.0', id: message.id, result: pad ? { ...result as object, pad: '\u00e9'.repeat(pad / 2) } : result }
     if (stub.answer === 'json') return send(response, 200, answer)
     // An event stream: a notification first, then the answer, and the stream left open, as a server may.
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     const end = stub.lineEnd === 'cr' ? '\r' : stub.lineEnd === 'crlf-split' ? '\r\n' : '\n'
     const event = (data: unknown) => `event: message${end}data: ${JSON.stringify(data)}${end}${end}`
     const notification = { jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'working' } }
+    if (stub.serverRequestFirst) response.write(event({ jsonrpc: '2.0', id: message.id, method: 'sampling/createMessage', params: { messages: [] } }))
     if (stub.lineEnd !== 'crlf-split') {
       response.write(event(notification))
       response.write(event(answer))
@@ -360,6 +367,29 @@ test('An mcp-session-id sent twice, with a space or a character past ASCII, or o
   // A well-formed one is used.
   stub.sessionIds = ['S-1024'.padEnd(1024, '~')]
   await assert.rejects(client.read({ threadId: 'thread-1', limit: 1 }), (error) => error instanceof T3Error && error.message === 'T3 refused the call: the thread does not exist')
+})
+
+test('A JSON-RPC answer is only a message with no method and exactly one of result and error, with integer id and code', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const { threadId } = await client.launch({ title: 'one', projectId: 'p', model: 'claudeAgent/m', message: 'm', clientRequestId: 'a' })
+  const uncertainError = (error: unknown) => error instanceof T3Error && error.kind === 'uncertain'
+  // T3's own request on the stream, with the call's id: skipped, and the answer after it is read.
+  stub.answer = 'sse'
+  stub.serverRequestFirst = true
+  assert.equal((await client.read({ threadId, limit: 1 })).messages.length, 1)
+  stub.serverRequestFirst = false
+  stub.answer = 'json'
+  // Both a result and an error, neither, or a fractional id or code: no answer devchat reads.
+  for (const [name, raw] of [
+    ['result and error', (id: unknown, result: unknown) => ({ jsonrpc: '2.0', id, result, error: { code: -32601, message: 'no' } })],
+    ['neither', (id: unknown) => ({ jsonrpc: '2.0', id })],
+    ['a request', (id: unknown) => ({ jsonrpc: '2.0', id, method: 'ping', error: { code: -32601 } })],
+    ['a fractional code', (id: unknown) => ({ jsonrpc: '2.0', id, error: { code: -32601.5 } })],
+  ] as const) {
+    stub.rawAnswer = raw
+    await assert.rejects(client.read({ threadId, limit: 1 }), uncertainError, name)
+  }
 })
 
 test('An expired token or one for another origin or level is never sent; the reminder is due from 3 days before expiry', async (t) => {

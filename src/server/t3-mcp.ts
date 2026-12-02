@@ -168,7 +168,7 @@ function eventStream() {
 const maxAnswer = 4 * 1024 * 1024
 /** An OAuth answer is a small JSON object: anything larger is not one. */
 const maxOAuthAnswer = 64 * 1024
-const rpcAnswer = z.object({ jsonrpc: z.literal('2.0'), id: z.number(), result: z.unknown().optional(), error: z.object({ code: z.number() }).loose().optional() })
+const rpcAnswer = z.object({ jsonrpc: z.literal('2.0'), id: z.number().int(), result: z.unknown().optional(), error: z.object({ code: z.number().int() }).loose().optional() })
 
 /** Each chunk of `answer`'s body, in order, while the bytes so far stay within `cap`; `tooLarge` past it. */
 async function* capped(answer: T3Answer, cap: number, tooLarge: () => Error) {
@@ -187,14 +187,20 @@ async function readText(answer: T3Answer, cap: number, tooLarge: () => Error) {
   return Buffer.concat(chunks).toString('utf8')
 }
 
-/** The JSON-RPC answer with `id` in `text`, or none. */
+/**
+ * The JSON-RPC answer with `id` in `text`, or none. A message with `method` is T3's own request or
+ * notification, whatever its id, and an answer holds exactly one of `result` and `error`.
+ */
 function rpcMessage(text: string, id: number) {
+  let value: unknown
   try {
-    const message = rpcAnswer.safeParse(JSON.parse(text))
-    return message.success && message.data.id === id ? message.data : undefined
+    value = JSON.parse(text)
   } catch {
     return undefined
   }
+  if (typeof value !== 'object' || value === null || 'method' in value || ('result' in value) === ('error' in value)) return undefined
+  const message = rpcAnswer.safeParse(value)
+  return message.success && message.data.id === id ? message.data : undefined
 }
 
 /**
