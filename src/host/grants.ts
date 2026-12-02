@@ -123,7 +123,7 @@ async function ensureBoardMarker(handle: Board, log: Log) {
   }
 }
 
-async function serviceAccount(handle: Board) {
+export async function serviceAccount(handle: Board) {
   const { principal } = await handle.me()
   if (!principal.startsWith('local:user:')) throw new Error(`board setup needs the loopback owner, not ${principal}`)
   return principal.slice('local:user:'.length)
