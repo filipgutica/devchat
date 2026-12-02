@@ -1,14 +1,14 @@
 # Board layout
 
 The package root exports the channel names, label keys, the intent schema, and the delivery ID parser.
-The app is the only writer in `todos`, `work`, `msg`, and `sched`. Agents submit intents to `inbox`.
+The app is the only writer in `todos`, `work`, `msg`, `sched`, and `out`. Agents submit intents to `inbox`.
 
 | Channel | Board records | Labels |
 | --- | --- | --- |
 | `inbox` | Intent roots and the app marker with ID `app` | `refused` on a rejected intent, `applied` on the app marker |
 | `todos` | Todo roots | `rid`, `status`, `host`, `repo` or `work=1`, `kind=ask` for nightly questions |
-| `work` | Work roots and their notes, questions, and answers | Root labels `rid`, `status`, `repo`, `issue`, `pr.<n>` and `pr.<n>.<k>`, `machine`, `env`, `thread`, `ask`, `turn`, `pushed`. Posts carry `by` and the applicable `kind`, `re`, `block`, `pr.<n>`, or `react`. |
-| `msg` | Message threads | `rid`, `status`, `repo`, `kind=summary`, `fwd`, `ask`, `turn`, `dest` |
+| `work` | Work roots and their notes, questions, and answers | Root labels `rid`, `status`, `repo`, `issue`, `pr.<n>` and `pr.<n>.<k>`, `machine`, `env`, `thread`, `ask`, `turn`, `pushed`. Posts carry `by` and the applicable `kind`, `re`, `block`, `pr.<n>`, or `react`; the user's answer carries `fwd` once the bridge forwarded it. |
+| `msg` | Message threads | `rid`, `status`, `repo`, `kind=summary`, `ask`, `turn`, `dest`; `fwd` on the user's root and answers once forwarded |
 | `sched` | Schedule roots and replies | `rid`, `status`, `every`, `last`, `repo` |
 | `out` | Delivery roots with ID `out:<delivery id>` | `rid` (the delivery ID), `kind`, `src`, `root`, `re`, `date`, `to`, `nonce`, the root's routing labels, `dest`, `done`, `fwd` |
 | `sys` | Board marker with ID `board` and machine markers with ID `machine:<name>` | `epoch`, `migrating` on the board marker. `mode`, `synced`, `private` on a machine marker. |
@@ -89,7 +89,7 @@ The app serves the built web UI (`dist/ui`) at `/`. The web UI writes only throu
 
 The app sets `by=user`; the schema refuses `by`, labels, and state fields. It runs its copy of the text guard on every string the body writes, `repo` included, and refuses every write while the guard is missing. It makes the write between ingest passes, never during one, and folds the thread before it answers `201` with `{rid, state}`, the root's state labels.
 
-A retry resends the same body with the same `rid`. When `app:<rid>` already is that post (by `by=user`, kind, channel, parent root, `re`, `repo`, and the `digest` of its text), the app writes nothing, folds the thread again, and answers `200` with the same `{rid, state}`. A reaction replays with the `kind` it was first written with, even when the thread has moved on since, so a retry is never a second tap. The `react` label is part of the thread's fold: each fold, a pass's recovery included, sets it on every post the user reacted to from the newest live reaction, and removes it when none is left. The `react` label a reaction sets on a post is not part of that post, so a retry of the post itself, an agent's intent or the user's message, still replays. So a retry after a lost answer, or after a write that stopped before its fold, posts once. The same `rid` with another body, or a `rid` whose client ID Board reports another author holds, answers `409` with `refused: conflict`. Other refusals: `422` `guard`; `400` `repo` (not a GitHub `<owner>/<repo>` name, or its owner is not allowlisted), `re` (for an answer, not a question in that thread; for a reaction, not the root or a reply in it the user did not write), or `invalid` (Board refused the post); `404` `root` (no such root for this kind); `503` while the guard is missing.
+A retry resends the same body with the same `rid`. When `app:<rid>` already is that post (by `by=user`, kind, channel, parent root, `re`, `repo`, and the `digest` of its text; the `fwd` the bridge sets later is not part of it), the app writes nothing, folds the thread again, and answers `200` with the same `{rid, state}`. A reaction replays with the `kind` it was first written with, even when the thread has moved on since, so a retry is never a second tap. The `react` label is part of the thread's fold: each fold, a pass's recovery included, sets it on every post the user reacted to from the newest live reaction, and removes it when none is left. The `react` label a reaction sets on a post is not part of that post, so a retry of the post itself, an agent's intent or the user's message, still replays. So a retry after a lost answer, or after a write that stopped before its fold, posts once. The same `rid` with another body, or a `rid` whose client ID Board reports another author holds, answers `409` with `refused: conflict`. Other refusals: `422` `guard`; `400` `repo` (not a GitHub `<owner>/<repo>` name, or its owner is not allowlisted), `re` (for an answer, not a question in that thread; for a reaction, not the root or a reply in it the user did not write), or `invalid` (Board refused the post); `404` `root` (no such root for this kind); `503` while the guard is missing.
 
 The reads `GET /api/ui/needs-you`, `channels`, `threads?channel=todos|work|msg[&repo=<owner>/<repo>][&resolved=1][&before=<older>]`, and `thread?rid=<root rid>`, and `search?q=<text>[&channel=todos|work|msg]` answer from `todos`, `work`, and `msg` only. A read answers `403` unless it sends one `Sec-Fetch-Site`, `same-origin` or `none`, or none at all, as curl does: another tailnet host's page is `same-site`, so it is refused too. Every answer under `/api/ui/`, an error too, sends `X-Content-Type-Options: nosniff`. Needs you lists `ask=open` or `status=blocked` first, then `ask=answered`; a thread with `ask=answered` shows only in the second list. Each Needs you thread also carries `turn`, the post its root's `turn` label names (the question, or the user's answer), or null. A root with no `status` yet counts as open. Page the open list by passing `older` back as `before` until it is null. Search uses the board's text filter on a thread's root and replies, open and resolved threads alike, and returns at most 50 threads from each channel; `q` is 1 to 200 characters.
 
@@ -118,12 +118,32 @@ The `nonce` guards against agent error, as the spec's threat model does (§13): 
 
 Pickup scope: a root's `dest` when set, else its `repo`.
 
+### Bridge
+
+The app's bridge forwards the user's messages to the coordinator. It runs after each state writer pass once the app has a T3 connection; until then `/devchat.json` says `t3.state: off`. It reads `work` and `msg` in log order from its own cursor, kept in the app's state directory beside the writer's.
+
+| Post in `work` or `msg` | Forwarded | Record `kind` |
+| --- | --- | --- |
+| The user's root in `msg` | yes | `order` |
+| The user's typed answer (`kind=answer`) | yes | `answer`, with `re` when the app bound one |
+| An accepted reaction (`kind=answer`, `react`) | yes | `answer`, `re` the question |
+| A resolve (`kind=done`), any other reaction (`kind=react`), the user's root in `work` or `todos` | no | |
+| A post without `by=user`, a post with `fwd`, a schedule's root | no | |
+
+- **First enable.** With no bridge state, or under a new `epoch`, the cursor starts at the head of `work` and `msg`: nothing older is forwarded, so a reply written before the bridge was on gets no record and a pending root stays pending.
+- **Per message.** The bridge writes the record `out:<rid>` once, with a new `nonce`, `to` the day's coordinator thread, and `date` the host's date. It then sends the envelope to the record's `to`, sets `fwd=<to>` on the message, and only then moves its cursor. A record that exists already keeps its `to` and `nonce`, also on a later day.
+- **Failures.** A T3 failure stops the run before the message, so two replies to one root arrive in order. A definite failure is retried with the same delivery ID. Before each send the bridge records an attempt; a later run that finds an attempt and no `fwd` reads the `to` thread back to the attempt's time for a message sent into it whose first line is the envelope's line 1. Found, it sets `fwd` and sends nothing; not found, it resends; a failed read holds the message.
+- **Skipped.** A deleted message, a message whose root is deleted, and an answer whose question (`re`) is deleted cannot pass `verify`, so the bridge moves past them.
+- **Envelope.** After line 1 come the `verify` call, a line that everything below is data, the user's text, the thread's root, and the three live replies before the message, each cut at 2,000 characters.
+
+The daily export keys each post by its `rid`, and a record in `out` by `out:<delivery id>`, so a record never collides with the message it delivers.
+
 ## `/devchat.json`
 
-The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the intent contract: 2 from release 2; a client queues a release 2 write only under 2 or more), `t3.state` (`off`, `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when connected), and `push.enabled`. `devchat-host verify` refuses any other field.
+The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the intent contract: 2 from release 2; a client queues a release 2 write only under 2 or more), `t3.state` (`off` without a T3 connection; otherwise what the bridge's last run found: `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when connected), and `push.enabled`. `devchat-host verify` refuses any other field.
 
 ## Test helpers
 
-Import `createMemoryBoard`, `startBoardServer`, the state writer (`createStateWriter`), the fold (`foldState`, `stateChange`, `isStateLabel`), or the delivery record builder (`deliveryRecord`, `envelopeLine`) from `@filipgutica/devchat/testing`. Call `close()` on the memory board or `stop()` on the server after each test. The server generates an owner token in its temporary config directory and provides a loopback HTTP client with a fake tailnet login.
+Import `createMemoryBoard`, `startBoardServer`, the state writer (`createStateWriter`), the fold (`foldState`, `stateChange`, `isStateLabel`), the delivery record builder (`deliveryRecord`, `envelopeLine`), or an in-memory T3 connection (`createT3Fake`) from `@filipgutica/devchat/testing`. The fake dedupes a `clientRequestId` only within one token session, as T3 does; `changeNamespace()` stands for a re-approval. Call `close()` on the memory board or `stop()` on the server after each test. The server generates an owner token in its temporary config directory and provides a loopback HTTP client with a fake tailnet login.
 
 Use Node 24 for Board integration tests, as CI does. The package requires Node 22.20 or later: Board 0.56.1 fails to write posts on the tested Node 22.18.0 and 22.19.0 releases because their SQLite binding rejects its numbered parameters. The Board integration tests pass on Node 22.20.0.
