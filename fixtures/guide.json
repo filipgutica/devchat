@@ -540,280 +540,375 @@
     }
   ],
   "lifecycle": {
-    "steps": [
+    "sequences": [
       {
-        "name": "promote: candidate to active, act 1",
-        "transition": "promote",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "candidate",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1"
-        },
-        "change": {
-          "set": {
-            "state": "active",
-            "act": "1"
-          },
-          "if": {
+        "name": "one record through every step",
+        "record": {
+          "channel": "guide/global",
+          "id": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
             "state": "candidate",
-            "act": null
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-12-01",
+            "trigger.pre-commit": "1"
           }
         },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "1"
-        }
-      },
-      {
-        "name": "retire: active to withdrawn, act 2",
-        "transition": "retire",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "1"
-        },
-        "change": {
-          "set": {
-            "state": "withdrawn",
-            "act": "2"
+        "steps": [
+          {
+            "name": "promote: candidate to active, act 1",
+            "transition": "promote",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "candidate",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "1"
+              },
+              "if": {
+                "state": "candidate",
+                "act": null
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "1"
+            }
           },
-          "if": {
-            "state": "active",
-            "act": "1"
-          }
-        },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "withdrawn",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "2"
-        }
-      },
-      {
-        "name": "undo: withdrawn back to active, act 3",
-        "transition": "undo",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "withdrawn",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "2"
-        },
-        "change": {
-          "set": {
-            "state": "active",
-            "act": "3"
+          {
+            "name": "retire: active to withdrawn, act 2",
+            "transition": "retire",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "1"
+            },
+            "change": {
+              "set": {
+                "state": "withdrawn",
+                "act": "2"
+              },
+              "if": {
+                "state": "active",
+                "act": "1"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "withdrawn",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "2"
+            }
           },
-          "if": {
-            "state": "withdrawn",
-            "act": "2"
-          }
-        },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "3"
-        }
-      },
-      {
-        "name": "pin: no act change, no condition",
-        "transition": "pin",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "3"
-        },
-        "change": {
-          "set": {
-            "pin": "1"
-          }
-        },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "3",
-          "pin": "1"
-        }
-      },
-      {
-        "name": "supersede: active to superseded by the replacement, act 4",
-        "transition": "supersede",
-        "replacement": "g-cdcb9ab137583cbf17fca00263e421b0",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "3",
-          "pin": "1"
-        },
-        "change": {
-          "set": {
-            "state": "superseded",
-            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
-            "act": "4"
+          {
+            "name": "undo: withdrawn back to active, act 3",
+            "transition": "undo",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "withdrawn",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "2"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "3"
+              },
+              "if": {
+                "state": "withdrawn",
+                "act": "2"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3"
+            }
           },
-          "if": {
-            "state": "active",
-            "act": "3"
-          }
-        },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "superseded",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "4",
-          "pin": "1",
-          "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
-        }
-      },
-      {
-        "name": "undo: superseded back to active, superseded-by unset, act 5",
-        "transition": "undo",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "superseded",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "4",
-          "pin": "1",
-          "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
-        },
-        "change": {
-          "set": {
-            "state": "active",
-            "act": "5"
+          {
+            "name": "pin: no act change, no condition",
+            "transition": "pin",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3"
+            },
+            "change": {
+              "set": {
+                "pin": "1"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3",
+              "pin": "1"
+            }
           },
-          "unset": [
-            "superseded-by"
-          ],
-          "if": {
-            "state": "superseded",
-            "act": "4"
-          }
-        },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "5",
-          "pin": "1"
-        }
-      },
-      {
-        "name": "unpin",
-        "transition": "unpin",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "5",
-          "pin": "1"
-        },
-        "change": {
-          "unset": [
-            "pin"
-          ]
-        },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "5"
-        }
-      },
-      {
-        "name": "retire a pinned record: act 6",
-        "transition": "retire",
-        "before": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "active",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "5"
-        },
-        "change": {
-          "set": {
-            "state": "withdrawn",
-            "act": "6"
+          {
+            "name": "supersede: active to superseded by the replacement, act 4",
+            "transition": "supersede",
+            "replacement": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3",
+              "pin": "1"
+            },
+            "change": {
+              "set": {
+                "state": "superseded",
+                "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+                "act": "4"
+              },
+              "if": {
+                "state": "active",
+                "act": "3"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "superseded",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "4",
+              "pin": "1",
+              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+            }
           },
-          "if": {
-            "state": "active",
-            "act": "5"
+          {
+            "name": "undo: superseded back to active, superseded-by unset, act 5",
+            "transition": "undo",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "superseded",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "4",
+              "pin": "1",
+              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "5"
+              },
+              "unset": [
+                "superseded-by"
+              ],
+              "if": {
+                "state": "superseded",
+                "act": "4"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5",
+              "pin": "1"
+            }
+          },
+          {
+            "name": "unpin",
+            "transition": "unpin",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5",
+              "pin": "1"
+            },
+            "change": {
+              "unset": [
+                "pin"
+              ]
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5"
+            }
+          },
+          {
+            "name": "retire a pinned record: act 6",
+            "transition": "retire",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5"
+            },
+            "change": {
+              "set": {
+                "state": "withdrawn",
+                "act": "6"
+              },
+              "if": {
+                "state": "active",
+                "act": "5"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "withdrawn",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "6"
+            }
+          }
+        ]
+      },
+      {
+        "name": "a candidate retired, then undone: active, act raised",
+        "record": {
+          "channel": "guide/global",
+          "id": "g-af5a190f425132d6ad5c53774486e4f8",
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+            "state": "candidate",
+            "subject": "commit-messages",
+            "origin": "inferred",
+            "created": "2026-12-01"
           }
         },
-        "after": {
-          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
-          "state": "withdrawn",
-          "subject": "pr-review",
-          "origin": "inferred",
-          "generic": "1",
-          "created": "2026-12-01",
-          "trigger.pre-commit": "1",
-          "act": "6"
-        }
+        "steps": [
+          {
+            "name": "retire a candidate: withdrawn, act 1",
+            "transition": "retire",
+            "before": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "candidate",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01"
+            },
+            "change": {
+              "set": {
+                "state": "withdrawn",
+                "act": "1"
+              },
+              "if": {
+                "state": "candidate",
+                "act": null
+              }
+            },
+            "after": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "withdrawn",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "act": "1"
+            }
+          },
+          {
+            "name": "undo: back to active, not candidate, act 2",
+            "transition": "undo",
+            "before": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "withdrawn",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "act": "1"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "2"
+              },
+              "if": {
+                "state": "withdrawn",
+                "act": "1"
+              }
+            },
+            "after": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "active",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "act": "2"
+            }
+          }
+        ]
       }
     ],
     "races": [

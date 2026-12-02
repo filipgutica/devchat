@@ -67,9 +67,13 @@ const fixture = z.strictObject({
   sources: z.array(z.strictObject({ name: z.string(), source, src: z.string(), counts: z.enum(['0', '1']) })),
   observations: z.array(z.strictObject({ name: z.string(), rid: z.string(), signal: z.enum(['support', 'miss']), src: z.string(), id: z.string() })),
   lifecycle: z.strictObject({
-    steps: z.array(z.strictObject({
-      name: z.string(), transition: z.union([lifecycleName, z.enum(['pin', 'unpin'])]), replacement: z.string().optional(),
-      before: labels, change, after: labels,
+    sequences: z.array(z.strictObject({
+      name: z.string(),
+      record: post,
+      steps: z.array(z.strictObject({
+        name: z.string(), transition: z.union([lifecycleName, z.enum(['pin', 'unpin'])]), replacement: z.string().optional(),
+        before: labels, change, after: labels,
+      })),
     })),
     races: z.array(z.strictObject({
       name: z.string(), record: post,
@@ -145,7 +149,7 @@ for (const c of fixture.observations) {
 }
 
 test('guide.json lifecycle: each label write is the one the code gives, and a refused step gives none', () => {
-  for (const step of fixture.lifecycle.steps) {
+  for (const step of fixture.lifecycle.sequences.flatMap(({ steps }) => steps)) {
     const before = guideRecordLabels.parse(step.before)
     const expected = step.transition === 'pin' ? pinChange(true)
       : step.transition === 'unpin' ? pinChange(false)
@@ -180,7 +184,6 @@ test('guide.json lifecycle on a real board, as the tailnet login: promote, retir
   const created = await request('/messages', { method: 'POST', body: { channel: root.channel, id: root.id, text: root.text, labels: root.labels } })
   assert.equal(created.status, 201, created.body)
   const { id } = message.parse(JSON.parse(created.body)).message
-  const labelsNow = async () => (await board().thread(id)).message.labels
   // The observation's derived ID makes a repeat a replay: one reply, however often it is posted.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const reply = await request('/messages', { method: 'POST', body: { re: id, ...observation.post } })
@@ -188,21 +191,29 @@ test('guide.json lifecycle on a real board, as the tailnet login: promote, retir
   }
   assert.equal((await board().thread(id)).replies.length, 1)
 
-  for (const step of fixture.lifecycle.steps) {
-    assert.deepEqual(await labelsNow(), step.before, step.name)
-    const write = await request(`/messages/${id}/labels`, { method: 'POST', body: step.change })
-    assert.equal(write.status, 200, `${step.name}: ${write.body}`)
-    assert.deepEqual(await labelsNow(), step.after, step.name)
-    if (step.change.if === undefined) {
-      assert.equal(step.after.act, step.before.act, `${step.name}: a pin leaves act`)
-      continue
+  for (const sequence of fixture.lifecycle.sequences) {
+    // The first sequence's record is the capture above: posting it again replays it.
+    const posted = await request('/messages', { method: 'POST', body: { channel: sequence.record.channel, id: sequence.record.id, text: sequence.record.text, labels: sequence.record.labels } })
+    assert.ok(posted.status === 200 || posted.status === 201, posted.body)
+    const recordId = message.parse(JSON.parse(posted.body)).message.id
+    const current = async () => (await board().thread(recordId)).message.labels
+    assert.deepEqual(await current(), sequence.record.labels, sequence.name)
+    for (const step of sequence.steps) {
+      assert.deepEqual(await current(), step.before, step.name)
+      const write = await request(`/messages/${recordId}/labels`, { method: 'POST', body: step.change })
+      assert.equal(write.status, 200, `${step.name}: ${write.body}`)
+      assert.deepEqual(await current(), step.after, step.name)
+      if (step.change.if === undefined) {
+        assert.equal(step.after.act, step.before.act, `${step.name}: a pin leaves act`)
+        continue
+      }
+      assert.equal(Number(step.after.act), Number(step.before.act ?? '0') + 1, `${step.name}: act is raised by one`)
+      // The same write again holds on the state and act it read, which are gone: 409, nothing changes.
+      const stale = await request(`/messages/${recordId}/labels`, { method: 'POST', body: step.change })
+      assert.equal(stale.status, 409, `${step.name}: ${stale.body}`)
+      assert.match(stale.body, /label_conflict/)
+      assert.deepEqual(await current(), step.after, step.name)
     }
-    assert.equal(Number(step.after.act), Number(step.before.act ?? '0') + 1, `${step.name}: act is raised by one`)
-    // The same write again holds on the state and act it read, which are gone: 409, nothing changes.
-    const stale = await request(`/messages/${id}/labels`, { method: 'POST', body: step.change })
-    assert.equal(stale.status, 409, `${step.name}: ${stale.body}`)
-    assert.match(stale.body, /label_conflict/)
-    assert.deepEqual(await labelsNow(), step.after, step.name)
   }
 
   // Two writers read the same record: the first write lands, the stale one answers 409 and changes nothing.
