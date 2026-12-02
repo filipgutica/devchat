@@ -1,7 +1,7 @@
 import type { MessageView } from '@vercel/board'
 import type { Locator, Page } from '@playwright/test'
 import type { UiHost } from '../../scripts/ui-host.ts'
-import { agent, expect, open, test } from './fixtures.ts'
+import { agent, expect, open, takeHostDown, test } from './fixtures.ts'
 
 /** Thread or message rows, excluding day dividers. */
 const rows = (page: Page, list: string) => page.getByRole('list', { name: list, exact: true }).locator(':scope > li:not(.day)')
@@ -930,7 +930,7 @@ test('The page polls every 15 s; offline it says so, keeps what it shows, and di
   await expect(rows(page, 'Open todos in #global')).toHaveCount(2)
 
   await composer(page, 'New todo in #global').fill('Draft while offline.')
-  host.setReachable(false)
+  await takeHostDown(page, host)
   await page.clock.runFor(15_000)
   await expect(page.getByRole('status').filter({ hasText: "Offline: devchat can't be reached." })).toBeVisible()
   await expect(rows(page, 'Open todos in #global')).toHaveCount(2)
@@ -990,7 +990,7 @@ test('On a phone the offline notice shows over an open thread, and Resolve is di
   await open(page, host, '#/global?thread=todo-1')
   const pane = page.getByRole('complementary', { name: /Thread/ })
   await expect(pane.getByRole('button', { name: 'Resolve' })).toBeEnabled()
-  host.setReachable(false)
+  await takeHostDown(page, host)
   await page.clock.runFor(15_000)
   await expect(page.getByRole('status').filter({ hasText: "Offline: devchat can't be reached." })).toBeVisible()
   await expect(pane.getByRole('button', { name: 'Resolve' })).toBeDisabled()
@@ -1077,8 +1077,7 @@ test('Offline quick answers are disabled and Reply stays available', async ({ pa
   await open(page, host)
   const yes = page.getByRole('button', { name: /^Yes: Should the composer/ })
   await expect(yes).toBeEnabled()
-  await page.evaluate(() => document.fonts.ready)
-  host.setReachable(false)
+  await takeHostDown(page, host)
   await page.clock.runFor(15_000)
   await expect(page.getByRole('status').filter({ hasText: /^Offline/ })).toBeVisible()
   await expect(yes).toBeDisabled()
