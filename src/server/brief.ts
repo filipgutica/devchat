@@ -84,32 +84,33 @@ export const briefListLimit = 50
 
 /** What `redactRepos` writes in place of a repo whose owner is off the allowlist. */
 export const anotherRepo = '[another repo]'
-/** Pairs in GitHub's name syntax that prose uses; compared ignoring case. */
-const prosePairs = new Set(['and/or', 'either/or', 'yes/no', 'on/off', 'true/false', 'read/write', 'input/output', 'i/o', 'client/server', 'csv/json', 'json/csv', 'tcp/ip'])
-/** A GitHub URL to a repo, with or without its scheme, its path, and a query or fragment up to the next space. */
-const githubUrl = /(?<![\w.-])(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:\/[\w.~%+\/-]*)?(?:[?#]\S*)?/giu
-/** A bare `<owner>/<repo>` that no path segment or name character runs into on either side. */
-const bareRepo = /(?<![\w.\/@-])([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)(?![\w.\/-])/gu
-/** Punctuation that ends a sentence or closes a bracket after a name, kept outside the replacement. */
-const trailing = /[.,;:!?'")\]}]+$/u
+/**
+ * A run of text a path can fill: an optional scheme, then no space and none of the characters that
+ * end a URL's path or wrap it in prose. A query, a fragment, and a URL in either are runs of their own.
+ */
+const pathRun = /(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^\s?#:=&()<>[\]{}"'`,;|\\]+/gu
+/**
+ * A run's path: what leads it (characters no name starts with), then an optional scheme and dotted
+ * host, then the leading `<owner>/<repo>` and the rest of the run.
+ */
+const leadingRepo = /^([^A-Za-z0-9]*)((?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?(?:[\w-]+(?:\.[\w-]+)+\/)?([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+).*)$/u
+/** Punctuation after a path that ends a sentence or closes a quote, kept outside the replacement. */
+const trailing = /[^\w\/-]+$/u
 
 /**
- * `text` with every repo whose owner is off the allowlist replaced by `[another repo]` (R14): a
- * GitHub URL to it, whole, and a bare `<owner>/<repo>` in GitHub's name syntax, ignoring case.
- * Punctuation after a name stays. Not a repo: a pair `prosePairs` lists, two numbers (`12/02`), an
- * npm scope (`@owner/name`), and a path of three or more segments. It catches repo names, never a
- * company or project named in prose.
+ * `text` with every path that names a repo whose owner is off the allowlist replaced, whole, by
+ * `[another repo]` (R14). A path names the repo of its leading `<owner>/<repo>` in GitHub's name
+ * syntax, ignoring case: a bare pair, a longer repo path, or a URL on any host. What leads the path
+ * and the punctuation after it stay. It fails closed: any pair in GitHub's name syntax is a repo, so
+ * prose such as `and/or`, a date such as `12/02`, a file path, and a link with two or more path
+ * segments to another site are replaced too when their first segment is not an allowlisted owner.
  */
 export function redactRepos(text: string, allowlist: readonly string[]) {
-  const replace = (match: string, check: (name: string) => boolean) => {
-    const end = trailing.exec(match)?.[0] ?? ''
-    const name = match.slice(0, match.length - end.length)
-    return check(name) ? `${anotherRepo}${end}` : match
-  }
-  return text
-    .replace(githubUrl, (match: string, owner: string, repo: string) => replace(match, () => !isAllowlisted(`${owner}/${repo.replace(trailing, '')}`, allowlist)))
-    .replace(bareRepo, (match: string) => replace(match, (name) => isGithubRepo(name) && !isAllowlisted(name, allowlist)
-      && !prosePairs.has(name.toLowerCase()) && !/^\d+\/\d+$/u.test(name)))
+  return text.replace(pathRun, (run) => {
+    const end = trailing.exec(run)?.[0] ?? ''
+    const [, lead = '', , repo = ''] = leadingRepo.exec(run.slice(0, run.length - end.length)) ?? []
+    return isGithubRepo(repo) && !isAllowlisted(repo, allowlist) ? `${lead}${anotherRepo}${end}` : run
+  })
 }
 
 const itemLine = ({ rid, channel, repo, dest, machine, state, days }: BriefItem) =>

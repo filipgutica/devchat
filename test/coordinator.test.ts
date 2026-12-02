@@ -757,11 +757,12 @@ test('The brief: the fixed rules, then state from labels alone that names no rep
 })
 
 /**
- * Repo names in the text the app puts into the brief's state and the summary state: each form names
- * `other/secret`, whose owner is off the allowlist, and comes out as `[another repo]`, with the
- * punctuation around it kept. An allowlisted name, prose with a slash, a pair of numbers, and a path
- * of three or more segments stay as they are. The boundary the rule draws, both ways: a two-segment
- * path reads as a repo, and a bare repo path with no domain (`other/secret/pull/3`) is kept.
+ * Repo names in the text the app puts into the brief's state and the summary state. Every path whose
+ * leading `<owner>/<repo>` has an owner off the allowlist comes out as `[another repo]`, whole, with
+ * the punctuation around it kept: a repo path of any length, a URL on any host, and a URL in another
+ * URL's query or fragment. The rule fails closed, so a pair that only reads as prose or a date, a
+ * file path, and a link to another site are replaced too: each is a valid GitHub name. Allowlisted
+ * names and text with no `<owner>/<repo>` stay as they are.
  */
 const redacted = [
   ['https://github.com/other/secret/pull/3', '[another repo]'],
@@ -773,9 +774,24 @@ const redacted = [
   ['other/secret,', '[another repo],'],
   ['(other/secret)', '([another repo])'],
   ['(https://github.com/other/secret).', '([another repo]).'],
+  ['other/secret/', '[another repo]'],
+  ['other/secret/pull/3', '[another repo]'],
+  ['https://github.com/example/project#https://github.com/other/secret', 'https://github.com/example/project#[another repo]'],
+  ['https://github.com/example/project?from=other/secret', 'https://github.com/example/project?from=[another repo]'],
+  ['example/project/https://github.com/other/secret', 'example/project/https://[another repo]'],
+  ['api.github.com/repos/other/secret', '[another repo]'],
+  ['raw.githubusercontent.com/other/secret/main/README.md', '[another repo]'],
+  ['git@github.com:other/secret.git', 'git@github.com:[another repo]'],
+  ['@other/secret', '@[another repo]'],
+  ['client/server', '[another repo]'],
+  ['and/or', '[another repo]'],
+  ['CSV/JSON', '[another repo]'],
+  ['12/02', '[another repo]'],
   ['docs/layout.md', '[another repo]'],
+  ['src/server/brief.ts', '[another repo]'],
+  ['nodejs.org/api/fs.html', '[another repo]'],
 ] as const
-const kept = ['example/project', 'Example/Project.', 'https://github.com/example/project/pull/3', 'and/or', 'CSV/JSON', '12/02', 'src/server/brief.ts', 'other/secret/pull/3', '@other/secret']
+const kept = ['example/project', 'Example/Project.', 'example/project/', 'https://github.com/example/project/pull/3', 'github.com/example/project', 'example.com/guide', 'user@example.com', 'v1.2']
 
 test('The brief\'s state and the summary state name no repo off the allowlist, in any form, and keep allowlisted names and prose', () => {
   const item = (machine: string): BriefItem => ({ rid: 'work-1', channel: 'work', repo: 'example/project', machine, state: 'question open', days: 0 })
