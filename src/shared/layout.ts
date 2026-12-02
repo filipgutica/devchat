@@ -44,13 +44,13 @@ export const deferredIntentKinds = [] as const
 // A canonical Board client ID adds the four-character app: prefix to the intent's rid. A rid is
 // also a label value and a label-query term, so it excludes `|`, which Board reads as OR.
 export const rid = z.string().max(196).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, 'A rid uses letters, digits, and . _ : -')
+/** The two reactions the UI offers (§13). */
+export const reactions = ['up', 'down'] as const
+export type Reaction = typeof reactions[number]
 /**
  * The rids the web UI makes: `ui-` and a lowercase UUID. The app refuses an intent whose rid starts
  * with `ui-`, ignoring case, so no agent can claim or forge a UI post's rid.
  */
-/** The two reactions the UI offers (§13). */
-export const reactions = ['up', 'down'] as const
-export type Reaction = typeof reactions[number]
 export const uiRid = z.string().regex(/^ui-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'A UI rid is ui-<lowercase UUID>')
 export const isUiNamespace = (value: string) => /^ui-/i.test(value)
 

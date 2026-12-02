@@ -424,9 +424,9 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   /**
    * Writes the user's reaction as a reply under its root, with `react` and `re`; the thread's fold
-   * then shows it as `react` on the post it names, where the newest reaction wins (§2, §13). The app accepts it as the user's
-   * answer, `kind=answer`, when `re` names the question that `turn` names while `ask=open`; else it
-   * is `kind=react`. That decision is stored in the post, so a retry replays it as first written,
+   * then shows it as `react` on the post it names, where the newest reaction wins (§2, §13). The
+   * app accepts it as the user's answer, `kind=answer`, when `re` names the question that `turn`
+   * names while `ask=open`; else it is `kind=react`. That decision is stored in the post, so a retry replays it as first written,
    * even after the thread moved on. A reaction may name the root, or a live reply in its thread that
    * the user did not write (the user's replies are answers and reactions): `re` otherwise.
    */
@@ -456,7 +456,6 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
     return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
   }
-
 
   return {
     pass: () => exclusive(runPass),
