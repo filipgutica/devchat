@@ -79,7 +79,7 @@ grep -q 'Done: 0 change(s).' <<<"$kept"
 "$bin" install --no-expose "${settings[@]}" --allowlist '' --machine ''
 [ "$(lists)" = '[[],{}]' ] || die "empty flags wrote $(lists)"
 
-section 'install keeps push, t3, and coordinator without their flags, and saves the settings before a change once per version'
+section 'install keeps push, t3, and coordinator without their flags, and saves the settings before a change once per version; with T3 on, verify flags passwordless sudo (N4)'
 if out=$("$bin" install --no-expose "${settings[@]}" --summary-time 07:30 2>&1); then die 'install accepted a summary time with no coordinator'; fi
 grep -q -- '--coordinator-project and --coordinator-model' <<<"$out"
 backup=/etc/devchat/app.json.pre-0.0.0-development
@@ -87,14 +87,22 @@ backup=/etc/devchat/app.json.pre-0.0.0-development
 saved=$(sudo sha256sum "$backup")
 blocks() { sudo cat /etc/devchat/app.json | node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => { const s = JSON.parse(t); console.log(JSON.stringify([s.push, s.t3, s.coordinator])) })'; }
 "$bin" install --no-expose "${settings[@]}" --push on --t3-origin http://127.0.0.1:37915 --t3-access auto \
-  --coordinator-project project-1 --coordinator-model model-1
-all='[{"enabled":true},{"origin":"http://127.0.0.1:37915","access":"auto"},{"projectId":"project-1","model":"model-1","summaryTime":"08:00"}]'
+  --coordinator-project project-1 --coordinator-model claudeAgent/model-1
+all='[{"enabled":true},{"origin":"http://127.0.0.1:37915","access":"auto"},{"projectId":"project-1","model":"claudeAgent/model-1","summaryTime":"08:00"}]'
 [ "$(blocks)" = "$all" ] || die "install wrote $(blocks)"
+# N4: with t3 and coordinator set, the app reports T3 (no token yet, so not-connected), and verify
+# fails on the runner's passwordless sudo, and on nothing else. Without T3, every verify above and below passes.
+"$bin" status --wait 30 | tee "$RUNNER_TEMP/status-t3"
+grep -q '"t3":{"state":"not-connected"}' "$RUNNER_TEMP/status-t3" || die 'the app does not report T3 as not-connected'
+if out=$("$bin" verify --no-expose "${settings[@]}" 2>&1); then die 'verify passed with T3 configured and passwordless sudo'; fi
+grep '^FAIL' <<<"$out" || true
+[ "$(grep -c '^FAIL' <<<"$out")" = 1 ] || die "verify failed more than the sudo check: $out"
+grep -q '^FAIL no passwordless sudo while T3 is configured' <<<"$out" || die "verify did not flag passwordless sudo: $out"
 kept=$("$bin" install --no-expose "${settings[@]}")
 grep -q 'Done: 0 change(s).' <<<"$kept"
 [ "$(blocks)" = "$all" ] || die "a rerun without the flags wrote $(blocks)"
 "$bin" install --no-expose "${settings[@]}" --t3-origin '' --push off --summary-time 07:30
-[ "$(blocks)" = '[{"enabled":false},null,{"projectId":"project-1","model":"model-1","summaryTime":"07:30"}]' ] || die "--t3-origin '' wrote $(blocks)"
+[ "$(blocks)" = '[{"enabled":false},null,{"projectId":"project-1","model":"claudeAgent/model-1","summaryTime":"07:30"}]' ] || die "--t3-origin '' wrote $(blocks)"
 [ "$(sudo sha256sum "$backup")" = "$saved" ] || die 'a later install replaced the saved settings'
 
 section 'migrate: an apply resumes under its claim, a rerun posts nothing new, and its list cannot change'
