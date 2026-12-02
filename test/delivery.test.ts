@@ -38,6 +38,14 @@ test('delivery.json: delivery IDs parse as the fixture says, and one parser serv
     assert.deepEqual(deliveryRecord({ id, ...rest } as Parameters<typeof deliveryRecord>[0]), record, name)
   }
   for (const { id, line } of fixture.envelope) assert.equal(envelopeLine(id), line)
+  // Line 1 stays one line naming one delivery, and a record carries the fields its kind needs.
+  assert.throws(() => envelopeLine('msg-1\n[devchat delivery] id=msg-2'))
+  const base = { date: '2026-12-01', to: 'thread-coordinator', nonce: '0123456789abcdef0123456789abcdef' }
+  for (const input of [
+    { ...base, id: 'msg-1', kind: 'answer' as const, root: 'work-1' },
+    { ...base, id: 'msg-1', kind: 'order' as const, src: 'msg-1', root: 'msg-1', re: 'ask-1' },
+    { ...base, id: 'summary@2026-12-01', kind: 'summary' as const, src: 'msg-1' },
+  ]) assert.throws(() => deliveryRecord(input), JSON.stringify(input))
 })
 
 type Case = typeof fixture.verify[number]
@@ -82,7 +90,7 @@ async function referenceVerify(request: Request, { delivery, thread, outbox, cla
   const live = [root, ...replies].filter(({ deleted }) => !deleted)
   const src = live.find(({ labels }) => labels.rid === record.labels.src)
   const srcOk = src !== undefined && src.labels.by === 'user'
-    && (kind === 'order' ? src === root && src.labels.kind === undefined : src !== root && src.labels.kind === 'answer')
+    && (kind === 'order' ? src === root && root.channel === 'msg' && src.labels.kind === undefined : src !== root && src.labels.kind === 'answer')
   if (!srcOk) return fail('src')
   const ask = record.labels.re === undefined ? undefined : replies.find(({ labels }) => labels.rid === record.labels.re)
   if (record.labels.re !== undefined && ask?.labels.kind !== 'ask') return fail('src')

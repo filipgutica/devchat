@@ -659,8 +659,9 @@ for (const { name, intent, post: expected, rootLabels, record, refused } of inte
     if (!expected) assert.equal(written, null, 'no post is written')
     else {
       assert.ok(written)
-      const root = expected.root === null ? written : await handle.posted(`app:${expected.root}`)
-      assert.deepEqual({ channel: written.channel, root: written.re === null ? null : root.labels.rid, text: written.text, labels: withoutDigest(written).labels },
+      const parent = expected.root === null ? null : (await handle.posted(`app:${expected.root}`)).id
+      assert.equal(written.re, parent, 'the post is a root, or a reply under the expected root')
+      assert.deepEqual({ channel: written.channel, root: expected.root, text: written.text, labels: withoutDigest(written).labels },
         { ...expected, labels: written.re === null ? { ...expected.labels, ...Object.fromEntries(Object.entries(written.labels).filter(([key]) => isStateLabel(key))) } : expected.labels })
       assert.equal(written.labels.digest, sha256(expected.text))
     }

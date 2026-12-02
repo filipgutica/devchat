@@ -80,6 +80,8 @@ grep -q 'Done: 0 change(s).' <<<"$kept"
 [ "$(lists)" = '[[],{}]' ] || die "empty flags wrote $(lists)"
 
 section 'install keeps push, t3, and coordinator without their flags, and saves the settings before a change once per version'
+if out=$("$bin" install --no-expose "${settings[@]}" --summary-time 07:30 2>&1); then die 'install accepted a summary time with no coordinator'; fi
+grep -q -- '--coordinator-project and --coordinator-model' <<<"$out"
 backup=/etc/devchat/app.json.pre-0.0.0-development
 [ "$(sudo stat -c '%U:%G %a' "$backup")" = 'root:devchat 640' ] || die "install did not save $backup as root:devchat 640"
 saved=$(sudo sha256sum "$backup")

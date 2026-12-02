@@ -749,8 +749,99 @@
       }
     },
     {
-      "name": "src is missing",
+      "name": "the root is missing",
       "posts": [
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "src"
+    },
+    {
+      "name": "src is missing from its thread",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:work-1",
+          "text": "Ship the import.",
+          "labels": {
+            "rid": "work-1",
+            "by": "agent",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ask-1",
+          "text": "Which format?",
+          "labels": {
+            "rid": "ask-1",
+            "by": "agent",
+            "kind": "ask"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000002",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000002",
+            "root": "work-1",
+            "re": "ask-1",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000002",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "src"
+    },
+    {
+      "name": "a work item the user created is not a message, so it is no order",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
         {
           "channel": "out",
           "id": "out:ui-00000000-0000-4000-8000-000000000001",

@@ -166,7 +166,7 @@ ${expose ? `command -v tailscale >/dev/null || fail 'missing tailscale'\n` : ''}
 [ -d "$MODULES_SRC/@filipgutica/devchat" ] && [ -d "$MODULES_SRC/@vercel/board" ] || fail "no installed package in $MODULES_SRC"
 # The services must not run from a tree another account can swap: /opt and every destination
 # are root-owned, not group- or world-writable, and not symlinks. Install never changes /opt itself.
-${[...rootOwnedPaths, backup].map((path) => `safe_path ${path}`).join('\n')}
+${[...rootOwnedPaths, backup, `${backup}.tmp`].map((path) => `safe_path ${path}`).join('\n')}
 ${accountOwnedPaths.map((path) => `safe_path ${path} ${stateDir} ${account}`).join('\n')}
 unchanged 'prerequisites and destinations'
 ensure_dir ${optDir} root root 755
@@ -227,7 +227,7 @@ if [ -f ${node} ] && cmp -s "$staged" ${node} && [ "$(owner_mode ${node})" = roo
 else run mv -f "$staged" ${node}; applied "${node} (Node $version)"; RESTART=1; fi`,
     },
     {
-      title: `Copy the server package to ${appDir}: regular files and directories only, root-owned, not group- or world-writable`,
+      title: `Copy the server package to ${appDir}: regular files and directories only, root-owned, not group- or world-writable; merge the settings with its CLI before it replaces the installed one`,
       bash: `install -d -o root -g root -m 700 "$STAGE/app" "$STAGE/app/node_modules"
 # tar stores links as links and follows none; .bin holds npm's command links, which the units do not use.
 "\${AS_SOURCE[@]}" tar -C "$MODULES_SRC" --exclude=.bin -cf - . \\
@@ -236,6 +236,16 @@ odd=$(find "$STAGE/app" ! -type f ! -type d -print -quit)
 [ -z "$odd" ] || fail "refusing the package: \${odd#"$STAGE/app/"} is not a regular file or directory"
 chown -R root:root "$STAGE/app"
 chmod -R u+rwX,go+rX,go-w,ug-s "$STAGE/app"
+# The settings this package will run with, merged by its own CLI before it replaces the installed
+# one: a merge it refuses leaves the installed package as it was. Only the service account and root
+# can read app.json: the merge keeps its allowlist, machine map, and blocks where the flags left them
+# out. It prints the settings on stdout and, on stderr, which fd 3 sends to this script's output,
+# what it wrote.
+exec 3>&1
+SETTINGS=$("\${AS_DEVCHAT[@]}" ${node} "$STAGE/app/node_modules/@filipgutica/devchat/dist/host/cli.js" \\
+  settings-merge --config ${configFile} --update ${shq(JSON.stringify(settings))} 2>&3) \\
+  || fail 'could not merge the settings: nothing was changed'
+exec 3>&-
 if [ -d ${appDir} ] && diff -rq --no-dereference "$STAGE/app" ${appDir} >/dev/null \\
   && [ -z "$(find ${appDir} \\( ! -user root -o ! -group root -o -perm /022 -o ! -type f ! -type d \\) -print -quit)" ]; then
   rm -rf "$STAGE/app"; unchanged '${appDir}'
@@ -249,18 +259,16 @@ fi`,
       title: `Write the app's settings to ${configFile} (root:${account} 640), ${describeLists(settings)}`,
       bash: `# Readable, so install can check the recorded routes before its sudo prompt; app.json stays 640.
 ensure_dir ${configDir} root root 755
-# Only the service account and root can read app.json: the merge keeps its allowlist and machine map
-# where the flags left them out. It prints the settings on stdout and, on stderr, which fd 3 sends to
-# this script's output, the allowlist and machine map it wrote.
-exec 3>&1
-SETTINGS=$(${hostCliRun} settings-merge --config ${configFile} --update ${shq(JSON.stringify(settings))} 2>&3) \\
-  || fail 'could not read the installed settings'
-exec 3>&-
+# $SETTINGS: merged by the package step above.
 # The rollback pair: the settings an older app reads, saved once per version before a change.
 # Only the first change is saved, so a later rerun with other flags keeps the pre-upgrade copy.
 if [ -f ${configFile} ] && ! cmp -s ${configFile} - <<<"$SETTINGS"; then
   if [ -e ${backup} ]; then unchanged '${backup} kept'
-  else run install -o root -g ${account} -m 640 ${configFile} ${backup}; applied '${backup}'; fi
+  else
+    # Copied whole before it is named, so an interrupted copy never becomes the kept one.
+    run install -o root -g ${account} -m 640 ${configFile} ${backup}.tmp
+    run mv -f ${backup}.tmp ${backup}; applied '${backup}'
+  fi
 fi
 ensure_file ${configFile} root ${account} 640 <<<"$SETTINGS"
 if [ "$FILE_CHANGED" = 1 ]; then RESTART=1; fi`,

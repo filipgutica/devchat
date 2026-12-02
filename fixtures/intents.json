@@ -83,22 +83,22 @@
     {
       "command": "msg post \"<text>\" [--summary] --profile coordinator",
       "intent": "msg",
-      "notes": "No repo unless it equals the session's source repo. --summary adds summary: 1."
+      "notes": "No repo unless it equals the session's source repo. --summary adds summary: 1. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
     },
     {
-      "command": "msg reply <rid> \"<text>\" --profile coordinator",
+      "command": "msg reply <rid> \"<text>\" [--re <id>] --profile coordinator",
       "intent": "note",
-      "notes": "One intent."
+      "notes": "One intent. --re names the user's message it answers (verify prints it); without it, a reply on a pending message is stored and clears nothing, and --done is refused pending. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
     },
     {
-      "command": "msg reply <rid> \"<text>\" --done --profile coordinator",
+      "command": "msg reply <rid> \"<text>\" [--re <id>] --done --profile coordinator",
       "intent": "done",
-      "notes": "One intent: done with the text."
+      "notes": "One intent: done with the text. --re names the user's message it answers (verify prints it); without it, a reply on a pending message is stored and clears nothing, and --done is refused pending. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
     },
     {
       "command": "msg queue <rid> [--repo <owner>/<repo>] --profile coordinator",
       "intent": "queue",
-      "notes": "--repo becomes dest, not the root's repo, so the source-repo check does not apply."
+      "notes": "--repo becomes dest, not the root's repo, so the source-repo check does not apply. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
     },
     {
       "command": "msg ack <delivery id> <nonce> --profile coordinator",
@@ -607,6 +607,36 @@
         "by": "coordinator"
       },
       "refused": "pending"
+    },
+    {
+      "name": "msg reply --re --done: closes a pending message with its text in one post",
+      "intent": {
+        "v": 1,
+        "rid": "done-5",
+        "kind": "done",
+        "root": "ui-00000000-0000-4000-8000-000000000002",
+        "re": "ui-00000000-0000-4000-8000-000000000002",
+        "text": "Fixed and merged.",
+        "by": "coordinator"
+      },
+      "post": {
+        "channel": "msg",
+        "root": "ui-00000000-0000-4000-8000-000000000002",
+        "text": "Fixed and merged.",
+        "labels": {
+          "rid": "done-5",
+          "by": "coordinator",
+          "kind": "done",
+          "re": "ui-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "rootLabels": {
+        "rid": "ui-00000000-0000-4000-8000-000000000002",
+        "by": "user",
+        "repo": "example/project",
+        "status": "done",
+        "dest": "example/other"
+      }
     },
     {
       "name": "done with text outside msg",

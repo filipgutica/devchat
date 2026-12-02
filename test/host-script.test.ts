@@ -33,9 +33,12 @@ test('the install plan shows the allowlist and machine map it writes, or that it
 test('install saves a changed app.json once per version, as the first half of the rollback pair, and uninstall removes the copies', () => {
   const script = renderScript(installSteps({ settings, ...sources, expose: true }))
   assert.match(script, /^safe_path \/etc\/devchat\/app\.json\.pre-1\.5\.0$/m)
-  assert.match(script, /if \[ -f \/etc\/devchat\/app\.json \] && ! cmp -s \/etc\/devchat\/app\.json - <<<"\$SETTINGS"; then\n  if \[ -e \/etc\/devchat\/app\.json\.pre-1\.5\.0 \]; then unchanged '\/etc\/devchat\/app\.json\.pre-1\.5\.0 kept'\n  else run install -o root -g devchat -m 640 \/etc\/devchat\/app\.json \/etc\/devchat\/app\.json\.pre-1\.5\.0;/)
-  // The copy is taken before the new settings are written.
+  assert.match(script, /if \[ -f \/etc\/devchat\/app\.json \] && ! cmp -s \/etc\/devchat\/app\.json - <<<"\$SETTINGS"; then\n  if \[ -e \/etc\/devchat\/app\.json\.pre-1\.5\.0 \]; then unchanged '\/etc\/devchat\/app\.json\.pre-1\.5\.0 kept'\n  else\n    # Copied whole[^\n]*\n    run install -o root -g devchat -m 640 \/etc\/devchat\/app\.json \/etc\/devchat\/app\.json\.pre-1\.5\.0\.tmp\n    run mv -f \/etc\/devchat\/app\.json\.pre-1\.5\.0\.tmp \/etc\/devchat\/app\.json\.pre-1\.5\.0;/)
+  // The copy is taken before the new settings are written, and the staged package's CLI merges them
+  // before that package replaces the installed one.
   assert.ok(script.indexOf('app.json.pre-1.5.0;') < script.indexOf('ensure_file /etc/devchat/app.json root devchat 640'))
+  assert.match(script, /SETTINGS=\$\("\$\{AS_DEVCHAT\[@\]\}" \/opt\/devchat\/bin\/node "\$STAGE\/app\/node_modules\/@filipgutica\/devchat\/dist\/host\/cli\.js"/)
+  assert.ok(script.indexOf('settings-merge') < script.indexOf('run mv "$STAGE/app" /opt/devchat/app'))
   assert.throws(() => installSteps({ settings, ...sources, expose: true, version: '1.5.0; rm -rf /' }), /not a package version/)
   assert.match(renderScript(uninstallSteps({ expose: true, purge: false })), /run rm -f \/etc\/devchat\/app\.json \/etc\/devchat\/app\.json\.pre-\*$/m)
 })
