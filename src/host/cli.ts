@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { exportBoard } from './export.ts'
 import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
-import { claimMigration, migrateActions, parseSourceIds, planHash, postSources, releaseMigration } from './migrate.ts'
+import { claimMigration, migrateActions, migrateLockFile, parseSourceIds, planHash, postSources, releaseMigration, withHostLock } from './migrate.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
 import { installSteps, migrateSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
 import {
@@ -204,10 +204,13 @@ function migrate(args: string[]) {
   return runAsRoot(migrateSteps({ action, plan }), values['dry-run'] ?? false, input)
 }
 
-/** The service account's side of `migrate`: the `sys` write itself. `sources` reads its IDs on stdin. */
+/**
+ * The service account's side of `migrate`: the `sys` write itself, under the host lock (`--lock`,
+ * by default in the state directory). `sources` reads its IDs on stdin.
+ */
 async function migrateBoard(args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    config: { type: 'string' }, plan: { type: 'string' },
+    config: { type: 'string' }, plan: { type: 'string' }, lock: { type: 'string' },
   } })
   const action = z.enum(migrateActions).parse(positionals[0])
   const plan = planHash.parse(values.plan)
@@ -216,9 +219,11 @@ async function migrateBoard(args: string[]) {
   process.env.BOARD_URL ??= boardUrl(await readSettings(values.config))
   const handle = await openBoardWhenReady(10)
   const log = (line: string) => console.log(line)
-  if (action === 'claim') await claimMigration(handle, plan, log)
-  else if (action === 'release') await releaseMigration(handle, plan, log)
-  else await postSources(handle, plan, sources, log)
+  await withHostLock(values.lock ?? migrateLockFile, async () => {
+    if (action === 'claim') await claimMigration(handle, plan, log)
+    else if (action === 'release') await releaseMigration(handle, plan, log)
+    else await postSources(handle, plan, sources, log)
+  })
   return 0
 }
 

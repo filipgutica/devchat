@@ -418,7 +418,8 @@ export function migrateSteps({ action, plan }: { action: 'claim' | 'sources' | '
   }
   return [{
     title: titles[action],
-    bash: `[ -f ${node} ] && [ -f ${hostCli} ] && [ -f ${configFile} ] || fail 'devchat is not installed here: run devchat-host install first'
+    bash: `command -v flock >/dev/null || fail 'missing flock'
+[ -f ${node} ] && [ -f ${hostCli} ] && [ -f ${configFile} ] || fail 'devchat is not installed here: run devchat-host install first'
 ${[node, hostCli, configFile].map((path) => `safe_path ${path}`).join('\n')}
 out=$(${hostCliRun} migrate-board ${action} --config ${configFile} --plan ${plan}) || { [ -z "$out" ] || printf '%s\\n' "$out" | sed 's/^/  /'; exit 1; }
 printf '%s\\n' "$out" | sed 's/^/  /'

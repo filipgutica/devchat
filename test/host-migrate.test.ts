@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +8,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { board, type Board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
-import { claimMigration, migrationRoot, parseSourceIds, postSources, releaseMigration, sourceReplyId } from '../src/host/migrate.ts'
+import { claimMigration, migrationRoot, parseSourceIds, postSources, releaseMigration, sourceReplyId, withHostLock } from '../src/host/migrate.ts'
 import { migrateSteps, renderScript } from '../src/host/script.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
@@ -129,7 +130,8 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     const config = join(dir, 'app.json')
     await writeFile(config, JSON.stringify({ login, host: 'board.example.test', httpsPort: 8443, boardPort: 4100, appPort: 4101, allowlist: [], machines: {} }))
     const cli = fileURLToPath(new URL('../src/host/cli.ts', import.meta.url))
-    const run = (args: string[], input = '') => spawnSync(process.execPath, [cli, 'migrate-board', ...args, '--config', config], {
+    let lockedClaim: Promise<unknown[]> = Promise.resolve([])
+    const run = (args: string[], input = '') => spawnSync(process.execPath, [cli, 'migrate-board', ...args, '--config', config, '--lock', join(dir, 'migrate.lock')], {
       input, encoding: 'utf8', env: { ...process.env, BOARD_URL: server.url, XDG_CONFIG_HOME: server.configHome },
     })
     const claimed = run(['claim', '--plan', planB])
@@ -146,6 +148,22 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     assert.match(posted.stdout, /applied: 1 source ID\(s\) added/)
     assert.equal(run(['release', '--plan', planB]).status, 0)
     assert.equal((await marker()).migrating, undefined)
+
+    // While another migrate write holds the host lock, the command waits for it.
+    await withHostLock(join(dir, 'migrate.lock'), async () => {
+      const waiting = spawn(process.execPath, [cli, 'migrate-board', 'claim', '--plan', planB, '--config', config, '--lock', join(dir, 'migrate.lock')], {
+        env: { ...process.env, BOARD_URL: server.url, XDG_CONFIG_HOME: server.configHome }, stdio: 'ignore',
+      })
+      t.after(() => waiting.kill())
+      const exited = once(waiting, 'exit')
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      assert.equal(waiting.exitCode, null, 'the claim ran while the lock was held')
+      assert.equal((await marker()).migrating, undefined)
+      lockedClaim = exited
+    })
+    assert.deepEqual(await lockedClaim, [0, null])
+    assert.equal((await marker()).migrating, planB)
+    assert.equal(run(['release', '--plan', planB]).status, 0)
   })
 })
 
@@ -156,4 +174,38 @@ test('migrateSteps runs one sys write as the service account, from the root-owne
   assert.throws(() => migrateSteps({ action: 'claim', plan: `${planA}; rm -rf /` }), /SHA-256/)
   const checked = spawnSync('bash', ['-n', '-c', script])
   assert.equal(checked.status, 0, checked.stderr.toString())
+})
+
+test('an old plan cannot append sources after a new plan takes the board (Critic round 1 interleaving)', async (t) => {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', silent)
+  const owner = board()
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-lock-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const locked = <T>(task: () => Promise<T>) => withHostLock(join(dir, 'migrate.lock'), task)
+  await claimMigration(owner, planA, silent)
+
+  // Plan A's sources pauses before its first reply.
+  let paused!: () => void
+  const reachedReply = new Promise<void>((resolve) => { paused = resolve })
+  let resume!: () => void
+  const gate = new Promise<void>((resolve) => { resume = resolve })
+  const events: string[] = []
+  const pausing: Board = { ...owner, reply: async (id, input) => {
+    paused()
+    await gate
+    const reply = await owner.reply(id, input)
+    events.push(`A reply while migrating=${(await owner.posted('board')).labels.migrating === planB ? 'B' : 'not B'}`)
+    return reply
+  } }
+  const sourcesA = locked(() => postSources(pausing, planA, sources.slice(0, 1), silent)).then(() => events.push('A sources done'), (error: Error) => events.push(`A sources refused: ${error.message}`))
+  await reachedReply
+  const takeover = locked(() => releaseMigration(owner, planA, silent)).then(() => locked(() => claimMigration(owner, planB, silent))).then(() => events.push('B claimed'))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  resume()
+  await Promise.all([sourcesA, takeover])
+  assert.deepEqual(events, ['A reply while migrating=not B', 'A sources done', 'B claimed'])
 })

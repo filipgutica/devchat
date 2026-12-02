@@ -1,9 +1,12 @@
 import { BoardError, type Board } from '@vercel/board'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { z } from 'zod'
 import { createBoardPort } from '../server/board-port.ts'
 import { readWholeThread } from '../server/writer.ts'
 import { boardMarker, channels, fieldGuideId } from '../shared/layout.ts'
 import { serviceAccount } from './grants.ts'
+import { hostPaths } from './settings.ts'
 
 /**
  * The three `sys` writes of a guidance migration (§9), which the tailnet login cannot make:
@@ -11,6 +14,30 @@ import { serviceAccount } from './grants.ts'
  */
 
 export const migrateActions = ['claim', 'sources', 'release'] as const
+
+/** The host lock every `migrate` write holds, in the service account's state directory. */
+export const migrateLockFile = `${hostPaths.stateDir}/migrate.lock`
+
+/**
+ * Runs `task` while holding an exclusive `flock` on `file`, so one `migrate` write runs at a time
+ * on this host: a plan's source write cannot interleave with another plan's release and claim.
+ * A child `flock` holds the lock until its stdin closes, which also happens if this process dies.
+ */
+export async function withHostLock<T>(file: string, task: () => Promise<T>): Promise<T> {
+  const holder = spawn('flock', ['--exclusive', '--wait', '300', file, 'sh', '-c', 'echo locked; exec cat >/dev/null'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(holder, 'exit')
+  try {
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.once('data', () => resolve())
+      holder.once('error', reject)
+      void exited.then(([code]) => reject(new Error(`could not take the migrate lock ${file} (flock exited ${code})`)))
+    })
+    return await task()
+  } finally {
+    holder.stdin.end()
+    await exited
+  }
+}
 
 /** A plan's hash, as `migrate plan` prints it: SHA-256 in lowercase hex. */
 export const planHash = z.string().regex(/^[0-9a-f]{64}$/, 'A plan is its SHA-256 in lowercase hex')
