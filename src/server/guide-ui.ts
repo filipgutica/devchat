@@ -3,7 +3,7 @@ import { captureTextRefusal, guideFingerprint, guideLifecycle, guideRid, mention
 import { channels, guideChannel, guideRecordLabels, type GuideState, type GuideWrite } from '../shared/layout.ts'
 import type { BoardPort } from './board-port.ts'
 import { guardReason, type Guard } from './guard.ts'
-import { allThreads, isAllowlisted } from './writer.ts'
+import { allThreads, findOwn, isAllowlisted } from './writer.ts'
 
 /**
  * The Guidance tab's reads and writes (D3.2, docs/layout.md "Guidance"): the app finds a record by
@@ -97,11 +97,20 @@ async function reread(port: BoardPort, channel: string, rid: string, write: stri
   return record
 }
 
+/** A retire's or undo's receipt: the app's reply under the record, under the request's own `app:<rid>`. */
+const receiptPost = (write: Extract<GuideWrite, { kind: 'guide-retire' | 'guide-undo' }>) => ({
+  id: `app:${write.rid}`,
+  text: write.kind === 'guide-retire' ? 'Retired.' : 'Restored.',
+  labels: { kind: write.kind },
+})
+
 /**
- * Retire, undo, or pin a record, with the write `guide.json` gives for it. A retire or undo also
- * sets `edit=<request rid>` in the same conditional write: its receipt. A request is a replay only
- * when the record carries its receipt, as a UI post replays only by its own `app:<rid>`; a record
- * that merely shows the state and `act` it would set came from another write, and is `stale`.
+ * Retire, undo, or pin a record, with the write `guide.json` gives for it. After a retire or undo
+ * lands, the app posts its receipt (`receiptPost`). A request is a replay only when its receipt is
+ * under the record, as a UI post replays only by its own `app:<rid>`; a record that merely shows the
+ * state and `act` it would set came from another write, and is `stale`. The receipt comes after the
+ * label write, so a retry after a stop between the two finds no receipt and a moved `act`: `stale`,
+ * never a false replay.
  */
 async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'guide-edit' }>): Promise<GuideWriteResult> {
   const { channel, target } = write
@@ -112,18 +121,23 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
     await port.setLabels(record.message.id, pinChange(write.pin === 1))
     return { outcome: 'written', record: await reread(port, channel, target, 'pin') }
   }
-  if (record.labels.edit === write.rid) return { outcome: 'replayed', record }
+  const receipt = await findOwn(port, `app:${write.rid}`)
+  if (receipt) {
+    return !receipt.deleted && receipt.re === record.message.id && receipt.labels.kind === write.kind
+      ? { outcome: 'replayed', record }
+      : { outcome: 'refused', refused: 'taken', message: `another post of the app's holds the request ID ${write.rid}` }
+  }
   if ((record.labels.act ?? null) !== write.act) {
     return { outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record }
   }
   const change = write.kind === 'guide-retire' ? guideLifecycle.retire(record.labels) : guideLifecycle.undo(record.labels)
   if (!change) return { outcome: 'refused', refused: 'state', message: `${target} is ${record.labels.state}`, record }
-  if (await writeLabels(port, record.message.id, { ...change, set: { ...change.set, edit: write.rid } })) return { outcome: 'written', record: await reread(port, channel, target, write.kind) }
-  // Another write landed between the read and this one: Board changed nothing.
-  const now = await reread(port, channel, target, write.kind)
-  return now.labels.edit === write.rid
-    ? { outcome: 'replayed', record: now }
-    : { outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record: now }
+  if (!await writeLabels(port, record.message.id, change)) {
+    // Another write landed between the read and this one: Board changed nothing.
+    return { outcome: 'refused', refused: 'stale', message: `${target} changed since it was read`, record: await reread(port, channel, target, write.kind) }
+  }
+  await port.reply(record.message.id, receiptPost(write))
+  return { outcome: 'written', record: await reread(port, channel, target, write.kind) }
 }
 
 /**
