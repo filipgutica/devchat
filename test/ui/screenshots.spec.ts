@@ -1,13 +1,14 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, open, test } from './fixtures.ts'
+import { expect, fakePushService, open, test } from './fixtures.ts'
 
 // Screenshots for visual review: set DEVCHAT_SHOTS to the folder to write them to.
 const folder = process.env.DEVCHAT_SHOTS
 test.skip(!folder, 'set DEVCHAT_SHOTS to take screenshots')
 
-// The seed's coordinator runs over an in-memory T3; DEVCHAT_T3=not-connected fails every call.
-test.use({ hostOptions: { t3: process.env.DEVCHAT_T3 === 'not-connected' ? 'not-connected' : 'connected' } })
+// The seed's coordinator runs over an in-memory T3; DEVCHAT_T3=not-connected fails every call. Push is
+// on, as in `pnpm dev`, over a stand-in for the browser's push service.
+test.use({ hostOptions: { t3: process.env.DEVCHAT_T3 === 'not-connected' ? 'not-connected' : 'connected', push: true } })
 
 const screens = [
   { name: 'needs-you', hash: '#/needs-you', ready: 'You answered' },
@@ -20,6 +21,7 @@ const screens = [
 ]
 
 test('Needs you, a channel, and the thread pane at phone and desktop width, light and dark', async ({ page, host }) => {
+  await fakePushService(page, host)
   await host.seed()
   await mkdir(folder!, { recursive: true })
   for (const colorScheme of ['light', 'dark'] as const) {
@@ -46,6 +48,7 @@ test('Needs you, a channel, and the thread pane at phone and desktop width, ligh
 })
 
 test('Needs you with nothing open: the coordinator composer, at phone and desktop width', async ({ page, host }) => {
+  await fakePushService(page, host)
   await mkdir(folder!, { recursive: true })
   // The bridge's first run reads the coordinator's state.
   await host.pass()
@@ -58,3 +61,43 @@ test('Needs you with nothing open: the coordinator composer, at phone and deskto
     await page.screenshot({ path: join(folder!, `needs-you-empty-${label}.png`), animations: 'disabled' })
   }
 })
+
+/** Each state of Turn on notifications, as Needs you shows it (§14), and how the browser gets there. */
+const pushStates = [
+  { name: 'on', permission: 'granted', ready: 'Notifications are on for this device.' },
+  { name: 'refused', permission: 'granted', ready: 'Not turned on:' },
+  { name: 'denied', permission: 'denied', ready: 'Notifications are blocked for devchat.' },
+  { name: 'install', permission: 'default', ready: 'add devchat to your Home Screen' },
+] as const
+
+for (const state of pushStates) {
+  test(`Turn on notifications, ${state.name}: at phone and desktop width, light and dark`, async ({ page, host }) => {
+    await fakePushService(page, host, { permission: state.permission })
+    // Safari on an iPhone outside the Home Screen app: no PushManager, and `standalone` false.
+    if (state.name === 'install') await page.addInitScript(() => {
+      Reflect.deleteProperty(window, 'PushManager')
+      Object.defineProperty(navigator, 'standalone', { value: false })
+    })
+    if (state.name === 'refused') await page.route('**/api/ui/push/subscriptions', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: '{"refused":"full"}' }))
+    await host.seed()
+    await mkdir(folder!, { recursive: true })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      for (const [width, height, label] of [[390, 844, 'phone'], [1280, 800, 'desktop']] as const) {
+        await page.setViewportSize({ width, height })
+        await open(page, host, '#/needs-you')
+        if (state.name === 'on' || state.name === 'refused') {
+          // The first visit turns notifications on; later ones find them on, unless the host refused.
+          const action = page.getByRole('button', { name: /^Turn (on notifications|off)$/ })
+          await expect(action).toBeVisible()
+          if (await action.textContent() === 'Turn on notifications') await action.click()
+        }
+        await expect(page.getByText(state.ready, { exact: false })).toBeVisible()
+        await page.evaluate(() => document.fonts.ready)
+        await page.mouse.move(width - 1, height - 1)
+        await page.screenshot({ path: join(folder!, `push-${state.name}-${label}-${colorScheme}.png`), animations: 'disabled' })
+      }
+    }
+  })
+}
+

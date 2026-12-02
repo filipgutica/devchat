@@ -26,7 +26,8 @@ if (values.serve) {
 
 // One build: the app lists the shell's files when it starts, so restart after a UI change.
 await build({ configFile: new URL('../ui/vite.config.ts', import.meta.url).pathname, logLevel: 'warn' })
-const ui = await startUiHost({ bind, host, port: Number(values.port), ingestEvery: 15_000, t3: values.t3 })
+// Push is on, over a sender that only records: Needs you offers Turn on notifications, and the app sends no push.
+const ui = await startUiHost({ bind, host, port: Number(values.port), ingestEvery: 15_000, t3: values.t3, push: true })
 await ui.seed()
 console.log(`devchat UI: ${ui.url}  (local board with sample items; Ctrl+C stops it)`)
 

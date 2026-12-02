@@ -6,6 +6,7 @@ import { Composer } from './composer.tsx'
 import { messageHint } from './delivery.tsx'
 import { channelName } from './format.ts'
 import { MessageStream } from './message.tsx'
+import { PushControl } from './push-control.tsx'
 import { routeHref, type Route, type View } from './route.ts'
 import { byTime, ChannelRow, threadItem, type RowMode } from './rows.tsx'
 
@@ -29,7 +30,8 @@ function ThreadList({ label, threads, mode, route, repos, actions }: Shared & { 
 
 /**
  * Needs you (§12): open questions and blocked items, then the threads the user answered, which wait
- * for an agent. With no open question, its foot is a composer that writes to the coordinator.
+ * for an agent. With no open question, its foot is a composer that writes to the coordinator. When
+ * the host sends push notifications, Turn on notifications leads the list (§14).
  */
 export function NeedsYouView({ data, offline, onSaved, ...shared }: Shared & {
   data: NeedsYou | undefined
@@ -71,6 +73,7 @@ export function NeedsYouView({ data, offline, onSaved, ...shared }: Shared & {
     <>
       <header className="toolbar view-heading"><h1>Needs you</h1></header>
       <div className="view-body">
+        <PushControl offline={offline} />
         {!data && <p className="quiet">Loading…</p>}
         {data && data.open.length === 0 && (
           <p className="quiet">Nothing needs you. Agents ask here when they need an answer. You can also message the coordinator.</p>

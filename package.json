@@ -29,7 +29,7 @@
     "release": "semantic-release",
     "test": "node --test test/*.test.ts",
     "test:ui": "playwright test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p ui && tsc --noEmit -p test/ui",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p ui && tsc --noEmit -p ui/tsconfig.sw.json && tsc --noEmit -p test/ui",
     "verify": "pnpm typecheck && pnpm test && pnpm build && pnpm pack --dry-run"
   },
   "engines": {

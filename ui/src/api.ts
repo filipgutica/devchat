@@ -224,3 +224,32 @@ async function refusalOf(response: Response): Promise<{ refused?: string; detail
     return {}
   }
 }
+
+/** Whether the host sends push notifications, and the VAPID key a browser subscribes with (§14). */
+export type PushInfo = { enabled: true; publicKey: string } | { enabled: false; publicKey: null }
+
+export const readPush = () => read<PushInfo>('push')
+
+/**
+ * Hands the app a browser's push subscription, or asks it to drop one. Null when the app took it,
+ * else what to tell the user; no message repeats the endpoint.
+ */
+export async function sendPushSubscription(method: 'POST' | 'DELETE', body: PushSubscriptionJSON | { endpoint: string }): Promise<string | null> {
+  let response: Response
+  try {
+    response = await fetch('/api/ui/push/subscriptions', {
+      method,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+    })
+  } catch {
+    return "devchat can't be reached. Try again when it's back."
+  }
+  if (response.ok) return null
+  if (isUnreachable(response.status) || response.status >= 500) return 'devchat had an error. Try again.'
+  if (response.status === 404) return 'Notifications are off on this host.'
+  if (response.status === 409) return 'This host already sends notifications to 20 devices. Turn them off on one you no longer use.'
+  if (response.status === 400) return "This browser's push service isn't one devchat sends to."
+  return `devchat refused it (${response.status}).`
+}
