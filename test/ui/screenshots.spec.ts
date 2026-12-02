@@ -140,7 +140,7 @@ for (const state of ['expiring', 'not-connected', 'mode-denied', 'unanswered'] a
   })
 }
 
-test('Guidance: the records, an edit, a stale save reloaded, and an empty channel, at phone and desktop width, light and dark', async ({ page, host }) => {
+test('Guidance: the records, an edit, a stale save reloaded, a save that landed only in part, and an empty channel, at phone and desktop width, light and dark', async ({ page, host }) => {
   await fakePushService(page, host)
   await host.seed()
   await mkdir(folder!, { recursive: true })
@@ -184,6 +184,14 @@ test('Guidance: the records, an edit, a stale save reloaded, and an empty channe
       await record.scrollIntoViewIfNeeded()
       await shot('stale')
       await page.getByRole('button', { name: 'Cancel' }).click()
+      // An edit that saved only in part: the answer alone, so the board stays as the next pass needs it.
+      await record.getByRole('button', { name: 'Edit' }).click()
+      await page.getByRole('textbox', { name: 'Edit guidance' }).fill(draft)
+      await page.route('**/api/ui/posts', (route) => route.fulfill({ status: 409, json: { error: 'incomplete', refused: 'incomplete' } }), { times: 1 })
+      await page.getByRole('button', { name: 'Save' }).click()
+      await expect(record.locator('.alert')).toContainText('Saved only in part')
+      await record.scrollIntoViewIfNeeded()
+      await shot('incomplete')
     }
   }
 })

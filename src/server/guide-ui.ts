@@ -71,11 +71,13 @@ export async function guideChannels(port: BoardPort, allowlist: readonly string[
  * refusal names why: `record` (no record has the `target` rid), `stale` (its `act` moved since the
  * UI read it), `state` (its state does not allow the write), `wording` (the edit's rid holds other
  * wording), `text` (the edited text, refused), `taken` (Board replayed another post under the
- * rid), or `invalid` (Board refused the write). `stale` and `state` carry the record as it is now.
+ * rid), `invalid` (Board refused the write), or `incomplete` (an edit's first write landed, and
+ * the board moved before the edit was complete). `stale`, `state`, and `incomplete` carry the record
+ * as it is now; an edit's `stale` and `incomplete` also carry its `replacement`.
  */
 export type GuideWriteResult =
   | { outcome: 'written' | 'replayed'; record: GuideRecord }
-  | { outcome: 'refused'; refused: 'record' | 'stale' | 'state' | 'wording' | 'text' | 'taken' | 'invalid'; message: string; record?: GuideRecord; replacement?: GuideRecord }
+  | { outcome: 'refused'; refused: 'record' | 'stale' | 'state' | 'wording' | 'text' | 'taken' | 'invalid' | 'incomplete'; message: string; record?: GuideRecord; replacement?: GuideRecord }
 
 const isLabelConflict = (error: unknown) => error instanceof BoardError && error.status === 409 && error.code === 'label_conflict'
 
@@ -169,7 +171,8 @@ async function lifecycle(port: BoardPort, write: Exclude<GuideWrite, { kind: 'gu
  * An edit is two conditional writes on two posts, which Board cannot make atomic, so its guarantee
  * is about the answer, not the writes: it never answers 2xx unless the board, read after its last
  * write, shows the edit complete (`complete`). A concurrent client write can leave both records
- * active, or neither; the edit then answers `stale` with both, and the user sees and fixes them.
+ * active, or neither; the edit then answers `incomplete` with both, and the user sees and fixes
+ * them. `stale` means this request wrote no record label: the board moved before its first write.
  *
  * The writes run in this order:
  * 1. The receipt (`editReceiptText`), under the edited record: the replacement's rid, the operation
@@ -204,7 +207,7 @@ async function edit(port: BoardPort, write: EditWrite, guard: Guard, today: stri
     created: today,
     guard,
   })
-  const stale = (message: string) => staleEdit(port, write, rid, edited, message)
+  const stale = async (message: string) => editRefusal('stale', message, edited, await readEdit(port, write, rid))
   if (result.outcome === 'refused') return { outcome: 'refused', refused: 'state', message: result.message, record: edited }
   if (result.outcome === 'conflict') {
     // The record under the rid holds another learning when its own text fingerprints to another rid.
@@ -249,29 +252,40 @@ async function edit(port: BoardPort, write: EditWrite, guard: Guard, today: stri
   } else if (result.activate && existing && !await writeLabels(port, existing.message.id, result.activate)) {
     return stale(`${rid} changed since it was read`)
   }
-  if (!await writeLabels(port, edited.message.id, result.supersede)) return stale(`${target} changed since it was read`)
+  if (!await writeLabels(port, edited.message.id, result.supersede)) {
+    // The first write landed; the edited record moved before the supersede.
+    return editRefusal('incomplete', `${target} changed after this edit wrote ${rid}`, edited, await readEdit(port, write, rid))
+  }
   return complete(port, write, edited, expected, 'written')
 }
 
-/** An edit's `stale` answer: the edited record and the replacement as the board shows them now. */
-async function staleEdit(port: BoardPort, write: EditWrite, rid: string, edited: GuideRecord, message: string): Promise<GuideWriteResult> {
+/** An edit's two records as the board shows them now: the edited one, and the one with the edit's rid. */
+type EditRecords = { source: GuideRecord | null; replacement: GuideRecord | null }
+async function readEdit(port: BoardPort, write: EditWrite, rid: string): Promise<EditRecords> {
   const [source, replacement] = await Promise.all([guideRecord(port, write.channel, write.target), guideRecord(port, write.channel, rid)])
-  return { outcome: 'refused', refused: 'stale', message, record: source ?? edited, ...(replacement ? { replacement } : {}) }
+  return { source, replacement }
+}
+
+/** An edit's refusal, carrying both records as read; `edited` stands in for an edited record that is gone. */
+function editRefusal(refused: 'stale' | 'incomplete', message: string, edited: GuideRecord, { source, replacement }: EditRecords): GuideWriteResult {
+  return { outcome: 'refused', refused, message, record: source ?? edited, ...(replacement ? { replacement } : {}) }
 }
 
 /**
  * An edit's answer once its writes are done: `outcome` only when the board, read again, shows the
  * edit complete. The edited record is superseded by the rid, and the rid's record (the root every
  * reader takes) is active with this request's `edit`, at the receipt's `act`, and for an activation,
- * is the root the receipt names. Anything else is `stale`, with both records.
+ * is the root the receipt names. Anything else is `incomplete`, with both records: this request's
+ * first write landed, and the board moved since.
  */
 async function complete(port: BoardPort, write: EditWrite, edited: GuideRecord, expected: EditOperation, outcome: 'written' | 'replayed'): Promise<GuideWriteResult> {
-  const [source, replacement] = await Promise.all([guideRecord(port, write.channel, write.target), guideRecord(port, write.channel, expected.rid)])
+  const records = await readEdit(port, write, expected.rid)
+  const { source, replacement } = records
   const superseded = source?.labels.state === 'superseded' && source.labels['superseded-by'] === expected.rid
   const active = replacement?.labels.state === 'active' && replacement.labels.edit === write.rid && replacement.labels.act === expected.act
     && (expected.root === null || replacement.message.id === expected.root)
   if (superseded && active) return { outcome, record: replacement }
-  return { outcome: 'refused', refused: 'stale', message: `the board does not show the edit of ${write.target} complete`, record: source ?? edited, ...(replacement ? { replacement } : {}) }
+  return editRefusal('incomplete', `the board does not show the edit of ${write.target} complete`, edited, records)
 }
 
 /**

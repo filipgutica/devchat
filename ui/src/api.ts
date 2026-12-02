@@ -348,6 +348,7 @@ const guideRefusals: Record<string, string> = {
   wording: 'Not saved: another record already holds this learning in other words. Reword the edit, then save again.',
   taken: 'Not saved: the board keeps a deleted record with this wording. Reword the edit, then save again.',
   invalid: 'Not saved: the board refused this text.',
+  incomplete: 'Saved only in part: check both records below.',
 }
 
 /** Why the route refused an edit's text, from its reason, which names a kind, never the text. */

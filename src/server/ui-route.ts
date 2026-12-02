@@ -48,7 +48,7 @@ const isViewChannel = (value: string | null): value is ViewChannel => viewChanne
 /** The HTTP status of each reason the writer refuses a UI write. */
 const refusalStatus: Record<UserWriteRefusal, number> = { repo: 400, root: 404, re: 400, invalid: 400, conflict: 409 }
 /** The HTTP status of each reason a guidance write is refused: see `GuideWriteResult`. */
-const guideRefusalStatus = { record: 404, stale: 409, state: 409, wording: 409, text: 400, taken: 409, invalid: 400 } as const
+const guideRefusalStatus = { record: 404, stale: 409, state: 409, wording: 409, text: 400, taken: 409, invalid: 400, incomplete: 409 } as const
 const isGuideWrite = (write: UserWrite): write is GuideWrite => write.kind.startsWith('guide-')
 /** A record as the Guidance tab reads it: the root's ID, text, labels, and creation time. */
 const recordView = ({ message }: GuideRecord) => ({ id: message.id, channel: message.channel, text: message.text, labels: message.labels, createdAt: message.createdAt })

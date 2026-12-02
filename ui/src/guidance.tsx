@@ -38,7 +38,7 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
   const [read, setRead] = useState<{ asked: string | null; value: GuideRead }>()
   const [error, setError] = useState<{ asked: string | null; message: string; unlisted: boolean; unreachable: boolean }>()
   /** What a refused write says on its record, by rid, until the next write on it. */
-  const [notices, setNotices] = useState<Record<string, string>>({})
+  const [notices, setNotices] = useState<Record<string, Notice>>({})
   /** The record being edited, its draft, and its `act` when the edit began: a save holds on that, not on a later poll's. */
   const [editing, setEditing] = useState<{ rid: string; text: string; act: string | null } | null>(null)
   const [replacedOpen, setReplacedOpen] = useState(false)
@@ -104,7 +104,16 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
       await onSaved(done)
       return
     }
-    setNotices((current) => ({ ...current, [rid]: outcome.message }))
+    if (write.kind === 'guide-edit' && outcome.refused === 'incomplete') {
+      // Part of the edit is on the board: its editor closes, the reload shows both records, and the
+      // notice on the edited record keeps the draft, so the user can copy it into the one to keep.
+      setEditing((open) => (open?.rid === rid ? null : open))
+      setNotices((current) => ({ ...current, [rid]: { message: outcome.message, draft: write.text } }))
+      await load()
+      setFocusRid(rid)
+      return
+    }
+    setNotices((current) => ({ ...current, [rid]: { message: outcome.message } }))
     // A stale or changed record: show it as it is now. The edit keeps its draft, and a save from here
     // holds on the record the user has now been shown.
     const now = outcome.record
@@ -191,6 +200,9 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
   )
 }
 
+/** What a write's answer tells the user on its record; `draft` is an edit's text when only part of it saved. */
+type Notice = { message: string; draft?: string }
+
 type GuideItemProps = {
   record: GuideRecord
   offline: boolean
@@ -198,7 +210,7 @@ type GuideItemProps = {
   busy: boolean
   /** Any write is in flight: every action waits for it, so its answer meets the page it was sent from. */
   locked: boolean
-  notice: string | undefined
+  notice: Notice | undefined
   /** The draft while this record is being edited, else null. */
   editing: string | null
   onDraft: (text: string) => void
@@ -227,7 +239,15 @@ function GuideItem({ record, offline, busy, locked, notice, editing, onDraft, on
         <span>{labels.origin === 'explicit' ? 'Set by you' : 'Inferred'}</span>
         {labels.created && <span>Since <time dateTime={labels.created}>{calendarDay(labels.created)}</time></span>}
       </p>
-      {notice && <div className="alert warning" role="status"><Icon name="alert" /><p>{notice}</p></div>}
+      {notice && (
+        <div className="alert warning" role="status">
+          <Icon name="alert" />
+          <div>
+            <p>{notice.message}</p>
+            {notice.draft !== undefined && <p className="guide-draft">Your edit: “{notice.draft}”</p>}
+          </div>
+        </div>
+      )}
       {editing !== null ? (
         <EditForm rid={rid} text={editing} disabled={disabled} saving={busy} onDraft={onDraft} onCancel={onCancel} onSave={onSave} />
       ) : (

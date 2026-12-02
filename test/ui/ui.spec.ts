@@ -2442,6 +2442,33 @@ test('A Guidance save that never answers times out: the actions come back, and S
   end()
 })
 
+test('An edit that saved only in part says so, closes its editor, shows both records, and keeps the draft to copy', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  const draft = 'Use an imperative verb in the commit subject.'
+  const edited = guideItem(page, text)
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill(draft)
+  // The edit lands; another device retires its replacement before the app's read, which answers incomplete.
+  await page.route('**/api/ui/posts', async (route) => {
+    const landed = await route.fetch()
+    const { record } = await landed.json() as { record: { id: string; labels: Record<string, string> } }
+    const act = Number(record.labels.act)
+    await host.owner.label(record.id, { set: { state: 'withdrawn', act: String(act + 1) }, if: { state: 'active', act: String(act) } })
+    const now = (await host.owner.threads({ channel: 'guide/global', text, limit: 5 })).threads[0]!.message
+    await route.fulfill({ status: 409, json: { error: 'incomplete', refused: 'incomplete', record: { ...now, createdAt: now.createdAt } } })
+  }, { times: 1 })
+  await edited.getByRole('button', { name: 'Save' }).click()
+  const notice = edited.getByRole('status').filter({ hasText: 'Saved only in part: check both records below.' })
+  await expect(notice).toBeVisible()
+  await expect(notice).toContainText(`Your edit: “${draft}”`)
+  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  // Both records show as they are: the edited one under Replaced, opened for its notice; the replacement under Retired.
+  await expect(edited.getByText('Replaced', { exact: true })).toBeVisible()
+  await expect(guideItem(page, draft).getByText('Retired', { exact: true })).toBeVisible()
+})
+
 test('A Guidance read that fails alone says so, and keeps the records it already showed', async ({ page, host }) => {
   await host.seedGuidance()
   await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))
