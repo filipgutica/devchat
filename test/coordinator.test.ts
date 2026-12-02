@@ -807,6 +807,8 @@ test('The brief puts the text of every command in single quotes, so board text n
     "devchat msg reply <root> '<text>'",
     "devchat work note <root> --re <delivery id> '<what you did, or the next question>'",
     "with each `'` in it written as `'\\''`",
+    'Never use a heredoc.',
+    '`No thread was started:`',
   ]) assert.ok(briefRules.includes(shown), shown)
 })
 
@@ -885,6 +887,8 @@ const redacted = [
   ['https://github.com/example/project/tree/main', '[another repo]'],
   ['https://github.com/example/project/pull/12/files', '[another repo]'],
   ['https://github.com/example/project/pull/12#issuecomment-1', '[another repo]'],
+  ['https://github.com/example/project/pull/deadbeef', '[another repo]'],
+  ['https://github.com/example/project/issues/cafe', '[another repo]'],
   ['http://github.com/example/project', '[another repo]'],
 ] as const
 const kept = [
@@ -895,7 +899,7 @@ const kept = [
   'example.com', 'user@example.com', 'v1.2',
 ]
 
-test('The brief\'s state and the summary state name no repo off the allowlist, in any form, and keep allowlisted names and prose', () => {
+test('The brief\'s state and the summary state name no repo off the allowlist, in any form with an ASCII slash, and keep allowlisted names and prose', () => {
   const item = (machine: string): BriefItem => ({ rid: 'work-1', channel: 'work', repo: 'example/project', machine, state: 'question open', days: 0 })
   for (const [form, shown] of [...redacted, ...kept.map((one) => [one, one] as const)]) {
     const state = brief({ date: '2026-12-02', allowlist: ['example'], machines: { [form]: 'env-1' }, waiting: [item(form)], quiet: [] }).slice(briefRules.length)
