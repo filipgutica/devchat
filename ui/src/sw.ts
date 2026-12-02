@@ -30,8 +30,9 @@ self.addEventListener('notificationclick', (event) => {
 /** Shows Needs you in an open devchat window, or opens one. */
 async function openNeedsYou() {
   const [open] = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-  if (!open) return void await self.clients.openWindow(needsYou)
-  // Only the hash changes, so the page routes without a reload.
-  const shown = await open.navigate(needsYou) ?? open
-  await shown.focus()
+  // Only the hash changes, so the page routes without a reload. A window this worker does not
+  // control can't be navigated: then a new one opens.
+  const shown = open && await open.navigate(needsYou).catch(() => null)
+  if (shown) await shown.focus()
+  else await self.clients.openWindow(needsYou)
 }

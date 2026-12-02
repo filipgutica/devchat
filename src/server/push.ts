@@ -97,8 +97,13 @@ async function readStore(file: string): Promise<Store | null> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
-  // A file that does not parse stops the app: new keys would orphan every subscription.
-  return storeSchema.parse(JSON.parse(text))
+  // A file that does not parse stops the app: new keys would orphan every subscription. The error
+  // is fixed text, since a parse error can quote the file, which holds the private key.
+  try {
+    return storeSchema.parse(JSON.parse(text))
+  } catch {
+    throw new Error(`${file} does not parse: fix or remove it`)
+  }
 }
 
 /** Writes the store as a new file, mode 600, then renames it into place. */

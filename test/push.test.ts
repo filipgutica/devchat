@@ -213,9 +213,16 @@ test('With push off the app keeps no keys, accepts no subscription, and sends no
   await assert.rejects(stat(host.file), { code: 'ENOENT' })
 })
 
-test('A push.json that does not parse stops the app instead of making new keys', async (t) => {
+test('A push.json that does not parse stops the app instead of making new keys, and the error quotes none of it', async (t) => {
   const host = await startHost(t)
   await (await host.push()).subscribe(subscription(1))
-  await writeFile(host.file, '{"vapid":')
-  await assert.rejects(host.push(), SyntaxError)
+  const stored = await readFile(host.file, 'utf8')
+  for (const broken of [stored.replace('"subscriptions"', '"subscriptions" x'), stored.replace('"auth"', '"secret"')]) {
+    await writeFile(host.file, broken)
+    await assert.rejects(host.push(), (error: Error) => {
+      assert.equal(error.message, `${host.file} does not parse: fix or remove it`)
+      return true
+    })
+  }
+  assert.equal(await readFile(host.file, 'utf8'), stored.replace('"auth"', '"secret"'))
 })

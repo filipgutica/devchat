@@ -20,13 +20,13 @@ test('The service worker at /sw.js shows a push with the fixed text, opens Needs
   const worker = page.context().serviceWorkers()[0] ?? await page.context().waitForEvent('serviceworker')
   expect(new URL(worker.url()).pathname).toBe('/sw.js')
   await open(page, host, '#/global')
+  const read = page.waitForResponse((response) => response.url().includes('/api/ui/needs-you'))
   await page.reload()
   await expect(page.getByRole('heading', { level: 1, name: '#global' })).toBeVisible()
   expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toMatch(/\/sw\.js$/)
 
-  // It has no fetch handler: a read under /api/ui/ reaches the network, controlled page or not.
-  const read = await page.waitForResponse((response) => response.url().includes('/api/ui/needs-you'))
-  expect(read.fromServiceWorker()).toBe(false)
+  // It has no fetch handler: a read under /api/ui/ from the page it controls reaches the network.
+  expect((await read).fromServiceWorker()).toBe(false)
 
   // A push as the push service delivers it, through the DevTools protocol.
   const cdp = await page.context().newCDPSession(page)
