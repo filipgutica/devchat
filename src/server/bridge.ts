@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import { attemptKey, attemptLine, deliveryRecord, envelopeLine, type DeliveryState } from '../shared/delivery.ts'
-import { boardMarker, channels } from '../shared/layout.ts'
+import { boardMarker, channels, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { T3Error, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
 import { channelPages, findOwn, readWholeThread, setLabelsUnlessDeleted, withDigest } from './writer.ts'
@@ -105,6 +105,22 @@ export function envelope({ id, key, message, root, replies }: { id: string; key:
   ].join('\n')
 }
 
+/** The morning summary's envelope: a pointer and nothing else, since its record holds the one call it allows. */
+export const summaryEnvelope = (id: string, key: string) => [
+  envelopeLine(id),
+  `Check it first: devchat msg verify ${id} --profile coordinator`,
+  'This asks for the morning summary only; verify prints the one call it allows.',
+  '',
+  attemptLine(key),
+].join('\n')
+
+/** Whether a delivery ID is a morning summary's, `summary@<date>`. */
+const isSummaryId = (id: string) => parseDeliveryId(id)?.kind === 'summary'
+
+/** Minutes since local midnight for `HH:MM`, or for a time. */
+const minuteOfDay = (time: string | Date) => (typeof time === 'string'
+  ? Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))
+  : time.getHours() * 60 + time.getMinutes())
 
 type BridgeOptions = {
   t3: T3Port
@@ -115,6 +131,11 @@ type BridgeOptions = {
    * starts it with the brief; a failed start is a `T3Error`.
    */
   coordinatorThread: (date: string) => Promise<string>
+  /**
+   * The host's local `HH:MM` from which each day's morning summary is due (`coordinator.summaryTime`).
+   * Without it the bridge sends no summary.
+   */
+  summaryTime?: string
   openBoard?: () => Board
   now?: () => Date
   /** Messages per reconciliation read; T3 answers at most 100. */
@@ -141,7 +162,7 @@ const standingLimit = 100
  * into it whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
  * failure clears the attempt and is retried.
  */
-export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () => board(), now = () => new Date(), readLimit = 100, scanLimit = 500 }: BridgeOptions) {
+export function createBridge({ t3, stateFile, coordinatorThread, summaryTime, openBoard = () => board(), now = () => new Date(), readLimit = 100, scanLimit = 500 }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
 
   /**
@@ -402,6 +423,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       await writeBridgeState(stateFile, state)
     }
     for (const id of Object.keys(state.attempts)) {
+      // A summary delivers no message: `runSummary` settles its attempts.
+      if (isSummaryId(id)) continue
       const message = await findOwn(port, `app:${id}`)
       if (!message) {
         await retire(id)
@@ -453,6 +476,47 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   }
 
   /**
+   * The morning summary (§13, DC-38), once `summaryTime` has passed on the host's date: the record
+   * `out:summary@<date>` once, its pointer sent like any message's, and then `fwd` on the record. An
+   * existing record keeps its `to`. A day the bridge missed gets no summary late, and an earlier
+   * day's unsettled tries are dropped: the record stays, and nothing sends it again.
+   */
+  async function runSummary(port: BoardPort, state: BridgeState) {
+    if (summaryTime === undefined) return
+    const date = localDate(now())
+    const id = `summary@${date}`
+    const stale = Object.keys(state.attempts).filter((other) => isSummaryId(other) && other !== id)
+    if (stale.length > 0) {
+      for (const other of stale) delete state.attempts[other]
+      await writeBridgeState(stateFile, state)
+    }
+    if (minuteOfDay(now()) < minuteOfDay(summaryTime)) return
+    const existing = await findOwn(port, `out:${id}`)
+    if (existing && (existing.labels.fwd !== undefined || existing.labels.undeliverable !== undefined)) {
+      if (id in state.attempts) {
+        delete state.attempts[id]
+        await writeBridgeState(stateFile, state)
+      }
+      return
+    }
+    let record: { id: string; to: string }
+    if (existing) {
+      const { to } = existing.labels
+      if (existing.deleted || existing.channel !== channels.out || existing.re !== null || existing.labels.kind !== 'summary' || to === undefined) {
+        console.error(`devchat: bridge: out:${id} is not a record the app can use; no morning summary today`)
+        return
+      }
+      record = { id: existing.id, to }
+    } else {
+      const to = await coordinatorThread(date)
+      const { channel, ...input } = deliveryRecord({ id, kind: 'summary', date, to, nonce: randomBytes(16).toString('hex') })
+      record = { id: (await port.post(channel, withDigest(input))).id, to }
+    }
+    // A definite failure leaves no try, so the next run sends again; nothing else waits behind it.
+    await forward({ port, state, id, record, text: (key) => summaryEnvelope(id, key), mark: (to) => setLabelsUnlessDeleted(port, record.id, { set: { fwd: to } }) })
+  }
+
+  /**
    * One run. On first enable, with no state or under a new `epoch`, the cursor starts at each
    * channel's head: nothing older is forwarded, so release 1 replies get no record and pending
    * roots stay pending. Then the held and resent deliveries, the messages a definite failure left,
@@ -470,6 +534,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       await runAttempts(port, state, blocked)
       await runPending(port, state, blocked)
       await runChannels(port, state, blocked)
+      await runSummary(port, state)
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       if (error.state) status = { state: error.state }
