@@ -165,8 +165,9 @@ export async function startUiHost({
      * todos in #global and a project channel, a resolved todo, and a queued message whose question
      * the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
      * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
-     * one whose coordinator thread is gone, one whose send timed out (Delivery uncertain, with Send
-     * again), and the rest sent to the coordinator, one with its reply and one an answer in a work thread.
+     * one whose coordinator thread is gone, one T3 took whose thread then went before the bridge
+     * could confirm it, one whose send timed out (Delivery uncertain, with Send again), and the rest
+     * sent to the coordinator, one with its reply and one an answer in a work thread.
      */
     async seed() {
       if (bridge) {
@@ -237,6 +238,13 @@ export async function startUiHost({
         goneThread = (await fake.port.launch({ title: 'devchat coordinator, deleted', projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: 'coordinator@gone' })).threadId
         fake.removeThread(goneThread)
         await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000006', text: 'Check the disk usage on laptop.' })
+        await pass()
+        // A message T3 took, whose answer was lost, and whose thread went before a read confirmed it.
+        goneThread = (await fake.port.launch({ title: 'devchat coordinator, deleted later', projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: 'coordinator@unconfirmed' })).threadId
+        fake.failNext({ kind: 'lost' })
+        await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000008', text: 'Restart the backup job on laptop.' })
+        await pass()
+        fake.removeThread(goneThread)
         await pass()
         goneThread = undefined
         // A send that timed out before T3 got it: held until the user sends it again. The failure is
