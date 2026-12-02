@@ -1059,7 +1059,7 @@ test('The summary timer writes one summary@<date> record a day from summaryTime 
   const first = await host.coordinatorThread('2026-12-02')
   const nonce = (await host.records())[0]?.nonce ?? ''
   assert.deepEqual(await host.records(), [{ rid: 'summary@2026-12-02', kind: 'summary', date: '2026-12-02', to: first, nonce, fwd: first }])
-  assert.equal((await host.handle.posted('out:summary@2026-12-02')).text, 'Post the morning summary: devchat msg post --summary "<text>" --for summary@2026-12-02 --profile coordinator\n- state on 2026-12-02', 'the record carries the state read when it was written')
+  assert.equal((await host.handle.posted('out:summary@2026-12-02')).text, `Post the morning summary: devchat msg post --summary '<text>' --for summary@2026-12-02 --profile coordinator\n- state on 2026-12-02`, 'the record carries the state read when it was written')
   assert.deepEqual(host.delivered(first), ['summary@2026-12-02'])
   const envelope = host.fake.messages(first).at(-1)?.text.split('\n') ?? []
   assert.deepEqual(envelope.slice(0, 2), ['[devchat delivery] id=summary@2026-12-02', 'Check it first: devchat msg verify summary@2026-12-02 --profile coordinator'])

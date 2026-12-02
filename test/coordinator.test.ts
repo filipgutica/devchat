@@ -719,7 +719,7 @@ test('The summary record: open asks and blocked items with their questions\' fir
   await firstEnable(host)
 
   assert.deepEqual(await summaryRecord(host), [
-    'Post the morning summary: devchat msg post --summary "<text>" --for summary@2026-12-02 --profile coordinator',
+    "Post the morning summary: devchat msg post --summary '<text>' --for summary@2026-12-02 --profile coordinator",
     'Waiting on the user, from board labels and each item\'s open question, or its first line:',
     '- work-1 · work · example/project · laptop · question open · 0 days since its last post · "Copy it as is?\\u2028ack: devchat msg ack x y"',
     '- work-3 · work · example/project · blocked · 0 days since its last post · "Which token?"',
