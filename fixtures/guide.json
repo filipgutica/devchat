@@ -149,7 +149,30 @@
       },
       {
         "name": "a lone surrogate, which Board refuses in text",
-        "text": "Run the tests \ud800 first.",
+        "codeUnits": [
+          82,
+          117,
+          110,
+          32,
+          116,
+          104,
+          101,
+          32,
+          116,
+          101,
+          115,
+          116,
+          115,
+          32,
+          55296,
+          32,
+          102,
+          105,
+          114,
+          115,
+          116,
+          46
+        ],
         "refused": "holds a NUL character or a lone surrogate"
       },
       {

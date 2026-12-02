@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { board } from '@vercel/board'
 import { z } from 'zod'
@@ -59,7 +59,11 @@ const fixture = z.strictObject({
         post,
       }),
     }),
-    text: z.array(z.strictObject({ name: z.string(), text: z.string(), refused: z.string().nullable() })),
+    // A case Board refuses as malformed holds its text as UTF-16 code units, so any JSON parser reads the fixture.
+    text: z.array(z.union([
+      z.strictObject({ name: z.string(), text: z.string(), refused: z.string().nullable() }),
+      z.strictObject({ name: z.string(), codeUnits: z.array(z.number().int().min(0).max(0xffff)), refused: z.string().nullable() }),
+    ])),
     recapture: z.array(z.strictObject({
       name: z.string(),
       labels: recaptureLabels,
@@ -135,6 +139,9 @@ const fixture = z.strictObject({
   }),
 }).parse(read('guide.json'))
 
+/** A capture text case's text, built from its code units when the fixture holds them. */
+const captureText = (c: (typeof fixture.capture.text)[number]) => ('text' in c ? c.text : String.fromCharCode(...c.codeUnits))
+
 const applyChange = (before: Record<string, string>, { set = {}, unset = [] }: z.infer<typeof change>) =>
   Object.fromEntries(Object.entries({ ...before, ...set }).filter(([key]) => !unset.includes(key)))
 
@@ -188,8 +195,17 @@ test('guide.json limits: 400 UTF-16 code units, the shared length check', () => 
 })
 
 for (const c of fixture.capture.text) {
-  test(`guide.json capture text: ${c.name}`, () => assert.equal(captureTextRefusal(c.text, guardReason), c.refused))
+  const text = captureText(c)
+  test(`guide.json capture text: ${c.name}`, () => assert.equal(captureTextRefusal(text, guardReason), c.refused))
 }
+
+test('every fixture is strict JSON: no lone surrogate escape, which parsers such as jq refuse', () => {
+  for (const name of readdirSync(new URL('../fixtures/', import.meta.url)).filter((file) => file.endsWith('.json'))) {
+    const raw = readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8')
+    const lone = raw.match(/\\u[dD][89abAB][0-9a-fA-F]{2}(?!\\u[dD][c-fC-F][0-9a-fA-F]{2})|(?<!\\u[dD][89abAB][0-9a-fA-F]{2})\\u[dD][c-fC-F][0-9a-fA-F]{2}/)
+    assert.equal(lone, null, `${name}: ${lone?.[0]}`)
+  }
+})
 
 for (const c of fixture.capture.recapture) {
   test(`guide.json recapture: ${c.name}`, () => assert.deepEqual(recapture(c), c.result))
@@ -407,7 +423,9 @@ test("guide.json record labels at Board's limits: the client's schema and a real
     if (valid) assert.equal(response.status, 201, `${name}: ${response.body}`)
     else if (response.status !== 201) assert.equal(response.status, 400, `${name}: ${response.body}`)
   }
-  for (const { name, text, refused } of fixture.capture.text) {
+  for (const c of fixture.capture.text) {
+    const { name, refused } = c
+    const text = captureText(c)
     const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: 'guide/global', text } })
     if (response.status !== 201) assert.notEqual(refused, null, `${name}: Board refuses it (${response.status}), so capture must too`)
   }
