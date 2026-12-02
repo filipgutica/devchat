@@ -1,0 +1,131 @@
+import { board, type Board, type MessageView } from '@vercel/board'
+import { readFile, rename, writeFile } from 'node:fs/promises'
+import { z } from 'zod'
+import type { Settings } from '../host/settings.ts'
+import { channels } from '../shared/layout.ts'
+import { createBoardPort, type BoardPort } from './board-port.ts'
+import { brief, type BriefItem } from './brief.ts'
+import type { T3Port } from './t3-port.ts'
+import { isAllowlisted } from './writer.ts'
+
+/** The day's coordinator thread, once T3 started it. Kept apart from the bridge's state, which a new `epoch` resets. */
+const stateSchema = z.object({ date: z.string(), threadId: z.string() })
+type CoordinatorState = z.infer<typeof stateSchema>
+
+async function readState(file: string): Promise<CoordinatorState | null> {
+  try {
+    return stateSchema.parse(JSON.parse(await readFile(file, 'utf8')))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function writeState(file: string, state: CoordinatorState) {
+  await writeFile(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 })
+  await rename(`${file}.tmp`, file)
+}
+
+const day = 24 * 60 * 60 * 1000
+/** The state lists open work with no post for this long as quiet (§13). */
+const quietAfter = 3 * day
+/** The channels whose items can wait on the user; the same ones Needs you reads. */
+const waitingChannels = [channels.todos, channels.work, channels.msg] as const
+
+type Thread = { message: MessageView; last: MessageView | null }
+
+/** Every live thread of a channel, or of a label query on it, a page at a time. */
+async function allThreads(port: BoardPort, query: { channel: string; label?: string[] }) {
+  const threads: Thread[] = []
+  for (let before: string | undefined; ;) {
+    const page = await port.threads({ ...query, limit: 500, ...(before ? { before } : {}) })
+    threads.push(...page.threads.filter(({ message }) => !message.deleted))
+    if (!page.older) return threads
+    before = page.older
+  }
+}
+
+type CoordinatorOptions = {
+  t3: T3Port
+  /** A file in the app's state directory. */
+  stateFile: string
+  settings: Pick<Settings, 'allowlist' | 'machines'> & { coordinator: Pick<NonNullable<Settings['coordinator']>, 'projectId' | 'model'> }
+  openBoard?: () => Board
+  now?: () => Date
+}
+
+/**
+ * The daily coordinator thread (§13, bridge step 2): the bridge's `coordinatorThread`. The first
+ * call for a date starts the thread in the coordinator's project, with the brief as its first
+ * message, and saves its ID before it returns, so a crash after the launch and before the delivery
+ * record is written finds the same thread. A launch whose answer was lost is retried with the same
+ * `clientRequestId`, which T3 dedupes within one token session (P4 Q4).
+ */
+export function createCoordinator({ t3, stateFile, settings, openBoard = () => board(), now = () => new Date() }: CoordinatorOptions) {
+  const { allowlist, machines, coordinator: { projectId, model } } = settings
+
+  /** An item's labels as the brief may show them, or null when any repo it names is off the allowlist. */
+  function item({ message, last }: Thread, state: BriefItem['state']): BriefItem | null {
+    const { rid, repo, dest, machine } = message.labels
+    if (rid === undefined) return null
+    if ([repo, dest].some((named) => named !== undefined && !isAllowlisted(named, allowlist))) return null
+    const lastPost = Date.parse((last ?? message).createdAt)
+    return {
+      rid,
+      channel: message.channel,
+      ...(repo ? { repo } : {}),
+      ...(dest ? { dest } : {}),
+      // A machine label is an agent's text: only a name the host's map holds is shown.
+      ...(machine !== undefined && Object.hasOwn(machines, machine) ? { machine } : {}),
+      state,
+      days: Math.max(0, Math.floor((now().getTime() - lastPost) / day)),
+    }
+  }
+
+  /** What waits on the user and the open work quiet for 3 days, from root labels alone. */
+  async function todaysItems(port: BoardPort) {
+    const waiting = new Map<string, BriefItem>()
+    for (const channel of waitingChannels) {
+      for (const label of ['ask=open', 'status=blocked']) {
+        for (const thread of await allThreads(port, { channel, label: [label] })) {
+          const { ask, status } = thread.message.labels
+          // An answer the user gave since moves a blocked item off the user's list, as in Needs you.
+          if (ask === 'answered' || waiting.has(thread.message.id)) continue
+          const shown = item(thread, status === 'blocked' ? 'blocked' : 'question open')
+          if (shown) waiting.set(thread.message.id, shown)
+        }
+      }
+    }
+    const quiet: BriefItem[] = []
+    for (const thread of await allThreads(port, { channel: channels.work })) {
+      const { status } = thread.message.labels
+      const open = status === undefined || status === 'open' || status === 'blocked'
+      if (!open || now().getTime() - Date.parse((thread.last ?? thread.message).createdAt) < quietAfter) continue
+      const shown = item(thread, status === 'blocked' ? 'blocked' : 'open')
+      if (shown) quiet.push(shown)
+    }
+    // The longest wait first, so a capped list keeps the oldest items.
+    const byAge = (a: BriefItem, b: BriefItem) => b.days - a.days || a.rid.localeCompare(b.rid)
+    return { waiting: [...waiting.values()].sort(byAge), quiet: quiet.sort(byAge) }
+  }
+
+  return {
+    /** The coordinator thread for `date`, started with the brief when the date has none. */
+    async thread(date: string) {
+      const saved = await readState(stateFile)
+      if (saved?.date === date) return saved.threadId
+      const { waiting, quiet } = await todaysItems(createBoardPort(openBoard()))
+      const { threadId } = await t3.launch({
+        title: `devchat coordinator ${date}`,
+        projectId,
+        model,
+        message: brief({ date, allowlist, machines, waiting, quiet }),
+        clientRequestId: `devchat-coordinator@${date}`,
+      })
+      await writeState(stateFile, { date, threadId })
+      return threadId
+    },
+  }
+}
+
+export type Coordinator = ReturnType<typeof createCoordinator>

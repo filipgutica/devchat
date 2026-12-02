@@ -103,7 +103,7 @@ async function foldThread(port: BoardPort, rootId: string) {
 }
 
 /** `<owner>/<repo>` as GitHub names it, with its owner on the allowlist, ignoring case (§5). */
-const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
+export const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
   const owner = isGithubRepo(repo) ? repo.slice(0, repo.indexOf('/')).toLowerCase() : undefined
   return owner !== undefined && allowlist.some((entry) => entry.toLowerCase() === owner)
 }
