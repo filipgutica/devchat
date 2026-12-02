@@ -968,6 +968,27 @@ test('The summary state reads only the `out` records dated in its 7-day window, 
   assert.deepEqual(outReads[0]?.label, ['date=2026-12-02|2026-12-01|2026-11-30|2026-11-29|2026-11-28|2026-11-27|2026-11-26|2026-11-25'])
 })
 
+test('The summary state leaves out a delivery whose message is now queued for a repo off the allowlist', async (t) => {
+  // The writer took `other/secret` before the user took `other` off the allowlist.
+  const host = await startHost(t, { writerAllowlist: ['example', 'other'], allowlist: ['example'] })
+  const base = Date.now()
+  const at = (days: number) => { host.clock.now = new Date(base + days * day) }
+  at(-3)
+  await firstEnable(host)
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'Rerun the nightly import.', repo: 'example/project' },
+    { kind: 'msg', rid: ui(2), text: 'Rerun the weekly import.', repo: 'example/project' },
+  )
+  await host.bridge().run()
+  // The record copied the message's labels when it was sent; a queue since moved the message to `other/secret`.
+  await host.submit({ v: 1, rid: 'queue-1', kind: 'queue', root: ui(1), text: '', by: 'coordinator', dest: 'other/secret' })
+  assert.equal((await host.labels(`app:${ui(1)}`)).dest, 'other/secret')
+  assert.equal((await host.labels(`out:${ui(1)}`)).dest, undefined)
+  at(2)
+
+  assert.deepEqual(noAckLines(await host.coordinator().summaryState(localDate(host.clock.now))), [`${noAckLine} 1 · ${ui(2)}`])
+})
+
 test('The summary state lists a delivery from day 3 past the first page of `out`, with an older record among the newest threads', async (t) => {
   const host = await startHost(t)
   // Board stamps posts with the real time; a record's `date` is the host's, which the clock sets.

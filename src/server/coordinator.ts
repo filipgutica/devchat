@@ -57,11 +57,13 @@ type CoordinatorOptions = {
 export function createCoordinator({ t3, stateFile, settings, openBoard = () => board(), now = () => new Date() }: CoordinatorOptions) {
   const { allowlist, machines, coordinator: { projectId, model } } = settings
 
+  /** Whether a post's `repo` or `dest` label names a repo off the allowlist. */
+  const offList = ({ labels: { repo, dest } }: MessageView) => [repo, dest].some((named) => named !== undefined && !isAllowlisted(named, allowlist))
+
   /** An item's labels as the brief may show them, or null when any repo it names is off the allowlist. */
   function item({ message, last }: Thread, state: BriefItem['state']): BriefItem | null {
     const { rid, repo, dest, machine } = message.labels
-    if (rid === undefined) return null
-    if ([repo, dest].some((named) => named !== undefined && !isAllowlisted(named, allowlist))) return null
+    if (rid === undefined || offList(message)) return null
     const lastPost = Date.parse((last ?? message).createdAt)
     return {
       rid,
@@ -108,9 +110,9 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
   /**
    * The deliveries of the user's posts that T3 took (`fwd` on the post) and that have no ack, from
    * more than a day ago and the last `noAckDays` days by the record's `date`: a record with no
-   * `done` and no `undeliverable`, newest first, by rid. A record off the allowlist, one whose post
-   * or root the user deleted, and one whose root the user resolved (`status=done` or `dropped`) are
-   * left out. One label filter reads the records dated from `noAckDays` days ago through today,
+   * `done` and no `undeliverable`, newest first, by rid. A record whose own labels, post, or root
+   * now name a repo off the allowlist, one whose post or root the user deleted, and one whose root the
+   * user resolved (`status=done` or `dropped`) are left out. One label filter reads the records dated from `noAckDays` days ago through today,
    * every page of them, so the read does not depend on the order Board lists `out` in.
    */
   async function noAck(port: BoardPort) {
@@ -118,12 +120,12 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     const dates = Array.from({ length: noAckDays + 1 }, (_, back) => localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - back)))
     const found: MessageView[] = []
     for (const { message: record } of await allThreads(port, { channel: channels.out, label: [`date=${dates.join('|')}`] })) {
-      const { rid, kind, done, undeliverable, src, root, repo, dest } = record.labels
+      const { rid, kind, done, undeliverable, src, root } = record.labels
       if (rid === undefined || kind === 'summary' || done !== undefined || undeliverable !== undefined) continue
-      if (now().getTime() - Date.parse(record.createdAt) <= day) continue
-      if ([repo, dest].some((named) => named !== undefined && !isAllowlisted(named, allowlist))) continue
+      if (now().getTime() - Date.parse(record.createdAt) <= day || offList(record)) continue
       const [post, rootPost] = await Promise.all([findOwn(port, `app:${src}`), findOwn(port, `app:${root}`)])
       if (!post || post.deleted || post.labels.fwd === undefined || !rootPost || rootPost.deleted) continue
+      if (offList(post) || offList(rootPost)) continue
       if (rootPost.labels.status === 'done' || rootPost.labels.status === 'dropped') continue
       found.push(record)
     }
