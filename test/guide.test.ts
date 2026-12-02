@@ -249,6 +249,26 @@ test('guide.json lanes: each request holds only the fields the fixture names', a
   assert.deepEqual(accepted?.intent, todo.example)
 })
 
+test("guide.json record labels at Board's limits: the client's schema and a real Board agree on every example", async (t) => {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', () => {})
+  const examples = [...fixture.recordLabels.valid.map((c) => ({ ...c, valid: true })), ...fixture.recordLabels.invalid.map((c) => ({ ...c, valid: false }))]
+  for (const [index, { name, labels: candidate, valid }] of examples.entries()) {
+    assert.equal(guideRecordLabels.safeParse(candidate).success, valid, name)
+    // Only the Board-level limits decide a post: a value or key Board refuses must be one the schema refuses.
+    const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: 'guide/global', id: `limit-${index}`, text: 'A learning.', labels: candidate } })
+    if (valid) assert.equal(response.status, 201, `${name}: ${response.body}`)
+    else if (response.status !== 201) assert.equal(response.status, 400, `${name}: ${response.body}`)
+  }
+  for (const { name, text, refused } of fixture.capture.text) {
+    const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: 'guide/global', text } })
+    if (response.status !== 201) assert.notEqual(refused, null, `${name}: Board refuses it (${response.status}), so capture must too`)
+  }
+})
+
 test('guide.json record labels and bundles: valid examples parse, invalid ones are refused', () => {
   for (const { name, labels: valid } of fixture.recordLabels.valid) assert.deepEqual(guideRecordLabels.parse(valid), valid, name)
   for (const { name, labels: invalid } of fixture.recordLabels.invalid) assert.equal(guideRecordLabels.safeParse(invalid).success, false, name)

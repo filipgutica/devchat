@@ -124,16 +124,18 @@ From release 3 a client posts and labels in `guide/*` itself, as the tailnet log
 | `origin` | `explicit` or `inferred` |
 | `generic` | `1`, or unset |
 | `created` | `YYYY-MM-DD` |
-| `linked` | Up to 16 distinct subject slugs, comma-separated |
-| `trigger.<event>` | `1`, with `<event>` a subject slug |
+| `linked` | Up to 16 distinct subject slugs, comma-separated, at most 256 characters in all |
+| `trigger.<event>` | `1`, with `<event>` a subject slug of at most 56 characters |
 | `superseded-by` | The `rid` of the record that replaced it |
 | `pin` | `1`, or unset |
-| `used.<machine>` | `YYYY-MM-DD`, the last day the machine showed it |
+| `used.<machine>` | `YYYY-MM-DD`, the last day the machine showed it; `<machine>` is at most 59 of `a-z`, `0-9`, `.`, `_`, `-` |
 | `mig.<n>` | The Field Guide ID (`guidance:v1:<64 hex>`) of the n-th migrated source |
+
+Board 0.56.1 bounds every label, and these limits come from it: a key is 1 to 64 of `a-z`, `0-9`, `.`, `_`, and `-`, starting with a letter or digit, outside `board.`; a value is at most 256 UTF-16 code units, with no NUL, control character, or lone surrogate. Text holds no NUL and no lone surrogate. `boardLabelKey` and `isStorable` in the package root check them.
 
 **Fingerprint.** Field Guide's formula: the SHA-256, in hex, of `JSON.stringify([1, <scope string>, <subject>, <normalized learning>])`. The scope string is `shared` for `guide/global`, and `project:remote:github.com/<owner>/<repo>`, lowercased, for a project channel. Normalizing applies NFC, lowercases, collapses whitespace to one space, trims, and strips trailing `.`, `!`, and `?`. Migration hashes an old record with the same scope string, its repo lowercased, so a migrated record and a fresh capture of the same learning get the same fingerprint.
 
-**Capture.** A capture is refused when its text is over 400 UTF-16 code units, holds the literal `[confirmed]`, is empty once normalized, or fails the strict `general` guard (`fixtures/guard.json`). When no record has its `rid`, it posts the root, then its first observation. When one does, it acts by that record's `state`, as Field Guide does:
+**Capture.** A capture is refused when its text is over 400 UTF-16 code units, holds a NUL or a lone surrogate, holds the literal `[confirmed]`, is empty once normalized, or fails the strict `general` guard (`fixtures/guard.json`). When no record has its `rid`, it posts the root, then its first observation. When one does, it acts by that record's `state`, as Field Guide does:
 
 | Existing `state` | Capture |
 | --- | --- |

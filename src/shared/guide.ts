@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { fitsGuideText, guideTextMax, type GuideRecordLabels, type GuideState, type ObservationLabels } from './layout.ts'
+import { fitsGuideText, guideTextMax, isStorable, type GuideRecordLabels, type GuideState, type ObservationLabels } from './layout.ts'
 
 /**
  * The guidance contract of release 3 (§2, §4, §6, §9) as code: how a capture names its record, when
@@ -91,11 +91,13 @@ export function promotedState({ current, explicit, relationship, channel, generi
 }
 
 /**
- * Why a capture's text is refused, or null: over 400 UTF-16 code units, the reserved marker
- * `[confirmed]` (§6), nothing left after normalization, or the strict `general` guard.
+ * Why a capture's text is refused, or null: over 400 UTF-16 code units, a NUL or lone surrogate
+ * (Board stores neither), the reserved marker `[confirmed]` (§6), nothing left after
+ * normalization, or the strict `general` guard.
  */
 export function captureTextRefusal(text: string, guard: (text: string) => string | null): string | null {
   if (!fitsGuideText(text)) return `over ${guideTextMax} characters`
+  if (!isStorable(text)) return 'holds a NUL character or a lone surrogate'
   if (text.includes('[confirmed]')) return 'holds the reserved marker [confirmed]'
   if (normalizeLearning(text) === '') return 'no learning in the text'
   return guard(text)

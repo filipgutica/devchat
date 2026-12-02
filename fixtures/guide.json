@@ -143,6 +143,16 @@
         "refused": "holds the reserved marker [confirmed]"
       },
       {
+        "name": "a NUL character, which Board refuses in text",
+        "text": "Run the tests\u0000 first.",
+        "refused": "holds a NUL character or a lone surrogate"
+      },
+      {
+        "name": "a lone surrogate, which Board refuses in text",
+        "text": "Run the tests \ud800 first.",
+        "refused": "holds a NUL character or a lone surrogate"
+      },
+      {
         "name": "nothing but punctuation",
         "text": " ?! ",
         "refused": "no learning in the text"
@@ -1041,6 +1051,45 @@
           "act": "1",
           "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
         }
+      },
+      {
+        "name": "linked at Board's 256-character value limit",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "linked": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      {
+        "name": "a trigger at Board's 64-character key limit (a 56-character event)",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "trigger.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "1"
+        }
+      },
+      {
+        "name": "a used label at Board's 64-character key limit (a 59-character machine)",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "used.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": "2026-12-01"
+        }
       }
     ],
     "invalid": [
@@ -1118,6 +1167,58 @@
           "generic": "1",
           "created": "2026-12-01",
           "trigger.pre-commit": "1"
+        }
+      },
+      {
+        "name": "linked over Board's 256-character value limit: two 128-character subjects",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "linked": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      {
+        "name": "a trigger key over Board's 64 characters: a 57-character event",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "trigger.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "1"
+        }
+      },
+      {
+        "name": "a used key over Board's 64 characters: a 60-character machine",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "used.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": "2026-12-01"
+        }
+      },
+      {
+        "name": "a used key with a capital, which no Board key holds",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "used.Laptop": "2026-12-01"
         }
       }
     ]

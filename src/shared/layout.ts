@@ -94,9 +94,11 @@ export const labelValue = z.string().min(1).max(256)
   .refine((value) => !loneSurrogate.test(value), 'A label value has no lone surrogates')
 // Board 0.56.1 stores a message text of at most 10,000 characters, not blank, with no NUL and no
 // lone surrogate: anything else it refuses after the intent was accepted.
+/** Whether Board 0.56.1 stores `value` in a text or label: no NUL and no lone surrogate. */
+export const isStorable = (value: string) => !value.includes('\0') && !loneSurrogate.test(value)
 const text = z.string().max(10_000)
   .refine((value) => value.trim().length > 0, 'Post text is required')
-  .refine((value) => !value.includes('\0') && !loneSurrogate.test(value), 'Post text has no NUL and no lone surrogates')
+  .refine(isStorable, 'Post text has no NUL and no lone surrogates')
 const base = {
   v: z.literal(1),
   rid,
@@ -217,10 +219,18 @@ export const guideChannel = z.union([
     'A project guidance channel is guide/gh/<owner>/<repo>, lowercased'),
 ])
 
-/** The labels with a key prefix, and the value each takes. */
+/**
+ * A label key as Board 0.56.1 takes it: 1 to 64 lowercase letters, digits, `.`, `_`, and `-`,
+ * starting with a letter or digit, outside Board's own `board.` namespace. So a `trigger.<event>`
+ * event is at most 56 characters, and a `used.<machine>` machine at most 59, in that alphabet.
+ */
+export const boardLabelKey = z.string().max(64).regex(/^[a-z0-9][a-z0-9_.-]*$/, 'A label key is 1 to 64 of a-z, 0-9, ., _, and -')
+  .refine((key) => !key.startsWith('board.') && !Object.hasOwn(Object.prototype, key) && key !== 'prototype', 'A label key Board reserves')
+
+/** The labels with a key prefix, and the value each takes; `boardLabelKey` bounds the whole key. */
 const guidePrefixedLabels = [
   { prefix: 'trigger.', key: subjectKey, value: z.literal('1') },
-  { prefix: 'used.', key: labelValue, value: day },
+  { prefix: 'used.', key: z.string().min(1), value: day },
   { prefix: 'mig.', key: z.string().regex(/^[1-9][0-9]{0,3}$/), value: fieldGuideId },
 ] as const
 const guideRecordFixedLabels = {
@@ -232,8 +242,8 @@ const guideRecordFixedLabels = {
   origin: z.enum(['explicit', 'inferred']),
   generic: z.literal('1').optional(),
   created: day,
-  // Linked subject keys, comma-separated, as Field Guide's linkedSubjects (at most 16).
-  linked: z.string().refine((value) => {
+  // Linked subject keys, comma-separated, as Field Guide's linkedSubjects (at most 16), within Board's 256-character value.
+  linked: labelValue.refine((value) => {
     const subjects = value.split(',')
     return subjects.length <= 16 && new Set(subjects).size === subjects.length && subjects.every((subject) => subjectKey.safeParse(subject).success)
   }, 'linked is up to 16 distinct subject keys, comma-separated').optional(),
@@ -243,6 +253,10 @@ const guideRecordFixedLabels = {
 /** A guidance record root's labels (§2): the fixed keys above, plus `trigger.<event>`, `used.<machine>`, and `mig.<n>`. */
 export const guideRecordLabels = z.looseObject(guideRecordFixedLabels).superRefine((labels, context) => {
   for (const [key, value] of Object.entries(labels)) {
+    if (!boardLabelKey.safeParse(key).success || !labelValue.safeParse(value).success) {
+      context.addIssue({ code: 'custom', path: [key], message: `${key} is not a label Board 0.56.1 stores` })
+      continue
+    }
     if (Object.hasOwn(guideRecordFixedLabels, key)) continue
     const prefixed = guidePrefixedLabels.find(({ prefix }) => key.startsWith(prefix))
     if (!prefixed || !prefixed.key.safeParse(key.slice(prefixed.prefix.length)).success || !prefixed.value.safeParse(value).success) {
