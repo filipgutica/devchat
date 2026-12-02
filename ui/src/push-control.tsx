@@ -39,7 +39,8 @@ async function detect(publicKey: string): Promise<PushState> {
   if (Notification.permission === 'denied') return 'denied'
   const subscription = await registration.pushManager.getSubscription()
   if (!subscription || Notification.permission !== 'granted' || !madeWith(subscription, publicKey)) return 'off'
-  return await isPushSubscribed(subscription.toJSON()) ? 'on' : 'off'
+  // An app that can't say reads as off: Turn on then hands it the subscription again.
+  return await isPushSubscribed(subscription.toJSON()) === true ? 'on' : 'off'
 }
 
 /**
@@ -47,7 +48,11 @@ async function detect(publicKey: string): Promise<PushState> {
  * device, and hands the subscription to the app; Turn off removes it again. It shows nothing while
  * the host has push off.
  */
-export function PushControl({ offline }: { offline: boolean }) {
+export function PushControl({ offline, refreshed }: {
+  offline: boolean
+  /** The page's latest read: each new one checks that the app still keeps this device. */
+  refreshed: unknown
+}) {
   const [info, setInfo] = useState<PushInfo>()
   const [state, setState] = useState<PushState>('hidden')
   const [busy, setBusy] = useState(false)
@@ -69,6 +74,19 @@ export function PushControl({ offline }: { offline: boolean }) {
     detect(info.publicKey).then((found) => { if (current) setState(found) }, () => {})
     return () => { current = false }
   }, [info])
+
+  // While on, each refresh asks the app again: a device it forgot reads off. An answer that comes
+  // after a toggle started is dropped, and one the app can't give changes nothing.
+  useEffect(() => {
+    if (state !== 'on' || busy || offline) return
+    let current = true
+    void (async () => {
+      const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription()
+      const kept = subscription ? await isPushSubscribed(subscription.toJSON()) : false
+      if (current && kept === false) setState('off')
+    })().catch(() => {})
+    return () => { current = false }
+  }, [refreshed, state, busy, offline])
 
   // After a toggle, focus moves to the button that replaced the one pressed.
   useEffect(() => {

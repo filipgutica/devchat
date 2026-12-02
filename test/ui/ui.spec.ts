@@ -1680,6 +1680,19 @@ test.describe('with push on', () => {
     expect(host.pushes).toEqual([1, 2].map(() => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', text: 'An agent is waiting on you' })))
   })
 
+  test('An open page reads off at its next refresh once the host no longer keeps the device', async ({ page, host }) => {
+    await fakePushService(page, host)
+    await page.clock.install()
+    await open(page, host)
+    await page.getByRole('button', { name: 'Turn on notifications' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications are on for this device.' })).toBeVisible()
+
+    await page.evaluate(() => fetch('/api/ui/push/subscriptions', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device' }) }))
+    await page.clock.runFor(15_000)
+    await expect(page.getByRole('status').filter({ hasText: 'Get a notification on this device when an agent is waiting on you.' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible()
+  })
+
   test('Notifications the browser blocks say where to allow them, with no button', async ({ page, host }) => {
     await fakePushService(page, host, { permission: 'denied' })
     await open(page, host)

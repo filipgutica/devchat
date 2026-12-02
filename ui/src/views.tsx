@@ -73,7 +73,7 @@ export function NeedsYouView({ data, offline, onSaved, ...shared }: Shared & {
     <>
       <header className="toolbar view-heading"><h1>Needs you</h1></header>
       <div className="view-body">
-        <PushControl offline={offline} />
+        <PushControl offline={offline} refreshed={data} />
         {!data && <p className="quiet">Loading…</p>}
         {data && data.open.length === 0 && (
           <p className="quiet">Nothing needs you. Agents ask here when they need an answer. You can also message the coordinator.</p>
