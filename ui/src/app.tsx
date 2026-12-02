@@ -128,7 +128,9 @@ export function App() {
       }
       // A refusal is an answer from the host, so the page is not offline, whatever it showed before.
       if (error instanceof WrongHost) setOffline(false)
-      setReadError(error instanceof Error ? error : new Error(String(error)))
+      // A refusal stays until a read succeeds: another failure after it says nothing about the address.
+      const failed = error instanceof Error ? error : new Error(String(error))
+      setReadError((shown) => (shown instanceof WrongHost && !(failed instanceof WrongHost) ? shown : failed))
     }
   }, [])
 

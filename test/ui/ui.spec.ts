@@ -1867,6 +1867,26 @@ test('A refusal that follows an outage replaces the offline notice and the board
   await expect(page.getByRole('textbox')).toHaveCount(0)
 })
 
+test('A refusal stays until a read succeeds: a failed read after it does not bring back the board', async ({ page, host }) => {
+  await open(page, host, '#/global')
+  await page.route('**/api/ui/**', (route) => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'wrong host' }) }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  const refusal = page.getByRole('alert').filter({ hasText: "devchat doesn't answer at" })
+  await expect(refusal).toBeVisible()
+  // The next read fails some other way: the page still can't trust what it showed, so the refusal stays.
+  await page.unroute('**/api/ui/**')
+  await page.route('**/api/ui/**', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the board did not answer' }) }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await page.waitForResponse((response) => response.url().includes('/api/ui/') && response.status() === 500)
+  await expect(refusal).toBeVisible()
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+  // A read that succeeds brings the board back.
+  await page.unroute('**/api/ui/**')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(refusal).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: 'New todo in #global' })).toBeVisible()
+})
+
 test('A saved channel the page cannot link to falls back to #global, and the page still renders', async ({ page, host }) => {
   await page.setViewportSize(phone)
   // A repo segment with a lone surrogate parses as a route, but cannot be encoded back into one.
