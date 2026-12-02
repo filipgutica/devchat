@@ -33,9 +33,12 @@
 
 /* ---------- Application shell: reference.html's sidebar and main, with the thread pane as a third column ---------- */
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-.shell { display: grid; grid-template-columns: 15rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100dvh; }
+/* `viewport-fit=cover` lets the page reach under a notch, so the shell keeps its content clear of one. */
+.shell { display: grid; grid-template-columns: 15rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100dvh; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
 .notices { grid-column: 1 / -1; }
-.notices > .alert { margin: var(--space-3) var(--space-6); }
+.notices > .alert, .refused > .alert { margin: var(--space-3) var(--space-6); }
+/* A page at an address the host does not take shows only why, across the whole width. */
+.refused { grid-column: 1 / -1; }
 .shell.has-thread { grid-template-columns: 15rem minmax(16rem, 1fr) auto; }
 .navigation { display: flex; flex-direction: column; gap: var(--space-4); }
 .sidebar { min-height: 0; overflow: auto; padding: var(--space-3); border-right: 1px solid var(--color-border-subtle); background: var(--color-surface); }
@@ -78,9 +81,51 @@ main:focus { outline: none; }
 /* Back replaces Close on a phone, where the thread replaces the list. */
 .pane-back { display: none; }
 
+/* The bottom bar: phones only. Its items take the navigation list's row look, the current one its lifted fill. */
+.tabbar { display: none; }
+.tabbar > :is(a, button) { display: flex; align-items: center; justify-content: center; gap: var(--space-2); min-width: 0; min-height: var(--control-touch); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-inline); background: none; color: var(--color-muted); font: inherit; font-size: var(--text-sm); text-decoration: none; cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out); }
+@media (hover: hover) { .tabbar > :is(a, button):hover { background: var(--color-row-hover); color: var(--color-text); text-decoration: none; } }
+.tabbar > [aria-current="page"], .tabbar > [aria-current="page"]:hover { background: var(--color-nav-current); box-shadow: var(--shadow-nav-current); color: var(--color-nav-current-text); font-weight: var(--weight-medium); }
+/* Inset: the items fill the bar's height, and a ring outside one would cross into the next. */
+.tabbar > :is(a, button):focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(var(--focus-width) * -1); }
+.tabbar .count { color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.tabbar-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (forced-colors: active) { .tabbar > [aria-current="page"] { border-block-end: 2px solid Highlight; } }
+
 @media (max-width: 800px) {
-  /* The page scrolls as a whole on phones, with navigation in the app bar's drawer. */
-  .shell, .shell.has-thread { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; align-content: start; height: auto; min-height: 100dvh; }
+  /* The page scrolls as a whole on phones: the app bar, the content, then the bottom bar, whose
+     Channels opens the drawer. The content grows to fill the screen, so a short list still leaves its
+     composer at the screen's foot. */
+  :root {
+    --tabbar-height: calc(var(--control-touch) + 2 * var(--space-1) + 1px + env(safe-area-inset-bottom));
+    --pinned-lift: 0px;
+    /* Keyboard focus scrolls a row clear of the pinned footer and the bar (WCAG 2.4.11). */
+    scroll-padding-bottom: calc(var(--tabbar-height) + var(--pinned-lift) + var(--foot-height, 0px));
+  }
+  .shell, .shell.has-thread { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
+  main { flex: 1 0 auto; }
+  .appbar > h1 { padding-inline-start: var(--space-2); }
+  /* Every composer pins to the screen's foot, above the bottom bar and the on-screen keyboard. It stays
+     in the flow, so the list's last row always ends above it. */
+  .view-foot, .thread-pane > .composer { position: sticky; bottom: calc(var(--tabbar-height) + var(--pinned-lift)); z-index: 1; background: var(--color-bg); }
+  .view-foot { padding-block: var(--space-2); }
+  /* A row's link is one line centred in its touch-height row: focus scrolls the whole row clear of the
+     footer, not just the link's line. */
+  .rows .row-text { scroll-margin-block: calc((var(--control-touch) - 1lh) / 2); }
+  .tabbar {
+    position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1);
+    height: var(--tabbar-height); padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--color-border-subtle); background: var(--color-bg);
+  }
+  /* While a composer has focus the keyboard is up: the bar steps aside, and the composer rises to the
+     visible edge, onto the keyboard, and clear of the home indicator when there is no keyboard. */
+  :root:has(.composer:focus-within) {
+    --tabbar-height: 0px; --pinned-lift: var(--keyboard-inset, 0px);
+    --foot-safe: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px));
+  }
+  :root:has(.composer:focus-within) .tabbar { display: none; }
+  :root:has(.composer:focus-within) .view-foot { padding-bottom: calc(var(--space-2) + var(--foot-safe)); }
+  :root:has(.composer:focus-within) .thread-pane > .composer { padding-bottom: calc(var(--space-3) + var(--foot-safe)); }
   .sidebar, .view-heading, .toolbar h1 { display: none; }
   .navigation .navlist a { min-height: var(--control-touch); }
   .mobile-search { display: block; margin: var(--space-2) var(--space-4); }
@@ -90,10 +135,10 @@ main:focus { outline: none; }
 }
 @media (max-width: 640px) {
   .toolbar, .view-foot { padding-inline: var(--space-4); }
-  .notices > .alert { margin-inline: var(--space-4); }
+  :is(.notices, .refused) > .alert { margin-inline: var(--space-4); }
   .view-body { padding-inline: var(--space-2); }
   .shell.has-thread > main { display: none; }
-  .thread-pane { border-top: 0; }
+  .thread-pane { flex: 1 0 auto; border-top: 0; }
   .pane-back { display: inline-flex; }
   .pane-close { display: none; }
   /* Back and the title share the first row; the state badge and Resolve wrap below them. */

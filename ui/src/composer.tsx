@@ -1,10 +1,11 @@
 import { Button } from '@ui-sdk/react/button'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { UserWrite } from '../../src/shared/layout.ts'
 import { newRid, type Draft } from './api.ts'
 import { attemptWrite, readComposer, updateComposer, useComposerState, type ComposerState, type PendingWrite } from './composer-store.ts'
 import { formats, useComposerEditor } from './editor.ts'
 import { Icon } from './icons.tsx'
+import { usePinnedFoot } from './pinned-foot.ts'
 
 /** The question a reply answers now: the post `turn` names while `ask=open`. */
 export type Question = { rid: string; text: string }
@@ -47,6 +48,8 @@ export function Composer({ storeKey, label, hint, offline, toDraft, question, on
   const [focused, setFocused] = useState(false)
   const [formatsOpen, setFormatsOpen] = useState(false)
   const update = (change: (state: ComposerState) => Partial<ComposerState>) => updateComposer(storeKey, change)
+  const root = useRef<HTMLDivElement>(null)
+  usePinnedFoot(root)
 
   const busy = status.status === 'busy'
   const error = status.status === 'error' ? status : null
@@ -117,6 +120,7 @@ export function Composer({ storeKey, label, hint, offline, toDraft, question, on
 
   return (
     <div
+      ref={root}
       className={active ? 'composer is-active' : 'composer'}
       onFocus={() => setFocused(true)}
       onBlur={(event) => {

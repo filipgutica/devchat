@@ -1170,15 +1170,17 @@ test('A line the author broke stays broken in the rendered message, once for a M
   }
 })
 
-test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a backdrop tap', async ({ page, host }) => {
+test('At 390px the bottom bar\'s Channels opens a focus-trapped drawer that closes on Escape or a backdrop tap', async ({ page, host }) => {
   await host.seed()
   await page.setViewportSize({ width: 390, height: 844 })
   await open(page, host)
-  const menu = page.getByRole('button', { name: 'Menu', exact: true })
+  const menu = page.getByRole('navigation', { name: 'Switch view' }).getByRole('button', { name: 'Channels', exact: true })
   const drawer = page.getByRole('dialog', { name: 'devchat' })
   await expect(page.locator('.appbar').getByRole('heading', { name: 'Needs you', level: 1 })).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Channels' })).toHaveCount(0)
   await expect(page.locator('.sidebar')).toBeHidden()
+  // The bottom bar replaces the app bar's Menu.
+  await expect(page.getByRole('button', { name: 'Menu', exact: true })).toHaveCount(0)
 
   await menu.press('Enter')
   await expect(drawer).toBeVisible()
@@ -1198,6 +1200,7 @@ test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a back
   await expect(drawer).toBeVisible()
   await expect(menu).toHaveAttribute('aria-expanded', 'true')
   await expect(menu).toHaveAttribute('aria-controls', await drawer.getAttribute('id') ?? '')
+  // The backdrop, right of the drawer and above the bottom bar.
   await page.mouse.click(380, 420)
   await expect(drawer).toBeHidden()
   await expect(menu).toBeFocused()
@@ -1620,4 +1623,274 @@ test.describe('delivery lines with a coordinator', () => {
     await page.reload()
     await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText(['Sent to the coordinator', 'Not delivered: thread is gone'])
   })
+})
+
+test.describe('the dev host at localhost', () => {
+  test.use({ hostOptions: { loopbackAliases: ['localhost'] } })
+  test('reads and writes at localhost as at 127.0.0.1', async ({ page, host }) => {
+    const local = host.urls.find((url) => url.startsWith('http://localhost:'))!
+    await page.goto(`${local}#/global`)
+    const field = composer(page, 'New todo in #global')
+    await expect(page.getByText('No open todos in #global.')).toBeVisible()
+    await field.fill('Back up the photos.')
+    await field.press('Enter')
+    await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect((await posts(host, 'todos')).map((post) => post.text)).toEqual(['Back up the photos.'])
+  })
+})
+
+test.describe('a page at an address the host does not take', () => {
+  // The dev host names the addresses it takes; `localhost` is not one of them here.
+  test.use({ hostOptions: { loopbackAliases: ['devchat.invalid'] } })
+  test('the alert names each address the dev host takes, as a link to this view there', async ({ page, host }) => {
+    const port = new URL(host.url).port
+    await page.goto(`http://localhost:${port}/#/global`)
+    const alert = page.getByRole('alert')
+    await expect(alert).toHaveText(`devchat doesn't answer at localhost:${port}. Open it at 127.0.0.1:${port} or devchat.invalid:${port}.`)
+    await expect(alert.getByRole('link', { name: `127.0.0.1:${port}` })).toHaveAttribute('href', `http://127.0.0.1:${port}/#/global`)
+  // The refusal takes the board's place: nothing loads, and there is nowhere to type.
+  await expect(page.getByText('Loading…')).toHaveCount(0)
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+  })
+})
+
+test('A page at an address the host does not take says so without naming the host, as the host app answers', async ({ page, host }) => {
+  const port = new URL(host.url).port
+  await page.goto(`http://localhost:${port}/#/needs-you`)
+  await expect(page.getByRole('alert')).toHaveText(`devchat doesn't answer at localhost:${port}. Open it at its tailnet address, the one devchat-host set up.`)
+  await expect(page.getByRole('alert').getByRole('link')).toHaveCount(0)
+  // The refusal takes the board's place: nothing loads, and there is nowhere to type.
+  await expect(page.getByText('Loading…')).toHaveCount(0)
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+})
+
+/** The bottom edge of each part of a phone screen, in CSS pixels from the top of the viewport. */
+const bottomOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().bottom)
+const topOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().top)
+const phone = { width: 375, height: 812 }
+/**
+ * Sets what `visualViewport` reports, as an on-screen keyboard or a pinch zoom would, and fires the
+ * resize the browser would; null puts the real values back. Playwright cannot open a soft keyboard.
+ */
+async function simulateVisualViewport(page: Page, value: { height: number; offsetTop: number; scale: number } | null) {
+  await page.evaluate((next) => {
+    const viewport = window.visualViewport!
+    for (const key of ['height', 'offsetTop', 'scale'] as const) {
+      if (next) Object.defineProperty(viewport, key, { configurable: true, get: () => next[key] })
+      else delete (viewport as unknown as Record<string, unknown>)[key]
+    }
+    viewport.dispatchEvent(new Event('resize'))
+  }, value)
+}
+/** Two edges meet, to the device pixel: WebKit's iPhone at 3x can round a sticky edge by a fraction. */
+const expectEdge = (actual: number, expected: number) => expect(Math.abs(actual - expected), `${actual} ≈ ${expected}`).toBeLessThanOrEqual(1)
+
+test('On a phone the bottom bar goes to Needs you, the last channel, or the drawer in one tap, and its count follows the board', async ({ page, host }) => {
+  await host.seed()
+  await page.setViewportSize(phone)
+  await open(page, host)
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  const needsYou = bar.getByRole('link', { name: 'Needs you, 2 waiting', exact: true })
+  await expect(needsYou).toHaveAttribute('aria-current', 'page')
+  await expect(needsYou).toHaveText('Needs you 2')
+  // Before any channel, the channel item is #global.
+  await bar.getByRole('link', { name: '#global', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '#global', level: 1 })).toBeVisible()
+  await expect(bar.getByRole('link', { name: '#global', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(needsYou).not.toHaveAttribute('aria-current')
+
+  // A channel picked in the drawer becomes the bar's channel, on the tab it was left on.
+  await bar.getByRole('button', { name: 'Channels', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'devchat' })
+  await drawer.getByRole('link', { name: '#devchat', exact: true }).click()
+  // The drawer takes taps outside it until it has finished closing.
+  await expect(drawer).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Work' }).click()
+  await needsYou.click()
+  await expect(page.getByRole('heading', { name: 'Needs you', level: 1 })).toBeVisible()
+  await bar.getByRole('link', { name: '#devchat', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '#devchat', level: 1 })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Work' })).toHaveAttribute('aria-selected', 'true')
+
+  // Each item is a 44px touch target, and the keyboard reaches each with a visible ring.
+  for (const item of await bar.locator(':scope > *').all()) expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  await bar.getByRole('button', { name: 'Channels', exact: true }).focus()
+  await page.keyboard.press('Shift+Tab')
+  const channel = bar.getByRole('link', { name: '#devchat', exact: true })
+  await expect(channel).toBeFocused()
+  expect(await channel.evaluate((link) => getComputedStyle(link).outlineStyle)).toBe('solid')
+
+  // A new question raises the count at the next read, here the one the browser coming back on line makes.
+  await host.submit({ ...agent, rid: 'work-new', kind: 'work', channel: 'work', text: 'Pick a port.' })
+  await host.submit({ ...agent, rid: 'ask-new', root: 'work-new', kind: 'ask', text: 'Which port?' })
+  await host.pass()
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(bar.getByRole('link', { name: 'Needs you, 3 waiting', exact: true })).toBeVisible()
+})
+
+test('On the desktop there is no bottom bar, and the sidebar and the composer keep their places', async ({ page, host }) => {
+  await host.seed()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await open(page, host, '#/global')
+  await expect(page.locator('.tabbar')).toBeHidden()
+  await expect(page.locator('.appbar')).toBeHidden()
+  await expect(page.getByRole('complementary', { name: 'devchat' })).toBeVisible()
+  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(240)
+  // The composer is the foot of the view's own column, not pinned to the screen.
+  expect(await page.locator('.view-foot').evaluate((foot) => getComputedStyle(foot).position)).toBe('static')
+  expect(await bottomOf(page.locator('.view-foot'))).toBe(800)
+})
+
+for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: '?tab=messages', label: 'Message #global' }]) {
+  test(`On a phone the ${label} composer sits at the screen's foot above the bottom bar, which hides while it has focus @composer`, async ({ page, host }) => {
+    await page.setViewportSize(phone)
+    await open(page, host, `#/global${tab}`)
+    const foot = page.locator('.view-foot')
+    const bar = page.getByRole('navigation', { name: 'Switch view' })
+    await expect(bar).toBeVisible()
+    // An empty channel still puts its composer at the foot, right on the bar, and the bar at the screen's edge.
+    expectEdge(await bottomOf(bar), phone.height)
+    expectEdge(await bottomOf(foot), await topOf(bar))
+
+    await composer(page, label).focus()
+    await expect(bar).toBeHidden()
+    expectEdge(await bottomOf(foot), phone.height)
+    // Above the keyboard, at any zoom: a keyboard shrinks the visual viewport, and the composer
+    // follows the visible edge, here at 1 and while pinch-zoomed to 1.5.
+    for (const keyboard of [{ height: 512, offsetTop: 0, scale: 1 }, { height: 240, offsetTop: 120, scale: 1.5 }]) {
+      await simulateVisualViewport(page, keyboard)
+      expectEdge(await bottomOf(foot), keyboard.offsetTop + keyboard.height)
+    }
+    await simulateVisualViewport(page, null)
+    expectEdge(await bottomOf(foot), phone.height)
+
+    await page.getByRole('heading', { name: '#global', level: 1 }).click()
+    await expect(bar).toBeVisible()
+    expectEdge(await bottomOf(foot), await topOf(bar))
+  })
+}
+
+test('On a phone a long list scrolls behind the pinned composer, and its last row ends above it @composer', async ({ page, host }) => {
+  for (let n = 1; n <= 30; n++) await host.submit({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `Todo ${n}.` })
+  await host.pass()
+  await page.setViewportSize(phone)
+  await open(page, host, '#/global')
+  const foot = page.locator('.view-foot')
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  await page.evaluate(() => window.scrollTo(0, 0))
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(phone.height)
+  expectEdge(await bottomOf(foot), await topOf(bar))
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  expectEdge(await bottomOf(foot), await topOf(bar))
+  const last = rows(page, 'Open todos in #global').last()
+  await expect(last).toContainText('Todo 30.')
+  expect(await bottomOf(last)).toBeLessThanOrEqual(await topOf(foot))
+
+  // Tabbing down the list from the top scrolls each focused row fully into view above the footer (WCAG
+  // 2.4.11), and still does once a long draft has made the footer taller.
+  for (const draft of ['', 'One\nTwo\nThree\nFour']) {
+    if (draft) {
+      await composer(page, 'New todo in #global').fill(draft)
+      await expect.poll(async () => (await foot.boundingBox())!.height).toBeGreaterThan(100)
+    }
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await rows(page, 'Open todos in #global').first().getByRole('link').focus()
+    for (let n = 2; n <= 30; n++) {
+      await page.keyboard.press('Tab')
+      const row = page.locator('li:has(> a:focus)')
+      await expect(row).toContainText(`Todo ${n}.`)
+      expect(await topOf(row), `Todo ${n} top`).toBeGreaterThanOrEqual(0)
+      expect(await bottomOf(row), `Todo ${n} bottom, draft ${JSON.stringify(draft)}`).toBeLessThanOrEqual(await topOf(foot))
+    }
+  }
+})
+
+test('On a phone the reply composer of an open thread sits above the bottom bar @composer', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+  await host.pass()
+  await page.setViewportSize(phone)
+  await open(page, host, '#/global?tab=work&thread=work-1')
+  const reply = page.locator('.thread-pane > .composer')
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  await expect(reply.getByRole('textbox')).toBeVisible()
+  expectEdge(await bottomOf(bar), phone.height)
+  expectEdge(await bottomOf(reply), await topOf(bar))
+  await reply.getByRole('textbox').focus()
+  await expect(bar).toBeHidden()
+  expectEdge(await bottomOf(reply), phone.height)
+})
+
+test('On a phone the bar remembers the last channel across a reload, and falls back to #global without storage', async ({ page, host }) => {
+  await page.setViewportSize(phone)
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  await open(page, host, '#/repo/example/devchat?tab=work')
+  await open(page, host, '#/needs-you')
+  await page.reload()
+  await expect(bar.getByRole('link', { name: '#devchat', exact: true })).toHaveAttribute('href', '#/repo/example/devchat?tab=work')
+
+  // Storage that throws, as in a locked-down private window: the bar still works, from #global.
+  const blocked = await page.context().newPage()
+  await blocked.setViewportSize(phone)
+  await blocked.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError') } }))
+  const errors: string[] = []
+  blocked.on('pageerror', (error) => errors.push(error.message))
+  await open(blocked, host, '#/needs-you')
+  const blockedBar = blocked.getByRole('navigation', { name: 'Switch view' })
+  await expect(blockedBar.getByRole('link', { name: '#global', exact: true })).toBeVisible()
+  await open(blocked, host, '#/repo/example/devchat')
+  await expect(blockedBar.getByRole('link', { name: '#devchat', exact: true })).toHaveAttribute('aria-current', 'page')
+  expect(errors).toEqual([])
+  await blocked.close()
+})
+
+test('At 375px a thread link at an address the host does not take still shows the refusal', async ({ page, host }) => {
+  await page.setViewportSize(phone)
+  const port = new URL(host.url).port
+  await page.goto(`http://localhost:${port}/#/global?thread=seed-work-1`)
+  await expect(page.getByRole('alert')).toContainText(`devchat doesn't answer at localhost:${port}.`)
+  await expect(page.getByRole('alert')).toBeInViewport()
+})
+
+test('A refusal that follows an outage replaces the offline notice and the board', async ({ page, host }) => {
+  await open(page, host, '#/global')
+  await takeHostDown(page, host)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  const offline = page.getByRole('status').filter({ hasText: "Offline: devchat can't be reached." })
+  await expect(offline).toBeVisible()
+  // The host comes back answering at another address only, as after a move to a new tailnet name.
+  host.setReachable(true)
+  await page.route('**/api/ui/**', (route) => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'wrong host' }) }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByRole('alert')).toContainText("devchat doesn't answer at")
+  await expect(offline).toHaveCount(0)
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+})
+
+test('A refusal stays until a read succeeds: a failed read after it does not bring back the board', async ({ page, host }) => {
+  await open(page, host, '#/global')
+  await page.route('**/api/ui/**', (route) => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'wrong host' }) }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  const refusal = page.getByRole('alert').filter({ hasText: "devchat doesn't answer at" })
+  await expect(refusal).toBeVisible()
+  // The next read fails some other way: the page still can't trust what it showed, so the refusal stays.
+  await page.unroute('**/api/ui/**')
+  await page.route('**/api/ui/**', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the board did not answer' }) }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await page.waitForResponse((response) => response.url().includes('/api/ui/') && response.status() === 500)
+  await expect(refusal).toBeVisible()
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+  // A read that succeeds brings the board back.
+  await page.unroute('**/api/ui/**')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(refusal).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: 'New todo in #global' })).toBeVisible()
+})
+
+test('A saved channel the page cannot link to falls back to #global, and the page still renders', async ({ page, host }) => {
+  await page.setViewportSize(phone)
+  // A repo segment with a lone surrogate parses as a route, but cannot be encoded back into one.
+  await page.addInitScript(() => localStorage.setItem('devchat:last-channel', '#/repo/example/a\uD800b'))
+  await open(page, host, '#/needs-you')
+  await expect(page.getByRole('navigation', { name: 'Switch view' }).getByRole('link', { name: '#global', exact: true })).toBeVisible()
 })

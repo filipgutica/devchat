@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, type DeliveryRead, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
+import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, WrongHost, type DeliveryRead, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
 import { DeliveriesInView, isUserMessage } from './delivery.tsx'
 import { authorName, byOf, clock } from './format.ts'
 import { AppNavigation } from './app-navigation.tsx'
 import { Icon, IconSprite } from './icons.tsx'
+import { useKeyboardInset } from './keyboard-inset.ts'
 import { stamp } from './composer-store.ts'
 import { AuthorsInView } from './message.tsx'
 import { parseRoute, routeHref, type Route, type View } from './route.ts'
@@ -37,6 +38,25 @@ async function readList(view: View): Promise<ThreadSummary[] | null> {
 }
 
 /**
+ * Why nothing loads when the page is open at an address the app does not answer, and where to open
+ * it: each address the app names, at this page's scheme and view. Without them, the tailnet name.
+ */
+function WrongHostText({ hosts }: { hosts: string[] }) {
+  const here = (host: string) => `${location.protocol}//${host}${location.pathname}${location.hash}`
+  if (hosts.length === 0) {
+    return <p>devchat doesn't answer at {location.host}. Open it at its tailnet address, the one <code>devchat-host</code> set up.</p>
+  }
+  return (
+    <p>
+      devchat doesn't answer at {location.host}. Open it at{' '}
+      {hosts.map((host, index) => (
+        <span key={host}>{index > 0 && (index === hosts.length - 1 ? ' or ' : ', ')}<a href={here(host)}>{host}</a></span>
+      ))}.
+    </p>
+  )
+}
+
+/**
  * The devchat web UI (§12): Needs you, the channels with their Messages, Todos, and Work tabs, search, and the
  * thread pane. It polls every 15 s. When the host can't be reached it says so, keeps what it has
  * shown, and queues nothing.
@@ -51,7 +71,7 @@ export function App() {
   /** The open thread as last read, and the stamp of that read's finish. */
   const [thread, setThread] = useState<{ rid: string; value: Thread | null; readAt: number }>()
   const [offline, setOffline] = useState(false)
-  const [readError, setReadError] = useState<string | null>(null)
+  const [readError, setReadError] = useState<Error | null>(null)
   const [loadedAt, setLoadedAt] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const routeRef = useRef(route)
@@ -63,6 +83,7 @@ export function App() {
    */
   const opener = useRef<{ link: HTMLElement; scrollY: number; fromList: boolean } | null>(null)
   const shownThread = useRef(route.thread)
+  useKeyboardInset()
 
   const refresh = useCallback(async () => {
     const asked = routeRef.current
@@ -101,8 +122,15 @@ export function App() {
       setLoadedAt(new Date().toISOString())
     } catch (error) {
       if (run !== latest.current) return
-      if (error instanceof Unreachable) setOffline(true)
-      else setReadError(error instanceof Error ? error.message : String(error))
+      if (error instanceof Unreachable) {
+        setOffline(true)
+        return
+      }
+      // A refusal is an answer from the host, so the page is not offline, whatever it showed before.
+      if (error instanceof WrongHost) setOffline(false)
+      // A refusal stays until a read succeeds: another failure after it says nothing about the address.
+      const failed = error instanceof Error ? error : new Error(String(error))
+      setReadError((shown) => (shown instanceof WrongHost && !(failed instanceof WrongHost) ? shown : failed))
     }
   }, [])
 
@@ -170,6 +198,8 @@ export function App() {
   }, [])
 
   const { view } = route
+  // A refusal outranks every other state: until a read succeeds, the page shows only why.
+  const refused = readError instanceof WrongHost ? readError : null
   const threads = list?.key === viewKey(view) ? list.threads ?? undefined : undefined
   const shared = { route, repos, navigate, t3 }
   const waiting = needsYou?.open.length ?? 0
@@ -184,27 +214,36 @@ export function App() {
       <a className="skip" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById('main')?.focus() }}>Skip to content</a>
       <AuthorsInView.Provider value={authors}>
       <DeliveriesInView.Provider value={deliveries}>
-        <div className={route.thread ? 'shell has-thread' : 'shell'}>
+        {/* `has-thread` only while the pane renders: on a phone it hides main, which holds a refusal too. */}
+        <div className={route.thread && !refused ? 'shell has-thread' : 'shell'}>
           {/* Above every column, so the notice shows on a phone too, where the thread replaces the list. */}
           <div className="notices">
-            {offline && (
+            {offline && !refused && (
               <div className="alert warning" role="status">
                 <Icon name="alert" />
                 <p>Offline: devchat can't be reached. {loadedAt ? `Showing what loaded at ${clock(loadedAt)}. ` : ''}It checks again every 15 seconds.</p>
               </div>
             )}
-            {readError && !offline && <div className="alert danger" role="alert"><Icon name="alert" /><p>{readError}</p></div>}
+            {readError && !offline && !refused && <div className="alert danger" role="alert"><Icon name="alert" /><p>{readError.message}</p></div>}
           </div>
-          <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} />
-          <main id="main" tabIndex={-1}>
-            {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
-            {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
-            {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
-            {view.kind === 'not-found' && <NotFoundView />}
-          </main>
-          {route.thread && (
-            <ThreadPane key={route.thread} rid={route.thread} repos={repos} t3={t3} offline={offline} onClose={closeThread} onSaved={onSaved}
-              thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
+          {/* At an address the host does not take, nothing loads and nothing can be written: the page says only that. */}
+          {refused ? (
+            <main id="main" tabIndex={-1} className="refused">
+              <div className="alert danger" role="alert"><Icon name="alert" /><WrongHostText hosts={refused.hosts} /></div>
+            </main>
+          ) : (
+            <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate}>
+              <main id="main" tabIndex={-1}>
+                {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
+                {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
+                {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
+                {view.kind === 'not-found' && <NotFoundView />}
+              </main>
+              {route.thread && (
+                <ThreadPane key={route.thread} rid={route.thread} repos={repos} t3={t3} offline={offline} onClose={closeThread} onSaved={onSaved}
+                  thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
+              )}
+            </AppNavigation>
           )}
         </div>
       </DeliveriesInView.Provider>
