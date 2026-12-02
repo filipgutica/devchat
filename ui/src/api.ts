@@ -15,7 +15,11 @@ export type Message = {
 export type ThreadSummary = { message: Message; replies: number; last: Message | null; turn?: Message | null }
 export type Thread = { root: Message; replies: Message[] }
 export type NeedsYou = { open: ThreadSummary[]; answered: ThreadSummary[] }
-export type Tab = 'todos' | 'work'
+/** A channel's tabs, each a board channel: Messages lists `msg`. */
+export type Tab = 'messages' | 'todos' | 'work'
+const tabChannel = { messages: 'msg', todos: 'todos', work: 'work' } as const satisfies Record<Tab, string>
+/** Whether the app's T3 token works, as `/devchat.json` says (§13): `off` while no coordinator is configured. */
+export type T3State = 'off' | 'connected' | 'not-connected' | 'mode-denied'
 
 /** The host can't be reached: the network failed, or `tailscale serve` found no app behind it. */
 export class Unreachable extends Error {
@@ -68,6 +72,21 @@ export async function readThread(rid: string): Promise<Thread | null> {
   }
 }
 
+/** The app's T3 state from `/devchat.json`, which the app serves beside the UI route. */
+export async function readT3State(): Promise<T3State> {
+  let response: Response
+  try {
+    response = await fetch('/devchat.json', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+  } catch {
+    throw new Unreachable()
+  }
+  if (isUnreachable(response.status)) throw new Unreachable()
+  if (!response.ok) throw new ReadError(response.status, `devchat refused a read (${response.status}): ${await errorText(response)}`)
+  const body: unknown = await response.json()
+  const state = typeof body === 'object' && body !== null && 't3' in body && typeof body.t3 === 'object' && body.t3 !== null && 'state' in body.t3 ? body.t3.state : undefined
+  return state === 'connected' || state === 'not-connected' || state === 'mode-denied' ? state : 'off'
+}
+
 /** Up to this many pages of a channel list, 50 threads each. */
 const maxPages = 10
 
@@ -79,7 +98,7 @@ export async function readChannel({ tab, repo, resolved }: { tab: Tab; repo: str
   const threads: ThreadSummary[] = []
   let before: string | null = null
   for (let page = 0; page < maxPages; page++) {
-    const query = new URLSearchParams({ channel: tab })
+    const query = new URLSearchParams({ channel: tabChannel[tab] })
     if (repo) query.set('repo', repo)
     if (resolved) query.set('resolved', '1')
     if (before) query.set('before', before)

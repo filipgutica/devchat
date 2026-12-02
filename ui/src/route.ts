@@ -21,7 +21,9 @@ export function parseRoute(hash: string): Route {
   const [path = '', search = ''] = hash.replace(/^#/, '').split('?')
   const query = new URLSearchParams(search)
   const thread = query.get('thread')
-  const tab: Tab = query.get('tab') === 'work' ? 'work' : 'todos'
+  const named = query.get('tab')
+  // Todos stays the tab a bare channel link opens, as it did before Messages came first.
+  const tab: Tab = named === 'work' || named === 'messages' ? named : 'todos'
   const resolved = query.get('resolved') === '1'
   if (path === '/repo' || path.startsWith('/repo/')) {
     // A repo is `<owner>/<name>`: exactly two non-empty segments, neither of which decodes to hold a
@@ -48,7 +50,7 @@ export function routeHref({ view, thread }: Route) {
   let path = '/needs-you'
   if (view.kind === 'channel') {
     path = view.repo ? `/repo/${repoPath(view.repo)}` : '/global'
-    if (view.tab === 'work') query.set('tab', 'work')
+    if (view.tab !== 'todos') query.set('tab', view.tab)
     if (view.resolved) query.set('resolved', '1')
   } else if (view.kind === 'search') {
     path = '/search'

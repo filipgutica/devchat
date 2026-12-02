@@ -20,8 +20,10 @@ export const test = base.extend<Fixtures>({
     const problems: string[] = []
     page.on('console', (message) => {
       // A refused or dropped write, and a read while the host is down, log a failed request under
-      // /api/ui/; a test causes those on purpose. Any other failed load, such as a missing asset, fails.
-      const expected = message.location().url.includes('/api/ui/') && /Failed to load resource/.test(message.text())
+      // /api/ui/ or of /devchat.json, which the page polls for the coordinator's state; a test causes
+      // those on purpose. Any other failed load, such as a missing asset, fails.
+      const { url } = message.location()
+      const expected = (url.includes('/api/ui/') || new URL(url, 'http://page.invalid').pathname === '/devchat.json') && /Failed to load resource/.test(message.text())
       if (message.type() === 'error' && !expected) problems.push(`${message.text()} ${message.location().url}`)
     })
     page.on('pageerror', (error) => problems.push(error.message))

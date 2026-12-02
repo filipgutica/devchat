@@ -7,10 +7,11 @@ import { fileURLToPath } from 'node:url'
 import { board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
 import { createApp } from '../src/server/app.ts'
+import { createBridge } from '../src/server/bridge.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import type { Intent } from '../src/shared/layout.ts'
-import { startBoardServer } from '../src/testing/index.ts'
+import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
 
 type UiHostOptions = {
   /** The address the front server listens on: loopback, or the Tailscale address with `--serve`. */
@@ -24,6 +25,11 @@ type UiHostOptions = {
   guard?: boolean
   /** Run an ingest pass this often and after each UI write, as the host's app does; off when unset. */
   ingestEvery?: number
+  /**
+   * A coordinator over an in-memory T3 (no real T3): each pass runs the bridge after the writer, and
+   * `/devchat.json` reports its state. `not-connected` fails every T3 call. Off when unset.
+   */
+  t3?: 'connected' | 'not-connected'
   /** Where the board keeps its data; inside the repository by default, so nothing lands in a system temp folder. */
   directory?: string
 }
@@ -45,7 +51,7 @@ const shell = join(repoRoot, 'dist', 'ui')
  */
 export async function startUiHost({
   bind = '127.0.0.1', port = 0, host = '127.0.0.1', login = 'user@example.com', allowlist = ['example'],
-  guard = true, ingestEvery, directory = join(repoRoot, '.board', 'ui-host'),
+  guard = true, ingestEvery, t3, directory = join(repoRoot, '.board', 'ui-host'),
 }: UiHostOptions = {}) {
   await mkdir(directory, { recursive: true })
   const server = await startBoardServer({ directory })
@@ -54,6 +60,20 @@ export async function startUiHost({
   await setupBoard(board(), login, () => {})
   const stateDir = await mkdtemp(join(directory, 'app-'))
   const writer = createStateWriter({ settings: { allowlist, machines: {} }, stateFile: join(stateDir, 'app-state.json') })
+  // The coordinator: one T3 thread a day, as S2.2 will start it with the brief.
+  const fake = createT3Fake()
+  if (t3 === 'not-connected') fake.failAll('not-connected')
+  const coordinator = new Map<string, string>()
+  const bridgeStateFile = join(stateDir, 'bridge-state.json')
+  const bridge = t3 && createBridge({
+    t3: fake.port,
+    stateFile: bridgeStateFile,
+    async coordinatorThread(date) {
+      const thread = coordinator.get(date) ?? (await fake.port.launch({ title: `devchat coordinator ${date}`, projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: `coordinator@${date}` })).threadId
+      coordinator.set(date, thread)
+      return thread
+    },
+  })
 
   // The front server listens first: the app's route needs its port, which is the page's origin.
   const front = createServer((req, res) => void forward(req, res))
@@ -63,7 +83,16 @@ export async function startUiHost({
   const authority = `${host}:${frontPort}`
 
   let timer: NodeJS.Timeout | undefined
-  const pass = () => writer.pass()
+  // Passes run one at a time, each the writer's and then the bridge's, as the host's app loop runs them.
+  let passes: Promise<unknown> = Promise.resolve()
+  const pass = () => {
+    const run = passes.then(async () => {
+      await writer.pass()
+      await bridge?.run()
+    })
+    passes = run.catch(() => {})
+    return run
+  }
   const wake = () => {
     if (ingestEvery === undefined) return
     clearTimeout(timer)
@@ -71,7 +100,7 @@ export async function startUiHost({
       .finally(() => { timer = setTimeout(wake, ingestEvery) })
   }
   const app = createApp({
-    version: 'dev', shell,
+    version: 'dev', shell, writerStats: writer.stats, ...(bridge ? { t3Status: bridge.status } : {}),
     ui: { settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake },
   })
   app.listen(0, '127.0.0.1')
@@ -118,6 +147,8 @@ export async function startUiHost({
   return {
     url: `http://${authority}/`,
     writes,
+    /** The in-memory T3 behind the bridge, when `t3` is set: a test can fail its calls or read what it got. */
+    t3: bridge ? fake : undefined,
     /** The board's owner, to read what the app wrote, or to write a post as an earlier app did. */
     owner: board(),
     pass,
@@ -129,9 +160,18 @@ export async function startUiHost({
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
      * todos in #global and a project channel, a resolved todo, and a queued message whose question
-     * the user answered with 👍. Repos are under the `example` owner.
+     * the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
+     * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
+     * and the rest sent to the coordinator, one with its reply.
      */
     async seed() {
+      if (bridge) {
+        await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000004', text: 'Draft the release notes for 0.3.', repo: 'example/devchat' })
+        // First enable starts after every post on the board, so the bridge never sends that one.
+        await passes
+        await rm(bridgeStateFile, { force: true })
+        await pass()
+      }
       const agent = { v: 1, by: 'laptop-claude' } as const
       const intents: Intent[] = [
         { ...agent, rid: 'seed-todo-1', kind: 'todo', channel: 'todos', text: 'Rotate the backup drive before Friday.' },
@@ -178,6 +218,13 @@ export async function startUiHost({
       await pass()
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000001', root: 'seed-work-3', re: 'seed-ask-3', text: 'Only for pull requests.' })
       await writer.writeUser({ kind: 'react', rid: 'ui-00000000-0000-4000-8000-000000000003', root: message, re: 'seed-ask-4', react: 'up' })
+      if (bridge) {
+        const order = 'ui-00000000-0000-4000-8000-000000000005'
+        await writer.writeUser({ kind: 'msg', rid: order, repo: 'example/devchat',
+          text: 'Can someone pick up the sync timer todo? Ideally:\n- run every **5 minutes**\n- keep the outbox order' })
+        await this.submit({ v: 1, by: 'coordinator', rid: 'seed-coord-1', kind: 'note', root: order, text: 'Started a thread in example/devchat on laptop. I’ll post here when it opens a PR.' })
+        await pass()
+      }
     },
     /** Lets the next UI write reach the app, and drops its answer. */
     dropNextWriteResponse() {
@@ -188,6 +235,7 @@ export async function startUiHost({
     },
     async stop() {
       clearTimeout(timer)
+      await passes
       front.closeAllConnections()
       app.closeAllConnections()
       await Promise.all([new Promise((done) => front.close(done)), new Promise((done) => app.close(done))])

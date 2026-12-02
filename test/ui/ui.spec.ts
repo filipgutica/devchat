@@ -68,7 +68,7 @@ test('A channel lists its own todos and work items, by tab; #global holds those 
   const channels = page.getByRole('navigation', { name: 'Channels' })
   await expect(channels.getByRole('link')).toHaveText(['#global', '#one'])
   await expect(channels.getByRole('link', { name: '#global' })).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByRole('tab')).toHaveText(['Todos', 'Work'])
+  await expect(page.getByRole('tab')).toHaveText(['Messages', 'Todos', 'Work'])
   await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
   await expect(rows(page, 'Open todos in #global')).toContainText('Global todo.')
   const todoList = page.getByRole('list', { name: 'Open todos in #global' })
@@ -1231,4 +1231,92 @@ test('A row keeps its metadata whole; at 390px a row with a state shows the stat
     const box = await meta(text).evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }))
     expect(box.scroll, text).toBeLessThanOrEqual(box.client)
   }
+})
+
+/** Every live post the app wrote in `msg`. */
+async function messagePosts(host: UiHost) {
+  const all: MessageView[] = []
+  for (let page = await host.owner.channel('msg').messages({ after: '0' }); page.messages.length > 0;
+    page = await host.owner.channel('msg').messages({ after: page.cursor })) all.push(...page.messages)
+  return all.filter((message) => !message.deleted)
+}
+
+test('With no coordinator, Needs you is a composer that saves a message to the board, and Messages says only that it is saved', async ({ page, host }) => {
+  await open(page, host)
+  await expect(page.getByText('Nothing needs you. Agents ask here when they need an answer. You can also message the coordinator.')).toBeVisible()
+  await expect(page.locator('.composer-hint')).toHaveText('No coordinator is set up, so it stays on the board.')
+  await composer(page, 'Message the coordinator').fill('Rerun the nightly import.')
+  await composer(page, 'Message the coordinator').press('Enter')
+  await expect(page.locator('.composer-hint')).toHaveText('Saved to the board. No coordinator is set up, so it stays on the board.')
+  const [message] = await messagePosts(host)
+  expect(message?.labels).toMatchObject({ by: 'user', status: 'open' })
+  expect(message?.labels.repo).toBeUndefined()
+
+  await open(page, host, '#/global?tab=messages')
+  await expect(page.getByRole('tab', { name: 'Messages' })).toHaveAttribute('aria-selected', 'true')
+  await expect(rows(page, 'Open messages in #global')).toHaveCount(1)
+  await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText('Saved to the board')
+})
+
+test.describe('with a coordinator', () => {
+  test.use({ hostOptions: { t3: 'connected' } })
+
+  test('A message from the Messages tab is saved, then sent to the coordinator once the bridge forwards it', async ({ page, host }) => {
+    // The bridge's first run finds T3 connected.
+    await host.pass()
+    await open(page, host, '#/repo/example/one?tab=messages')
+    await expect(page.locator('.composer-hint')).toHaveText('The coordinator gets it from the board.')
+    await composer(page, 'Message #one').fill('Pick up the sync timer todo.')
+    await composer(page, 'Message #one').press('Enter')
+    const list = rows(page, 'Open messages in #one')
+    await expect(list.locator('.delivery')).toHaveText(['Saved to the board'])
+    const [message] = await messagePosts(host)
+    expect(message?.labels).toMatchObject({ by: 'user', repo: 'example/one' })
+
+    await host.pass()
+    await page.reload()
+    await expect(list.locator('.delivery')).toHaveText(['Sent to the coordinator'])
+    await expect(list.locator('.delivery .icon')).toHaveCount(1)
+    expect(host.t3?.accepted.send).toBe(1)
+    await list.getByRole('link', { name: 'Open thread' }).click()
+    await expect(page.getByRole('list', { name: 'Thread root' }).locator('.delivery')).toHaveText('Sent to the coordinator')
+    await expect(page.locator('body')).not.toContainText(/\bseen\b/i)
+  })
+
+  test('A message the bridge has not sent reads as not delivered after 10 minutes, and as not connected while T3 refuses every call', async ({ page, host }) => {
+    await page.clock.install()
+    host.t3?.failAll('not-connected')
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await expect(page.locator('.composer-hint')).toHaveText('The coordinator is not connected, so it waits on the board.')
+    await composer(page, 'Message #global').fill('Rotate the backup drive.')
+    await composer(page, 'Message #global').press('Enter')
+    const line = rows(page, 'Open messages in #global').locator('.delivery')
+    await expect(line).toHaveText('Coordinator not connected')
+    await host.pass()
+    expect(host.t3?.accepted.send).toBe(0)
+
+    // T3 is back, but the bridge has not run: saved, and after 10 minutes not delivered.
+    host.t3?.failAll(null)
+    host.t3?.failNext({ kind: 'definite' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(line).toHaveText('Saved to the board')
+    await page.clock.runFor(10 * 60_000)
+    await expect(line).toHaveText('Not delivered to the coordinator')
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(line).toHaveText('Sent to the coordinator')
+  })
+
+  test('A reply in a work thread gets no delivery line, since one from before the bridge was on is never sent', async ({ page, host }) => {
+    await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+    await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+    await host.pass()
+    await open(page, host, '#/global?tab=work&thread=work-1')
+    await composer(page, 'Answer laptop-claude').fill('Use port 4101.')
+    await composer(page, 'Answer laptop-claude').press('Enter')
+    await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
+    await expect(page.locator('.thread-pane .delivery')).toHaveCount(0)
+  })
 })

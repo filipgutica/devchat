@@ -1,8 +1,9 @@
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AnswerActions, openQuestion, yesButtonId } from './answer-actions.tsx'
-import type { NeedsYou, Tab, ThreadSummary } from './api.ts'
+import type { NeedsYou, T3State, Tab, ThreadSummary } from './api.ts'
 import { Composer } from './composer.tsx'
+import { messageHint } from './delivery.tsx'
 import { channelName } from './format.ts'
 import { MessageStream } from './message.tsx'
 import { routeHref, type Route, type View } from './route.ts'
@@ -12,21 +13,23 @@ type Shared = {
   route: Route
   repos: string[]
   navigate: (route: Route) => void
+  /** The coordinator's state, which each message's delivery line and a message composer's hint follow. */
+  t3: T3State
 }
 
 /** The rows of a list of threads, each linking to its thread in this view. */
-function ThreadList({ label, threads, mode, route, repos, actions }: Shared & { label: string; threads: ThreadSummary[]; mode: RowMode; actions?: (summary: ThreadSummary, href: string) => ReactNode }) {
+function ThreadList({ label, threads, mode, route, repos, t3, actions }: Shared & { label: string; threads: ThreadSummary[]; mode: RowMode; actions?: (summary: ThreadSummary, href: string) => ReactNode }) {
   const items = threads.map((summary) => {
     const rid = summary.message.labels.rid ?? ''
     const href = routeHref({ view: route.view, thread: rid })
-    return threadItem({ summary, mode, repos, href, current: route.thread === rid, actions: actions?.(summary, href) })
+    return threadItem({ summary, mode, repos, href, current: route.thread === rid, actions: actions?.(summary, href), t3 })
   }).sort(byTime)
   return <MessageStream label={label} items={items} />
 }
 
 /**
  * Needs you (§12): open questions and blocked items, then the threads the user answered, which wait
- * for an agent. Release 1 has no coordinator, so the empty state is plain text.
+ * for an agent. With no open question, its foot is a composer that writes to the coordinator.
  */
 export function NeedsYouView({ data, offline, onSaved, ...shared }: Shared & {
   data: NeedsYou | undefined
@@ -70,7 +73,7 @@ export function NeedsYouView({ data, offline, onSaved, ...shared }: Shared & {
       <div className="view-body">
         {!data && <p className="quiet">Loading…</p>}
         {data && data.open.length === 0 && (
-          <p className="quiet">Nothing needs you. An agent's question or blocked work item shows here.</p>
+          <p className="quiet">Nothing needs you. Agents ask here when they need an answer. You can also message the coordinator.</p>
         )}
         {data && data.open.length > 0 && <ThreadList {...shared} label="Needs you" threads={data.open} mode="needs-you" actions={actions} />}
         {data && answered > 0 && (
@@ -80,6 +83,12 @@ export function NeedsYouView({ data, offline, onSaved, ...shared }: Shared & {
           </details>
         )}
       </div>
+      {data && data.open.length === 0 && (
+        <div className="view-foot">
+          <Composer storeKey="needs-you:coordinator" label="Message the coordinator" hint={messageHint(shared.t3)} offline={offline}
+            onSaved={() => onSaved('Saved to the board')} toDraft={(text) => ({ kind: 'msg', text })} />
+        </div>
+      )}
     </>
   )
 }
@@ -97,7 +106,7 @@ type ChannelViewProps = Shared & {
  * until "Show resolved" lists them, and the composer adds a todo or work item to the tab in view.
  */
 export function ChannelView({ view, threads, offline, onSaved, ...shared }: ChannelViewProps) {
-  const { navigate, route, repos } = shared
+  const { navigate, route, repos, t3 } = shared
   const name = channelName(view.repo, repos)
   const body = useRef<HTMLDivElement>(null)
   const storeKey = `channel:${view.repo ?? ''}:${view.tab}`
@@ -111,13 +120,15 @@ export function ChannelView({ view, threads, offline, onSaved, ...shared }: Chan
 
   const list = (tab: Tab) => {
     if (tab !== view.tab) return null
-    const itemName = tab === 'todos' ? 'todos' : 'work items'
+    const itemName = tab === 'messages' ? 'messages' : tab === 'todos' ? 'todos' : 'work items'
     const state = view.resolved ? 'resolved' : 'open'
     const resolvedHref = routeHref({ view: { ...view, resolved: !view.resolved }, thread: route.thread })
     return (
       <>
         {!threads ? <p className="quiet">Loading…</p> : threads.length === 0
           ? <p className="quiet">No {state} {itemName} in {name}.</p>
+          // Messages read as a conversation; todos and work items as one-line rows.
+          : tab === 'messages' ? <ThreadList {...shared} label={`${view.resolved ? 'Resolved' : 'Open'} messages in ${name}`} threads={threads} mode="messages" />
           : (
             <ul className="rows" aria-label={`${view.resolved ? 'Resolved' : 'Open'} ${itemName} in ${name}`}>
               {threads.slice().sort((a, b) => a.message.createdAt.localeCompare(b.message.createdAt)).map((summary) => {
@@ -133,24 +144,29 @@ export function ChannelView({ view, threads, offline, onSaved, ...shared }: Chan
   }
 
   return (
-    <Tabs className="view" value={view.tab} onValueChange={(tab) => tab && setView({ tab: tab === 'work' ? 'work' : 'todos' })}>
+    <Tabs className="view" value={view.tab} onValueChange={(tab) => tab && setView({ tab: tab === 'work' || tab === 'messages' ? tab : 'todos' })}>
       <header className="toolbar">
         <h1>{name}</h1>
         <TabsList aria-label={`${name} lists`} data-size="sm">
           <TabsIndicator />
+          <TabsTab value="messages">Messages</TabsTab>
           <TabsTab value="todos">Todos</TabsTab>
           <TabsTab value="work">Work</TabsTab>
         </TabsList>
       </header>
       <div className="view-body" ref={body}>
+        <TabsPanel value="messages">{list('messages')}</TabsPanel>
         <TabsPanel value="todos">{list('todos')}</TabsPanel>
         <TabsPanel value="work">{list('work')}</TabsPanel>
       </div>
       <div className="view-foot">
         {/* Each repo and tab keeps its own draft and unconfirmed write. */}
-        <Composer key={storeKey} storeKey={storeKey} label={`New ${view.tab === 'todos' ? 'todo' : 'work item'} in ${name}`} offline={offline}
-          onSaved={() => onSaved('Saved to the board')}
-          toDraft={(text) => ({ kind: view.tab === 'todos' ? 'todo' : 'work', text, ...(view.repo ? { repo: view.repo } : {}) })} />
+        {view.tab === 'messages'
+          ? <Composer key={storeKey} storeKey={storeKey} label={`Message ${name}`} hint={messageHint(t3)} offline={offline}
+            onSaved={() => onSaved('Saved to the board')} toDraft={(text) => ({ kind: 'msg', text, ...(view.repo ? { repo: view.repo } : {}) })} />
+          : <Composer key={storeKey} storeKey={storeKey} label={`New ${view.tab === 'todos' ? 'todo' : 'work item'} in ${name}`} offline={offline}
+            onSaved={() => onSaved('Saved to the board')}
+            toDraft={(text) => ({ kind: view.tab === 'todos' ? 'todo' : 'work', text, ...(view.repo ? { repo: view.repo } : {}) })} />}
       </div>
     </Tabs>
   )
