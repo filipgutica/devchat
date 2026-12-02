@@ -64,11 +64,14 @@ export async function startUiHost({
   const fake = createT3Fake()
   if (t3 === 'not-connected') fake.failAll('not-connected')
   const coordinator = new Map<string, string>()
+  /** The seed's stand-in for an older coordinator thread, which the seed then deletes. */
+  let goneThread: string | undefined
   const bridgeStateFile = join(stateDir, 'bridge-state.json')
   const bridge = t3 && createBridge({
     t3: fake.port,
     stateFile: bridgeStateFile,
     async coordinatorThread(date) {
+      if (goneThread) return goneThread
       const thread = coordinator.get(date) ?? (await fake.port.launch({ title: `devchat coordinator ${date}`, projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: `coordinator@${date}` })).threadId
       coordinator.set(date, thread)
       return thread
@@ -162,7 +165,8 @@ export async function startUiHost({
      * todos in #global and a project channel, a resolved todo, and a queued message whose question
      * the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
      * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
-     * and the rest sent to the coordinator, one with its reply.
+     * one whose coordinator thread is gone, one whose send timed out (Delivery uncertain, with Send
+     * again), and the rest sent to the coordinator, one with its reply and one an answer in a work thread.
      */
     async seed() {
       if (bridge) {
@@ -228,6 +232,17 @@ export async function startUiHost({
         await writer.writeUser({ kind: 'msg', rid: order, repo: 'example/devchat',
           text: 'Can someone pick up the sync timer todo? Ideally:\n- run every **5 minutes**\n- keep the outbox order' })
         await this.submit({ v: 1, by: 'coordinator', rid: 'seed-coord-1', kind: 'note', root: order, text: 'Started a thread in example/devchat on laptop. I’ll post here when it opens a PR.' })
+        await pass()
+        // A message for a coordinator thread that is deleted before the send: not delivered.
+        goneThread = (await fake.port.launch({ title: 'devchat coordinator, deleted', projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: 'coordinator@gone' })).threadId
+        fake.removeThread(goneThread)
+        await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000006', text: 'Check the disk usage on laptop.' })
+        await pass()
+        goneThread = undefined
+        // A send that timed out before T3 got it: held until the user sends it again. The failure is
+        // queued first, so a pass between the write and this one can only meet it at this send.
+        fake.failNext({ kind: 'timeout' })
+        await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000007', text: 'Pause the nightly import until Monday.' })
         await pass()
       }
     },

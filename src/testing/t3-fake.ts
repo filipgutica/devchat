@@ -1,6 +1,6 @@
 import { T3Error, type T3Message, type T3Port, type T3Status } from '../server/t3-port.ts'
 
-type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' }
+type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' }
 
 /**
  * An in-memory `T3Port` for tests and the `pnpm dev` seed. Like T3 (P4 Q4), a send or launch with a
@@ -24,8 +24,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     return next.shift() ?? null
   }
   const missing = (threadId: string) => new T3Error(`no thread ${threadId}`, { kind: 'definite', reason: 'thread-missing' })
-  const thrown = (failed: Failure) => (failed.kind === 'lost'
-    ? new T3Error('the answer was lost', { kind: 'uncertain' })
+  const thrown = (failed: Failure) => (failed.kind === 'lost' || failed.kind === 'timeout'
+    ? new T3Error(failed.kind === 'lost' ? 'the answer was lost' : 'the call timed out', { kind: 'uncertain' })
     : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) }))
 
   function add(threadId: string, role: T3Message['role'], text: string) {
@@ -51,7 +51,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     async launch({ title, message, clientRequestId }) {
       calls.launch += 1
       const failed = failure()
-      if (failed?.kind === 'definite') throw thrown(failed)
+      if (failed && failed.kind !== 'lost') throw thrown(failed)
       const threadId = once(clientRequestId, () => {
         accepted.launch += 1
         const id = `thread-${threads.size + 1}`
@@ -65,7 +65,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     async send({ threadId, message, clientRequestId }) {
       calls.send += 1
       const failed = failure()
-      if (failed?.kind === 'definite') throw thrown(failed)
+      if (failed && failed.kind !== 'lost') throw thrown(failed)
       const messageId = once(clientRequestId, () => {
         accepted.send += 1
         return add(threadId, 'user', message).id
@@ -76,7 +76,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     async read({ threadId, limit, beforePosition }) {
       calls.read += 1
       const failed = failure()
-      if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
+      if (failed) throw thrown(failed.kind === 'definite' ? failed : { kind: 'definite' })
       const all = threads.get(threadId)
       if (!all) throw missing(threadId)
       const list = all.filter((message) => beforePosition === undefined || message.position < beforePosition)
@@ -97,7 +97,10 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     messages: (threadId: string) => [...(threads.get(threadId) ?? [])],
     /** A message from the thread's agent, or another sender, in a thread. */
     post: (threadId: string, role: T3Message['role'], text: string) => add(threadId, role, text),
-    /** The next calls fail in this order: `definite` acts not at all, `lost` acts and then throws. */
+    /**
+     * The next calls fail in this order: `definite` acts not at all; `lost` acts and then throws an
+     * uncertain error; `timeout` throws an uncertain error and acts not at all, as when T3 never got it.
+     */
     failNext: (...failures: Failure[]) => { next.push(...failures) },
     /** Every call fails with this state until `failAll(null)`. */
     failAll: (state: T3Status['state'] | null) => { always = state },
