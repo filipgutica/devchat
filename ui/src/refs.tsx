@@ -43,8 +43,7 @@ function isUrl(value: string) {
  * with the label's own `<n>`, so a link never opens another number; a value that is not a URL links on
  * the item's GitHub repo. Anything else is text.
  */
-function pullRequestRef(n: string, value: string, repo: string | null): Ref {
-  const key = `pr.${n}`
+function pullRequestRef(key: string, n: string, value: string, repo: string | null): Ref {
   if (!number.test(n)) return { key, text: `PR ${n}`, href: null }
   if (!isUrl(value)) return { key, text: `PR #${n}`, href: repo ? `https://github.com/${repo}/pull/${n}` : null }
   const [, target, linked] = pullRequest.exec(value) ?? []
@@ -53,8 +52,9 @@ function pullRequestRef(n: string, value: string, repo: string | null): Ref {
 }
 
 /**
- * The work item's issue and pull requests (`pr.<n>`), as the root's labels give them (§2). The
- * source thread is shown apart: its label is a bare T3 Code thread ID, which no link can open.
+ * The work item's issue and pull requests (`pr.<n>`, and `pr.<n>.2`, `pr.<n>.3` for the same number
+ * from other repos), as the root's labels give them (§2). The source thread is shown apart: its
+ * label is a bare T3 Code thread ID, which no link can open.
  */
 export function threadRefs(root: Message): Ref[] {
   const { labels } = root
@@ -62,10 +62,10 @@ export function threadRefs(root: Message): Ref[] {
   const refs: Ref[] = []
   if (labels.issue) refs.push({ key: 'issue', text: `Issue ${labels.issue}`, href: issueHref(labels.issue, repo) })
   const prs = Object.keys(labels).flatMap((key) => {
-    const n = /^pr\.(.+)$/.exec(key)?.[1]
-    return n === undefined ? [] : [n]
-  }).sort((a, b) => Number(a) - Number(b))
-  for (const n of prs) refs.push(pullRequestRef(n, labels[`pr.${n}`] ?? '', repo))
+    const [, n, slot] = /^pr\.(.+?)(?:\.([2-9]|[1-9][0-9]+))?$/.exec(key) ?? []
+    return n === undefined ? [] : [{ key, n, slot: Number(slot ?? 1) }]
+  }).sort((a, b) => Number(a.n) - Number(b.n) || a.slot - b.slot)
+  for (const { key, n } of prs) refs.push(pullRequestRef(key, n, labels[key] ?? '', repo))
   return refs
 }
 

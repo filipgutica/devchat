@@ -220,7 +220,7 @@
         "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7" }
       },
       {
-        "post": { "text": "The first PR again.", "labels": { "rid": "note-12", "by": "agent", "kind": "note", "pr.7": "https://github.com/example/project/pull/7" } },
+        "post": { "text": "The second PR again.", "labels": { "rid": "note-12", "by": "agent", "kind": "note", "pr.7": "https://github.com/example/other/pull/7" } },
         "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7" }
       },
       {
