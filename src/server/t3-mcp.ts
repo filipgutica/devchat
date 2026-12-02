@@ -301,7 +301,8 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       return unusable(error instanceof Error && error.message.startsWith(tokenFile) ? error.message : `${tokenFile} cannot be read or does not parse`)
     }
     if (!saved) return unusable(`${tokenFile} does not parse`)
-    return saved.origin === origin && saved.access === access ? saved : null
+    // Never sent: the token was approved for another T3 or another level than the settings now name.
+    return saved.origin === origin && saved.access === access ? saved : unusable(`${tokenFile} was approved for another T3 origin or access level`)
   }
 
   /** No token: the file can't be used. Logged once per problem, not on every status check. */

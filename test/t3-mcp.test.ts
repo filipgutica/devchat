@@ -417,13 +417,17 @@ test('An expired token or one for another origin or level is never sent; the rem
   assert.deepEqual(await client.status(), { state: 'not-connected', expiresAt: '2027-01-01T12:00:00.000Z' })
   await assert.rejects(client.send({ threadId: 't', message: 'x', clientRequestId: 'c' }), definite('not-connected'))
   clock.now = new Date('2026-12-02T12:00:00Z')
-  // A token saved for another T3 port is not this connection's.
+  const logged = t.mock.method(console, 'error', () => {})
+  // A token saved for another T3 port is not this connection's: logged once, however often it is read.
   await writeFile(tokenFile, JSON.stringify({ ...await saved(), origin: 'http://127.0.0.1:1' }), { mode: 0o600 })
+  assert.deepEqual(await client.status(), { state: 'not-connected' })
   assert.deepEqual(await client.status(), { state: 'not-connected' })
   const other = createT3Mcp({ origin: stub.origin, access: 'full-access', tokenFile, version: '0', now: () => clock.now })
   await writeFile(tokenFile, JSON.stringify({ ...await saved(), origin: stub.origin }), { mode: 0o600 })
   assert.deepEqual(await other.status(), { state: 'not-connected' })
   assert.equal(stub.log.length, before, 'none of these reached T3')
+  const line = `devchat: t3: ${tokenFile} was approved for another T3 origin or access level; connect again to replace it`
+  assert.deepEqual(logged.mock.calls.map(({ arguments: [text] }) => String(text)), [line, line], 'once per client, naming no token')
 })
 
 test('The token file must be a regular file of mode 600: a link or a wider mode reads as not connected, with one fixed log line', async (t) => {
