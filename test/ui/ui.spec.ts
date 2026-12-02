@@ -1596,6 +1596,31 @@ test.describe('delivery lines with a coordinator', () => {
     expect(host.t3?.calls.send).toBe(sends)
   })
 
+  test('Stop trying a send whose Send again T3 refuses says an earlier try may already have reached T3', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Lost in flight.')
+    await composer(page, 'Message #global').press('Enter')
+    // The first try's answer never comes, and no read shows it.
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
+    await row.getByRole('button', { name: 'Send again' }).click()
+    // The bridge's read before the resend passes; T3 refuses the resend.
+    host.t3?.failNext({ kind: 'ok' }, { kind: 'definite' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(row.locator('.delivery')).toHaveText('Paused: T3 refuses this send')
+    await row.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(row).toContainText('devchat will stop trying. An earlier try may already have reached T3.')
+    await expect(row).not.toContainText('The coordinator will not get this message.')
+  })
+
   test('A send left Delivery uncertain offers Stop trying beside Send again; its confirmation says an earlier try may have reached T3', async ({ page, host }) => {
     await page.clock.install()
     await host.pass()

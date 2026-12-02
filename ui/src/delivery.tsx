@@ -65,12 +65,14 @@ export function Delivery({ message }: { message: Message }) {
   const text = deliveryText(message, deliveries)
   if (!text) return null
   const rid = message.labels.rid
+  // A refused send can still have an earlier try T3 may have taken: one the user sent again.
+  const mayHaveArrived = text !== stateText.refused || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
   return (
     <>
       <span className="delivery">{message.labels.fwd && <Icon name="check" />}{text}</span>
       {rid && text === stateText.uncertain && <SendAgain delivery={rid} />}
       {rid && (text === stateText.refused || text === stateText.uncertain || text === stateText.checking) && (
-        <StopTrying delivery={rid} mayHaveArrived={text !== stateText.refused} />
+        <StopTrying delivery={rid} mayHaveArrived={mayHaveArrived} />
       )}
     </>
   )
