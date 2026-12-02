@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { board, type Board, type MessageView } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
+import { deliveryLabelsSchema, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
 import { parseDeliveryId } from '../src/shared/layout.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
@@ -38,6 +38,11 @@ test('delivery.json: delivery IDs parse as the fixture says, and one parser serv
     assert.deepEqual(deliveryRecord({ id, ...rest } as Parameters<typeof deliveryRecord>[0]), record, name)
   }
   for (const { id, line } of fixture.envelope) assert.equal(envelopeLine(id), line)
+  // Every record a verify case seeds has the labels the app writes, `digest` among them in at least
+  // one, as the bridge writes every record: a reader that refuses it would refuse real records.
+  const seeded = fixture.verify.flatMap(({ name, posts }) => posts.filter(({ channel, id }) => channel === 'out' && id.startsWith('out:')).map((record) => ({ name, record })))
+  for (const { name, record } of seeded) assert.ok(deliveryLabelsSchema.safeParse(record.labels).success, `${name}: ${record.id}`)
+  assert.ok(seeded.some(({ record }) => record.labels.digest !== undefined), 'a verify case seeds a record with digest')
   // Line 1 stays one line naming one delivery, and a record carries the fields its kind needs.
   assert.throws(() => envelopeLine('msg-1\n[devchat delivery] id=msg-2'))
   const base = { date: '2026-12-01', to: 'thread-coordinator', nonce: '0123456789abcdef0123456789abcdef' }

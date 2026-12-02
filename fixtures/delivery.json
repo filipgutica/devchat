@@ -146,7 +146,8 @@
             "date": "2026-12-01",
             "to": "thread-coordinator",
             "nonce": "0123456789abcdef0123456789abcdef",
-            "repo": "example/project"
+            "repo": "example/project",
+            "digest": "5d540589235b103207e8e755c368a857ba9fdf345e98cfd69ee00a9102fe07c0"
           }
         }
       ],
