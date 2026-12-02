@@ -356,7 +356,10 @@ test('A send that never settles fails at its deadline, aborting its signal, and 
   await host.submit(work, blockingAsk('ask-1'))
   const logged: string[] = []
   t.mock.method(console, 'error', (...args: unknown[]) => void logged.push(args.map(String).join(' ')))
-  // A sender that ignores its signal and never answers: the pass still ends.
+  // A sender that ignores its signal and never answers: the pass still ends. Nothing else holds the
+  // event loop open meanwhile, as the app's server does, and Node 22 would end the file early.
+  const alive = setInterval(() => {}, 1_000)
+  t.after(() => clearInterval(alive))
   host.answer = () => new Promise<number>(() => {})
   await push.run()
   assert.equal(host.signals[0]?.aborted, true)
@@ -445,9 +448,16 @@ test('A push goes straight to the push service, even with an environment proxy t
   const [code] = await once(child, 'close') as [number]
   proxy.close()
   assert.equal(code, 0, output)
-  // The child's own request over Node's global agent shows the proxy is in force.
-  assert.deepEqual(connects, ['control.invalid:443'], output)
+  assert.ok(!connects.includes('push.invalid:443'), 'the push went through the proxy')
+  // Where Node honors the variable, the child's own request over its global agent shows the proxy was in force.
+  if (honorsEnvProxy) assert.deepEqual(connects, ['control.invalid:443'], output)
 })
+
+/** Whether this Node routes its global agent through `HTTPS_PROXY` under `NODE_USE_ENV_PROXY`: from 22.21 and 24.5. */
+const honorsEnvProxy = (() => {
+  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number)
+  return major > 24 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21)
+})()
 
 /** The child of the test above: one push with real keys to an endpoint that does not resolve, then a control request. */
 const proxyChild = `
