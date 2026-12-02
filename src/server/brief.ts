@@ -87,30 +87,36 @@ const briefListLimit = 50
 const anotherRepo = '[another repo]'
 /**
  * A run of text a path can fill: an optional scheme, then no space and none of the characters that
- * end a URL's path or wrap it in prose. A query, a fragment, and a URL in either are runs of their own.
+ * end a URL's path, part a user from a host, or wrap a path in prose. A query, a fragment, the host
+ * after a user, and a URL in any of them are runs of their own.
  */
-const pathRun = /(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^\s?#:=&()<>[\]{}"'`,;|\\]+/gu
-/**
- * The start of a run's path: what leads it (characters no name starts with), then an optional
- * scheme and dotted host, then the leading `<owner>/<repo>`.
- */
-const leadingRepo = /^([^A-Za-z0-9]*)(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?(?:[\w-]+(?:\.[\w-]+)+\/)?([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)/u
+const pathRun = /(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^\s?#:=&@()<>[\]{}"'`,;|\\]+/gu
+/** What leads a run: characters no name starts with. */
+const lead = /^[^A-Za-z0-9]*/u
+/** A path's leading `<owner>/<repo>`, after an optional scheme and dotted host. */
+const leadingRepo = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?(?:[\w-]+(?:\.[\w-]+)+\/)?([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)/u
+/** A GitHub host later in a path, and the `<owner>/<repo>` after it, as in a vendored package's path. */
+const githubInPath = /\/(?:[\w-]+\.)*github(?:usercontent)?\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)/giu
 /** Punctuation after a path that ends a sentence or closes a quote, kept outside the replacement. */
 const trailing = /[^\w\/-]+$/u
 
 /**
  * `text` with every path that names a repo whose owner is off the allowlist replaced, whole, by
  * `[another repo]` (R14). A path names the repo of its leading `<owner>/<repo>` in GitHub's name
- * syntax, ignoring case: a bare pair, a longer repo path, or a URL on any host. What leads the path
- * and the punctuation after it stay. It fails closed: any pair in GitHub's name syntax is a repo, so
- * prose such as `and/or`, a date such as `12/02`, a file path, and a link with two or more path
- * segments to another site are replaced too when their first segment is not an allowlisted owner.
+ * syntax, ignoring case: a bare pair, a longer repo path, or a URL on any host, with or without a
+ * user before the host. It also names each repo after a GitHub host later in the path. What leads
+ * the path and the punctuation after it stay. It fails closed: any pair in GitHub's name syntax is a
+ * repo, so prose such as `and/or`, a date such as `12/02`, a file path, and a link with two or more
+ * path segments to another site are replaced too when their first segment is not an allowlisted owner.
  */
 function redactRepos(text: string, allowlist: readonly string[]) {
+  const offList = (repo: string) => isGithubRepo(repo) && !isAllowlisted(repo, allowlist)
   return text.replace(pathRun, (run) => {
     const end = trailing.exec(run)?.[0] ?? ''
-    const [, lead = '', repo = ''] = leadingRepo.exec(run.slice(0, run.length - end.length)) ?? []
-    return isGithubRepo(repo) && !isAllowlisted(repo, allowlist) ? `${lead}${anotherRepo}${end}` : run
+    const before = lead.exec(run)?.[0] ?? ''
+    const path = run.slice(before.length, run.length - end.length)
+    const named = [leadingRepo.exec(path)?.[1] ?? '', ...Array.from(path.matchAll(githubInPath), ([, repo = '']) => repo)]
+    return named.some(offList) ? `${before}${anotherRepo}${end}` : run
   })
 }
 
