@@ -1621,3 +1621,37 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText(['Sent to the coordinator', 'Not delivered: thread is gone'])
   })
 })
+
+test.describe('the dev host at localhost', () => {
+  test.use({ hostOptions: { loopbackAliases: ['localhost'] } })
+  test('reads and writes at localhost as at 127.0.0.1', async ({ page, host }) => {
+    const local = host.urls.find((url) => url.startsWith('http://localhost:'))!
+    await page.goto(`${local}#/global`)
+    const field = composer(page, 'New todo in #global')
+    await expect(page.getByText('No open todos in #global.')).toBeVisible()
+    await field.fill('Back up the photos.')
+    await field.press('Enter')
+    await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect((await posts(host, 'todos')).map((post) => post.text)).toEqual(['Back up the photos.'])
+  })
+})
+
+test.describe('a page at an address the host does not take', () => {
+  // The dev host names the addresses it takes; `localhost` is not one of them here.
+  test.use({ hostOptions: { loopbackAliases: ['devchat.invalid'] } })
+  test('the alert names each address the dev host takes, as a link to this view there', async ({ page, host }) => {
+    const port = new URL(host.url).port
+    await page.goto(`http://localhost:${port}/#/global`)
+    const alert = page.getByRole('alert')
+    await expect(alert).toHaveText(`devchat doesn't answer at localhost:${port}. Open it at 127.0.0.1:${port} or devchat.invalid:${port}.`)
+    await expect(alert.getByRole('link', { name: `127.0.0.1:${port}` })).toHaveAttribute('href', `http://127.0.0.1:${port}/#/global`)
+  })
+})
+
+test('A page at an address the host does not take says so without naming the host, as the host app answers', async ({ page, host }) => {
+  const port = new URL(host.url).port
+  await page.goto(`http://localhost:${port}/#/needs-you`)
+  await expect(page.getByRole('alert')).toHaveText(`devchat doesn't answer at localhost:${port}. Open it at its tailnet address, the one devchat-host set up.`)
+  await expect(page.getByRole('alert').getByRole('link')).toHaveCount(0)
+})

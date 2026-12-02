@@ -47,10 +47,11 @@ const browser: Headers = {
  * loopback. `openBoard` lets a test watch the writer's board calls.
  */
 async function startHost(t: TestContext, {
-  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, bridge,
+  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, host = settings.host, bridge, loopbackAliases,
 }: {
-  withGuard?: boolean; openBoard?: () => Board; readBoard?: () => Board; httpsPort?: number
+  withGuard?: boolean; openBoard?: () => Board; readBoard?: () => Board; httpsPort?: number; host?: string
   bridge?: NonNullable<Parameters<typeof createApp>[0]['ui']>['bridge']
+  loopbackAliases?: string[]
 } = {}) {
   const server = await startBoardServer()
   t.after(server.stop)
@@ -60,7 +61,10 @@ async function startHost(t: TestContext, {
   const dir = await mkdtemp(join(tmpdir(), 'devchat-ui-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const writer = createStateWriter({ settings: { allowlist: ['example'], machines: {} }, stateFile: join(dir, 'app-state.json'), openBoard })
-  const app = createApp({ version: '0.0.0', openBoard: readBoard, ui: { settings: { ...settings, httpsPort }, guard: withGuard ? guardReason : undefined, writer, ...(bridge ? { bridge } : {}) } })
+  const app = createApp({ version: '0.0.0', openBoard: readBoard, ui: {
+    settings: { ...settings, host, httpsPort }, guard: withGuard ? guardReason : undefined, writer,
+    ...(bridge ? { bridge } : {}), ...(loopbackAliases ? { loopbackAliases } : {}),
+  } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   t.after(() => app.close())
@@ -152,6 +156,39 @@ test('On HTTPS port 443 the route takes the bare Host and Origin, and refuses th
   assert.equal((await host.write(todo)).status, 403, 'the :8443 headers of another install')
   assert.deepEqual(await host.messages('todos'), [])
   assert.equal((await host.write(todo, bare)).status, 201)
+})
+
+test('The dev host takes 127.0.0.1 and localhost at its port, each with its own Origin, and names both when it refuses a Host', async (t) => {
+  const host = await startHost(t, { host: '127.0.0.1', httpsPort: 5180, loopbackAliases: ['localhost'] })
+  const todo = { kind: 'todo', text: 'Review the handoff.' }
+  for (const name of ['127.0.0.1:5180', 'localhost:5180']) {
+    const page = { Host: name, Origin: `https://${name}` }
+    assert.equal((await host.call('/api/ui/needs-you', { headers: page })).status, 200, `a read at ${name}`)
+    assert.equal((await host.write(todo, page)).status, 201, `a write at ${name}`)
+  }
+  // The Origin must be the page's own Host: one loopback name's page does not write through the other.
+  assert.equal((await host.write(todo, { Host: 'localhost:5180', Origin: 'https://127.0.0.1:5180' })).status, 403)
+  assert.equal((await host.write(todo, { Host: '127.0.0.1:5180', Origin: 'https://localhost:5180' })).status, 403)
+  // Only the names it was given, at its own port.
+  for (const name of ['localhost:5181', 'localhost', '[::1]:5180', 'devchat.example.test:5180']) {
+    const refused = await host.call('/api/ui/needs-you', { headers: { Host: name } })
+    assert.equal(refused.status, 403, name)
+    assert.deepEqual(refused.json(), { error: 'wrong host', hosts: ['127.0.0.1:5180', 'localhost:5180'] }, name)
+  }
+  assert.equal((await host.messages('todos')).length, 2)
+})
+
+test('A production route refuses localhost and does not say its own name when it refuses a Host', async (t) => {
+  const host = await startHost(t)
+  const todo = { kind: 'todo', text: 'Review the handoff.' }
+  for (const name of ['localhost:8443', '127.0.0.1:8443']) {
+    const refused = await host.call('/api/ui/needs-you', { headers: { Host: name } })
+    assert.equal(refused.status, 403, name)
+    // A DNS-rebinding page reads this answer: it must not learn the host's tailnet name.
+    assert.deepEqual(refused.json(), { error: 'wrong host' }, name)
+    assert.equal((await host.write(todo, { Host: name, Origin: `https://${name}` })).status, 403, name)
+  }
+  assert.deepEqual(await host.messages('todos'), [])
 })
 
 test('The route refuses every write while its guard is missing', async (t) => {

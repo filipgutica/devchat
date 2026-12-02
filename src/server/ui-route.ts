@@ -17,6 +17,14 @@ export type UiRouteOptions = {
   onWrite?: () => void
   /** The bridge, when T3 is configured: it takes "Send again" and says where each delivery stands. */
   bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends'>
+  /**
+   * The dev host only (`pnpm dev` on loopback): other names of `settings.host`, such as `localhost`
+   * beside `127.0.0.1`, which the route takes at the same port, each with its own origin. A request
+   * with any other `Host` is told these addresses, so the page can say which to open: loopback names
+   * are no secret. The host app never sets it: there the one `Host` is the tailnet name, which a
+   * refusal must not tell a DNS-rebinding page.
+   */
+  loopbackAliases?: readonly string[]
 }
 
 /** The channels the route reads and writes. No query reaches any other channel. */
@@ -185,13 +193,15 @@ async function readWrite(request: IncomingMessage, guard: Guard): Promise<{ writ
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.
  */
-export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge }: UiRouteOptions) {
-  const host = settings.host.toLowerCase()
-  const authority = settings.httpsPort === 443 ? host : `${host}:${settings.httpsPort}`
-  const origin = `https://${authority}`
+export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, loopbackAliases = [] }: UiRouteOptions) {
+  const port = settings.httpsPort === 443 ? '' : `:${settings.httpsPort}`
+  /** The `Host` values the route takes: the one host, and in the dev host its loopback aliases too. */
+  const authorities = [settings.host, ...loopbackAliases].map((name) => `${name.toLowerCase()}${port}`)
+  const wrongHost = loopbackAliases.length > 0 ? { error: 'wrong host', hosts: authorities } : { error: 'wrong host' }
 
+  /** A write comes from the devchat page at the address the request names: its Origin is that `Host`'s. */
   async function write(request: IncomingMessage, response: ServerResponse) {
-    if (header(request, 'sec-fetch-site') !== 'same-origin' || header(request, 'origin') !== origin) {
+    if (header(request, 'sec-fetch-site') !== 'same-origin' || header(request, 'origin') !== `https://${header(request, 'host')}`) {
       return json(response, 403, { error: 'cross-origin request' })
     }
     if (!guard) return json(response, 503, { error: 'the text guard is not loaded' })
@@ -238,7 +248,8 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
 
   /** Answers a request under `/api/ui/`. */
   return async (request: IncomingMessage, response: ServerResponse, url: URL) => {
-    if (header(request, 'host') !== authority) return json(response, 403, { error: 'wrong host' })
+    const host = header(request, 'host')
+    if (host === undefined || !authorities.includes(host)) return json(response, 403, wrongHost)
     if (header(request, 'tailscale-user-login')?.toLowerCase() !== settings.login) return json(response, 403, { error: 'wrong login' })
     const name = url.pathname.slice('/api/ui/'.length)
     if (name === 'posts') {

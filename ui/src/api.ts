@@ -41,6 +41,18 @@ export class ReadError extends Error {
   }
 }
 
+/**
+ * The page is open at an address the app does not answer, such as `localhost` for a host that takes
+ * only its tailnet name. `hosts` lists the addresses it does answer, when it says: only the dev host does.
+ */
+export class WrongHost extends ReadError {
+  readonly hosts: string[]
+  constructor(hosts: string[] = []) {
+    super(403, 'devchat refused a read (403): wrong host')
+    this.hosts = hosts
+  }
+}
+
 const isUnreachable = (status: number) => status === 502 || status === 504
 
 /** One read under `/api/ui/`. */
@@ -52,19 +64,28 @@ export async function read<T>(path: string): Promise<T> {
     throw new Unreachable()
   }
   if (isUnreachable(response.status)) throw new Unreachable()
-  if (!response.ok) throw new ReadError(response.status, `devchat refused a read (${response.status}): ${await errorText(response)}`)
+  if (!response.ok) {
+    const body = await errorBody(response)
+    if (response.status === 403 && body.error === 'wrong host') throw new WrongHost(body.hosts)
+    throw new ReadError(response.status, `devchat refused a read (${response.status}): ${body.error ?? (response.statusText || 'no reason given')}`)
+  }
   return response.json() as Promise<T>
 }
 
-async function errorText(response: Response) {
+/** An error answer's reason, and the addresses a `wrong host` refusal names, as far as the body says. */
+async function errorBody(response: Response): Promise<{ error?: string; hosts?: string[] }> {
   try {
     const body: unknown = await response.json()
-    if (typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string') return body.error
+    if (typeof body !== 'object' || body === null || !('error' in body) || typeof body.error !== 'string') return {}
+    const hosts = 'hosts' in body && Array.isArray(body.hosts) ? body.hosts.filter((host): host is string => typeof host === 'string') : undefined
+    return { error: body.error, ...(hosts ? { hosts } : {}) }
   } catch {
     // A body that is not JSON, such as a proxy's error page, says nothing more than the status.
+    return {}
   }
-  return response.statusText || 'no reason given'
 }
+
+const errorText = async (response: Response) => (await errorBody(response)).error ?? (response.statusText || 'no reason given')
 
 /** One thread, or null when the board has no thread with this rid. */
 export async function readThread(rid: string): Promise<Thread | null> {

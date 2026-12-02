@@ -18,8 +18,10 @@ type UiHostOptions = {
   /** The address the front server listens on: loopback, or the Tailscale address with `--serve`. */
   bind?: string
   port?: number
-  /** The name the browser uses for this host; the app answers only this `Host`. */
+  /** The name the browser uses for this host; the app answers only this `Host`, and `loopbackAliases`. */
   host?: string
+  /** Other loopback names the app answers too, such as `localhost` beside `127.0.0.1`; `pnpm dev` sets it. */
+  loopbackAliases?: string[]
   login?: string
   allowlist?: string[]
   /** Without it the app has no text guard and refuses every write (503). */
@@ -52,7 +54,7 @@ const shell = join(repoRoot, 'dist', 'ui')
  */
 export async function startUiHost({
   bind = '127.0.0.1', port = 0, host = '127.0.0.1', login = 'user@example.com', allowlist = ['example'],
-  guard = true, ingestEvery, t3, directory = join(repoRoot, '.board', 'ui-host'),
+  guard = true, ingestEvery, t3, directory = join(repoRoot, '.board', 'ui-host'), loopbackAliases = [],
 }: UiHostOptions = {}) {
   await mkdir(directory, { recursive: true })
   const server = await startBoardServer({ directory })
@@ -94,6 +96,8 @@ export async function startUiHost({
   await once(front, 'listening')
   const frontPort = (front.address() as AddressInfo).port
   const authority = `${host}:${frontPort}`
+  /** Every `Host` the app takes, so a page at any of them gets its stand-in HTTPS origin. */
+  const authorities = [host, ...loopbackAliases].map((name) => `${name}:${frontPort}`)
 
   let timer: NodeJS.Timeout | undefined
   // Passes run one at a time, each the writer's and then the bridge's, as the host's app loop runs them.
@@ -114,7 +118,7 @@ export async function startUiHost({
   }
   const app = createApp({
     version: 'dev', shell, writerStats: writer.stats, ...(bridge ? { t3Status: bridge.status } : {}),
-    ui: { settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake, ...(bridge ? { bridge } : {}) },
+    ui: { settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake, ...(bridge ? { bridge } : {}), loopbackAliases },
   })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
@@ -128,8 +132,9 @@ export async function startUiHost({
 
   function upstreamHeaders(req: IncomingMessage): IncomingHttpHeaders {
     const headers: IncomingHttpHeaders = { ...req.headers, 'tailscale-user-login': login }
-    if (req.headers.origin === `http://${authority}`) {
-      headers.origin = `https://${authority}`
+    const page = req.headers.host
+    if (page !== undefined && authorities.includes(page) && req.headers.origin === `http://${page}`) {
+      headers.origin = `https://${page}`
       headers['sec-fetch-site'] ??= 'same-origin'
     }
     return headers
@@ -159,6 +164,8 @@ export async function startUiHost({
 
   return {
     url: `http://${authority}/`,
+    /** The page's address at each name the app takes. */
+    urls: authorities.map((name) => `http://${name}/`),
     writes,
     /** The in-memory T3 behind the bridge, when `t3` is set: a test can fail its calls or read what it got. */
     t3: bridge ? fake : undefined,

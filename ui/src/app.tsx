@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, type DeliveryRead, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
+import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, WrongHost, type DeliveryRead, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
 import { DeliveriesInView, isUserMessage } from './delivery.tsx'
 import { authorName, byOf, clock } from './format.ts'
 import { AppNavigation } from './app-navigation.tsx'
@@ -37,6 +37,25 @@ async function readList(view: View): Promise<ThreadSummary[] | null> {
 }
 
 /**
+ * Why nothing loads when the page is open at an address the app does not answer, and where to open
+ * it: each address the app names, at this page's scheme and view. Without them, the tailnet name.
+ */
+function WrongHostText({ hosts }: { hosts: string[] }) {
+  const here = (host: string) => `${location.protocol}//${host}${location.pathname}${location.hash}`
+  if (hosts.length === 0) {
+    return <p>devchat doesn't answer at {location.host}. Open it at its tailnet address, the one <code>devchat-host</code> set up.</p>
+  }
+  return (
+    <p>
+      devchat doesn't answer at {location.host}. Open it at{' '}
+      {hosts.map((host, index) => (
+        <span key={host}>{index > 0 && (index === hosts.length - 1 ? ' or ' : ', ')}<a href={here(host)}>{host}</a></span>
+      ))}.
+    </p>
+  )
+}
+
+/**
  * The devchat web UI (§12): Needs you, the channels with their Messages, Todos, and Work tabs, search, and the
  * thread pane. It polls every 15 s. When the host can't be reached it says so, keeps what it has
  * shown, and queues nothing.
@@ -51,7 +70,7 @@ export function App() {
   /** The open thread as last read, and the stamp of that read's finish. */
   const [thread, setThread] = useState<{ rid: string; value: Thread | null; readAt: number }>()
   const [offline, setOffline] = useState(false)
-  const [readError, setReadError] = useState<string | null>(null)
+  const [readError, setReadError] = useState<Error | null>(null)
   const [loadedAt, setLoadedAt] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const routeRef = useRef(route)
@@ -102,7 +121,7 @@ export function App() {
     } catch (error) {
       if (run !== latest.current) return
       if (error instanceof Unreachable) setOffline(true)
-      else setReadError(error instanceof Error ? error.message : String(error))
+      else setReadError(error instanceof Error ? error : new Error(String(error)))
     }
   }, [])
 
@@ -193,7 +212,12 @@ export function App() {
                 <p>Offline: devchat can't be reached. {loadedAt ? `Showing what loaded at ${clock(loadedAt)}. ` : ''}It checks again every 15 seconds.</p>
               </div>
             )}
-            {readError && !offline && <div className="alert danger" role="alert"><Icon name="alert" /><p>{readError}</p></div>}
+            {readError && !offline && (
+              <div className="alert danger" role="alert">
+                <Icon name="alert" />
+                {readError instanceof WrongHost ? <WrongHostText hosts={readError.hosts} /> : <p>{readError.message}</p>}
+              </div>
+            )}
           </div>
           <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} />
           <main id="main" tabIndex={-1}>
