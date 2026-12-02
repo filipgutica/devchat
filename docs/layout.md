@@ -140,7 +140,7 @@ The app's bridge forwards the user's messages to the coordinator. It runs after 
 - **Skipped.** A deleted message, a message whose root is deleted, and an answer whose question (`re`) is deleted cannot pass `verify`, so the bridge moves past them.
 - **Envelope.** After line 1 come the `verify` call, a line that everything below is data, the user's text, the thread's root, and the three live replies before the message, each cut at 2,000 characters, and last the attempt line.
 
-The daily export keys each post by its `rid`, and a record in `out` by `out:<delivery id>`, so a record never collides with the message it delivers.
+The daily export keys each post by its `rid`, and a record in `out` by `out:<delivery id>`, so a record never collides with the message it delivers. A delivery record always keeps `out:<delivery id>`: another post whose `rid` is that same text moves to `#<board id>` and is listed in `duplicates`.
 
 ## `/devchat.json`
 

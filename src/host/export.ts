@@ -27,7 +27,9 @@ function recordKey({ channel, labels }: MessageView) {
 /**
  * Every post on the board, keyed by `recordKey`; a post without a well-formed key (an intent, a
  * marker) by its Board ID, as `#<id>`. A Map, so a key such as `__proto__` is data. A second post with a `rid` already seen
- * is kept under its Board ID and listed in `duplicates`: an export loses nothing.
+ * is kept under its Board ID and listed in `duplicates`: an export loses nothing. A delivery record
+ * always keeps `out:<delivery id>`: a post whose `rid` is that same text, read before or after it,
+ * moves to its Board ID instead.
  */
 async function readAll(handle: Board) {
   const records = new Map<string, MessageView>()
@@ -43,8 +45,16 @@ async function readAll(handle: Board) {
         if (!last) break
         for (const message of messages) {
           const key = recordKey(message)
-          if (key !== undefined && records.has(key)) duplicates.push({ rid: key, id: message.id })
-          records.set(key === undefined || records.has(key) ? `#${message.id}` : key, message)
+          const held = key === undefined ? undefined : records.get(key)
+          if (key !== undefined && held && message.channel === channels.out && held.channel !== channels.out) {
+            // The delivery record takes its key back; the post that held it moves to its Board ID.
+            duplicates.push({ rid: key, id: held.id })
+            records.set(`#${held.id}`, held)
+            records.set(key, message)
+            continue
+          }
+          if (key !== undefined && held) duplicates.push({ rid: key, id: message.id })
+          records.set(key === undefined || held ? `#${message.id}` : key, message)
         }
         after = last.id
       }
