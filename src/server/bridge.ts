@@ -141,6 +141,8 @@ type BridgeOptions = {
   now?: () => Date
   /** Messages per reconciliation read; T3 answers at most 100. */
   readLimit?: number
+  /** Reads one reconciliation makes at most before it counts as failed: 50 pages of 100 hold any day's coordinator thread. */
+  readPages?: number
   /** Posts per channel one deliveries read scans past the cursor for messages a run has not reached. */
   scanLimit?: number
 }
@@ -159,40 +161,36 @@ const standingLimit = 100
  *
  * Two guarantees are kept apart (plan §1): `fwd` says T3 accepted the send. The bridge records an
  * attempt before each send; a delivery with an attempt and no `fwd` is uncertain, and before a
- * resend the bridge reads the record's `to` thread back to the attempt's time for a message sent
- * into it whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
+ * resend the bridge reads the record's `to` thread back to its start for a message sent into it
+ * whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
  * failure clears the attempt and is retried.
  */
-export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, scanLimit = 500 }: BridgeOptions) {
+export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500 }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
+  /** The summary records the bridge said it cannot use, so each is logged once, not on every run that day. */
+  const unusableSummaries = new Set<string>()
 
   /**
    * Whether the record's `to` thread holds the envelope of any of these tries: a message sent into
-   * the thread (`role: 'user'`; the agent may quote one) at or after a try, whose last line carries
-   * that try's key, reading back a page at a time to the oldest try. Line 1 alone proves nothing:
-   * another sender, or an older send, can repeat it. `unknown` when a page does not move back past
-   * the last or any of its times cannot be read, so a misbehaving read ends rather than loops, and
-   * an unreadable time never counts as proof the envelope is absent.
+   * the thread (`role: 'user'`; the agent may quote one) whose last line carries a try's key. Only the
+   * key counts, never a time, so T3's clock can't make a delivered envelope read as absent; each key is
+   * random and used once. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
+   * It reads back a page at a time to the thread's start, at most `readPages` pages: `unknown` past
+   * them, or when a page does not move back past the last, so a misbehaving read ends rather than loops.
    */
   async function sentSince(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
-    const since = new Map(tries.map(({ at, key }) => [attemptLine(key), Date.parse(at)]))
-    const oldestTry = Math.min(...since.values())
-    const shows = ({ role, text, createdAt }: T3Message) => {
-      const at = since.get(text.split('\n').at(-1) ?? '')
-      return role === 'user' && at !== undefined && Date.parse(createdAt) >= at
-    }
-    for (let beforePosition: number | undefined; ;) {
+    const keys = new Set(tries.map(({ key }) => attemptLine(key)))
+    const shows = ({ role, text }: T3Message) => role === 'user' && keys.has(text.split('\n').at(-1) ?? '')
+    let beforePosition: number | undefined
+    for (let page = 0; page < readPages; page += 1) {
       const { messages } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
       if (messages.some(shows)) return 'found'
       const oldest = messages[0]
       if (!oldest) return 'absent'
-      // Any time it cannot read might hide the envelope, so the page proves nothing absent.
-      if (messages.some(({ createdAt }) => Number.isNaN(Date.parse(createdAt)))) return 'unknown'
-      const oldestAt = Date.parse(oldest.createdAt)
       if (beforePosition !== undefined && oldest.position >= beforePosition) return 'unknown'
-      if (oldestAt < oldestTry) return 'absent'
       beforePosition = oldest.position
     }
+    return 'unknown'
   }
 
   /**
@@ -505,7 +503,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (existing) {
       const { to } = existing.labels
       if (existing.deleted || existing.channel !== channels.out || existing.re !== null || existing.labels.kind !== 'summary' || to === undefined) {
-        console.error(`devchat: bridge: out:${id} is not a record the app can use; no morning summary today`)
+        if (!unusableSummaries.has(id)) console.error(`devchat: bridge: out:${id} is not a record the app can use; no morning summary today`)
+        unusableSummaries.add(id)
         return
       }
       record = { id: existing.id, to }
@@ -590,19 +589,26 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     return (bound !== undefined && bound !== delivery) || boundElsewhere(state, request, delivery) || state.attempts[delivery]?.request === request
   }
 
-  /** Whether T3 refuses this delivery's send: a refused retry, or a refused resend while a try is unresolved. */
-  const isPaused = (state: BridgeState, delivery: string) =>
-    state.attempts[delivery]?.refused === true || state.pending.some(({ rid, refused }) => rid === delivery && refused)
+  /**
+   * Whether the user may stop trying this delivery: T3 refuses its send (a refused retry, or a refused
+   * resend while a try is unresolved), or a Send again waits on reads of the earlier tries that keep
+   * failing (`checking`), which no run can end on its own.
+   */
+  const isStoppable = (state: BridgeState, delivery: string) => {
+    const attempt = state.attempts[delivery]
+    return attempt?.refused === true || (attempt?.resend === true && attempt.unchecked === true)
+      || state.pending.some(({ rid, refused }) => rid === delivery && refused)
+  }
 
   /**
-   * The user's "Stop trying" for a delivery T3 refuses (UI route `stop`), as request `request`: the
+   * The user's "Stop trying" for a delivery T3 refuses, or one stuck `checking` (UI route `stop`), as request `request`: the
    * record gets `undeliverable=given-up`, with `unconfirmed=1` while a try is unresolved, in one
    * update, and its thread's later messages go on. What came of it:
    * - `stopped`: given up now.
    * - `replay`: already given up; stopping is final, so any request for it says so.
    * - `sent`: the message already carries `fwd`.
    * - `conflict`: the rid names another delivery's Stop trying or Send again request.
-   * - `refused`: T3 is not refusing this delivery, or the state file is from another epoch.
+   * - `refused`: the delivery is neither refused nor checking, or the state file is from another epoch.
    */
   async function stop(delivery: string, request: string): Promise<'stopped' | 'replay' | 'sent' | 'conflict' | 'refused'> {
     const port = createBoardPort(openBoard())
@@ -612,7 +618,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
     const record = await findOwn(port, `out:${delivery}`)
     if (record?.labels.undeliverable === 'given-up') return 'replay'
-    if (!state || !record || record.deleted || !isPaused(state, delivery)) return 'refused'
+    if (!state || !record || record.deleted || !isStoppable(state, delivery)) return 'refused'
     const unresolved = (state.attempts[delivery]?.tries.length ?? 0) > 0
     await port.setLabels(record.id, { set: { undeliverable: 'given-up', ...(unresolved ? { unconfirmed: '1' } : {}) } })
     state.pending = state.pending.filter(({ rid }) => rid !== delivery)
