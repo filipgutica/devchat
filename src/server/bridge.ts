@@ -491,6 +491,16 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   const boundElsewhere = (state: BridgeState, request: string, delivery: string) =>
     Object.entries(state.attempts).some(([id, other]) => id !== delivery && other.request === request)
 
+  /** Whether `request` already names another delivery's Stop trying, or any Send again request. */
+  function stopConflicts(state: BridgeState, request: string, delivery: string) {
+    const bound = state.stops[request]
+    return (bound !== undefined && bound !== delivery) || boundElsewhere(state, request, delivery) || state.attempts[delivery]?.request === request
+  }
+
+  /** Whether T3 refuses this delivery's send: a refused retry, or a refused resend while a try is unresolved. */
+  const isPaused = (state: BridgeState, delivery: string) =>
+    state.attempts[delivery]?.refused === true || state.pending.some(({ rid, refused }) => rid === delivery && refused)
+
   /**
    * The user's "Stop trying" for a delivery T3 refuses (UI route `stop`), as request `request`: the
    * record gets `undeliverable=given-up`, with `unconfirmed=1` while a try is unresolved, in one
@@ -504,16 +514,13 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   async function stop(delivery: string, request: string): Promise<'stopped' | 'replay' | 'sent' | 'conflict' | 'refused'> {
     const port = createBoardPort(openBoard())
     const state = await currentState(port)
-    const bound = state?.stops[request]
-    if (state && ((bound !== undefined && bound !== delivery) || boundElsewhere(state, request, delivery) || state.attempts[delivery]?.request === request)) return 'conflict'
+    if (state && stopConflicts(state, request, delivery)) return 'conflict'
     const message = await findOwn(port, `app:${delivery}`)
     if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
     const record = await findOwn(port, `out:${delivery}`)
-    if (record && record.labels.undeliverable === 'given-up') return 'replay'
-    const attempt = state?.attempts[delivery]
-    const paused = attempt?.refused || state?.pending.some(({ rid, refused }) => rid === delivery && refused)
-    if (!state || !record || record.deleted || !paused) return 'refused'
-    const unresolved = (attempt?.tries.length ?? 0) > 0
+    if (record?.labels.undeliverable === 'given-up') return 'replay'
+    if (!state || !record || record.deleted || !isPaused(state, delivery)) return 'refused'
+    const unresolved = (state.attempts[delivery]?.tries.length ?? 0) > 0
     await port.setLabels(record.id, { set: { undeliverable: 'given-up', ...(unresolved ? { unconfirmed: '1' } : {}) } })
     state.pending = state.pending.filter(({ rid }) => rid !== delivery)
     delete state.attempts[delivery]
