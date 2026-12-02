@@ -48,12 +48,12 @@ export function AnswerActions({ root, question, text, href, nameQuestion, offlin
         {(['up', 'down'] as const).map((react) => {
           const label = react === 'up' ? 'Yes' : 'No'
           const sending = busy && pendingReaction === react
+          // Sending and saved lock the tapped button but keep its focus until the refreshed list moves it.
+          const locked = sending || status.status === 'saved'
           return (
             <Button key={react} id={react === 'up' ? yesButtonId(question) : undefined} data-size="sm" data-variant="secondary"
-              // Busy and saved lock the tapped button with aria-disabled, so it keeps focus until the
-              // refreshed list moves it; `answer` ignores a tap on it.
-              aria-label={name(label)} aria-busy={sending || undefined} aria-disabled={sending || status.status === 'saved' || undefined}
-              disabled={offline || (pendingReaction !== undefined && pendingReaction !== react)}
+              aria-label={name(label)} aria-busy={sending || undefined} focusableWhenDisabled={locked}
+              disabled={offline || locked || (pendingReaction !== undefined && pendingReaction !== react)}
               onClick={(event) => void answer(react, event.currentTarget)}>
               {label}
             </Button>

@@ -78,7 +78,7 @@ export function ChannelRow({ summary, href, current }: Pick<ThreadItemOptions, '
     <li aria-current={current ? 'true' : undefined}>
       {root.channel === 'todos' && status?.kind !== 'resolved' && status?.kind !== 'dropped' && <span className="row-check" aria-hidden="true" />}
       <a className="row-text" href={href}>{root.text}</a>
-      <span className="row-meta">{label && `${label} · `}<time dateTime={at}>{when(at)}</time></span>
+      <span className="row-meta">{label && <><span>{label}</span><span className="row-time-sep"> · </span></>}<time dateTime={at}>{when(at)}</time></span>
     </li>
   )
 }

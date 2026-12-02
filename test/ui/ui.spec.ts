@@ -914,7 +914,7 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
     '| --- | --- |',
     '| Needs you | Ready |',
     '',
-    '[Javascript link](javascript:alert%281%29), [Data link](data:text/plain,hi), [Relative link](/notes), [Fragment](#check), [Email](mailto:user@example.com), [![CI badge](https://example.com/ci.svg)](https://example.com/ci).',
+    '[Javascript link](javascript:alert%281%29), [Data link](data:text/plain,hi), [Relative link](/notes), [Fragment](#check), [Email](mailto:user@example.com), [![CI badge](https://example.com/ci.svg)](https://example.com/ci), [![](https://example.com/logo.svg)](https://example.com/home).',
     '',
     '<b>Plain words</b> ![Tracking pixel](https://example.com/pixel.png)',
   ].join('\n')
@@ -936,6 +936,8 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   await expect(body.getByText('Fragment', { exact: true })).toBeVisible()
   // A linked image keeps its link, named by the image's alt text.
   await expect(body.getByRole('link', { name: 'CI badge' })).toHaveAttribute('href', 'https://example.com/ci')
+  // One with no alt text shows its URL, so it is never an empty link.
+  await expect(body.getByRole('link', { name: 'https://example.com/home' })).toHaveAttribute('href', 'https://example.com/home')
   await expect(body.getByRole('link', { name: 'Email' })).toHaveAttribute('href', 'mailto:user@example.com')
   await expect(body.getByRole('link', { name: /Javascript link|Data link/ })).toHaveCount(0)
   await expect(body.locator('b, img')).toHaveCount(0)
@@ -946,12 +948,14 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   expect((await host.owner.posted('app:work-md')).text).toBe(markdown)
 })
 
-test('A line the author broke stays broken in the rendered message', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'work-lines', kind: 'work', channel: 'work', text: 'Step one\nStep two' })
-  await host.pass()
-  await open(page, host, '#/global?tab=work&thread=work-lines')
-  const paragraph = page.getByRole('list', { name: 'Thread root' }).locator('.msg-body p').first()
-  expect(await paragraph.evaluate((element) => (element as HTMLElement).innerText)).toBe('Step one\nStep two')
+test('A line the author broke stays broken in the rendered message, once for a Markdown hard break too', async ({ page, host }) => {
+  for (const [rid, text] of [['work-lines', 'Step one\nStep two'], ['work-hard', 'Step one  \nStep two'], ['work-slash', 'Step one\\\nStep two']] as const) {
+    await host.submit({ ...agent, rid, kind: 'work', channel: 'work', text })
+    await host.pass()
+    await open(page, host, `#/global?tab=work&thread=${rid}`)
+    const paragraph = page.getByRole('list', { name: 'Thread root' }).locator('.msg-body p').first()
+    expect(await paragraph.evaluate((element) => (element as HTMLElement).innerText), rid).toBe('Step one\nStep two')
+  }
 })
 
 test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a backdrop tap', async ({ page, host }) => {
@@ -999,4 +1003,21 @@ test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a back
   await field.fill('release notes')
   await field.press('Enter')
   await expect(page.getByRole('status').filter({ hasText: /match(?:es)? “release notes”/ })).toBeVisible()
+})
+
+test('A row keeps its metadata whole; at 390px a row with a state shows the state without the time', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'A work item whose goal is long enough to need an ellipsis on a phone screen.' })
+  await host.submit({ ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', block: 1, text: 'Which port?' })
+  await host.submit({ ...agent, rid: 'work-2', kind: 'work', channel: 'work', text: 'Quiet work item.' })
+  await host.pass()
+  await open(page, host, '#/global?tab=work')
+  const meta = (text: string) => rows(page, 'Open work items in #global').filter({ hasText: text }).locator('.row-meta')
+  await expect(meta('long enough')).toHaveText(/^Blocked on you · Today \d/)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(meta('long enough')).toHaveText('Blocked on you', { useInnerText: true })
+  await expect(meta('Quiet work item')).toHaveText(/^Today \d/, { useInnerText: true })
+  for (const text of ['long enough', 'Quiet work item']) {
+    const box = await meta(text).evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+    expect(box.scroll, text).toBeLessThanOrEqual(box.client)
+  }
 })

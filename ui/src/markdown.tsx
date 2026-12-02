@@ -20,6 +20,8 @@ function linkUrl(url: string) {
   }
 }
 
+const hasAlt = (node: Element) => node.children.some((child) => child.type === 'element' && child.tagName === 'img' && Boolean(child.properties.alt))
+
 function itemText(node: Child): string {
   if (node.type === 'text') return node.value
   if (node.type !== 'element' || node.tagName === 'ul' || node.tagName === 'ol') return ''
@@ -44,10 +46,26 @@ function nameTaskCheckboxes() {
   return visit
 }
 
+/**
+ * A hard break (two trailing spaces or a `\`) is a `<br>` followed by the newline itself; the
+ * paragraph keeps newlines (`white-space: pre-line` in app.css), so drop that one to break once.
+ */
+function breakOnce() {
+  function visit(parent: { children: (Child | { type: 'doctype' })[] }) {
+    parent.children.forEach((child, index) => {
+      const before = parent.children[index - 1]
+      if (child.type === 'text' && before?.type === 'element' && before.tagName === 'br') child.value = child.value.replace(/^\n/, '')
+      if (child.type === 'element') visit(child)
+    })
+  }
+  return visit
+}
+
 const components = {
-  a: ({ node: _node, href, children, ...props }) => href === undefined
+  // A link whose only content was an image with no alt text shows its URL, so it keeps a name.
+  a: ({ node, href, children, ...props }) => href === undefined
     ? <span>{children}</span>
-    : <a href={href} {...props}>{children}</a>,
+    : <a href={href} {...props}>{node && node.children.map(itemText).join('').trim() === '' && !hasAlt(node) ? href : children}</a>,
   // No images: a picture's alt text stands in for it, so a linked badge still names its link.
   img: ({ alt }) => alt || null,
   h1: ({ node: _node, ...props }) => <h2 {...props} />,
@@ -62,7 +80,7 @@ const components = {
 
 export function MessageMarkdown({ text }: { text: string }) {
   return (
-    <Markdown components={components} remarkPlugins={[remarkGfm]} rehypePlugins={[nameTaskCheckboxes]}
+    <Markdown components={components} remarkPlugins={[remarkGfm]} rehypePlugins={[nameTaskCheckboxes, breakOnce]}
       skipHtml urlTransform={linkUrl}>
       {text}
     </Markdown>
