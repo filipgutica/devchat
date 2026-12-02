@@ -1377,6 +1377,40 @@ test.describe('delivery lines with a coordinator', () => {
     expect(host.t3?.messages('thread-1').filter(({ text }) => text.includes('Lost in flight.'))).toHaveLength(1)
   })
 
+  test('Send again after an unknown answer sends the same request again, so the bridge sends once', async ({ page, host }) => {
+    await page.clock.install()
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('Lost in flight.')
+    await composer(page, 'Message #global').press('Enter')
+    host.t3?.failNext({ kind: 'timeout' })
+    await host.pass()
+    await page.clock.runFor(15_000)
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
+    await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
+    const requests: string[] = []
+    page.on('request', (request) => {
+      const body = request.postDataJSON() as { kind?: string; rid?: string } | null
+      if (request.url().endsWith('/api/ui/posts') && body?.kind === 'resend') requests.push(body.rid ?? '')
+    })
+    // The app takes the request, and its answer is lost: the UI can't tell whether it was taken.
+    host.dropNextWriteResponse()
+    await row.getByRole('button', { name: 'Send again' }).click()
+    await expect(row.getByRole('alert')).toBeVisible()
+    await row.getByRole('button', { name: 'Send again' }).click()
+    await expect(row.locator('.delivery')).toHaveText('Sending again')
+    expect(requests).toHaveLength(2)
+    expect(requests[1]).toBe(requests[0])
+    host.t3?.changeNamespace()
+    await host.pass()
+    await page.clock.runFor(15_000)
+    await expect(row.locator('.delivery')).toHaveText('Sent to the coordinator')
+    expect(host.t3?.messages('thread-1').filter(({ text }) => text.includes('Lost in flight.'))).toHaveLength(1)
+  })
+
   test('A failed deliveries read keeps the last delivery lines and the rest of the page', async ({ page, host }) => {
     await page.clock.install()
     await host.pass()

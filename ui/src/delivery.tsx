@@ -1,5 +1,5 @@
 import { Button } from '@ui-sdk/react/button'
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext, useRef, useState } from 'react'
 import { newRid, sendWrite, type DeliveryState, type Message, type T3State } from './api.ts'
 import { Icon } from './icons.tsx'
 
@@ -47,6 +47,8 @@ export function Delivery({ message }: { message: Message }) {
   const deliveries = useContext(DeliveriesInView)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** A Send again request whose answer was lost: a new click sends it again, never a new one. */
+  const unsettled = useRef<string | null>(null)
   const text = deliveryText(message, deliveries)
   if (!text) return null
   const rid = message.labels.rid
@@ -54,7 +56,10 @@ export function Delivery({ message }: { message: Message }) {
     if (!rid) return
     setBusy(true)
     setError(null)
-    const outcome = await sendWrite({ kind: 'resend', rid: newRid(), delivery: rid })
+    const request = unsettled.current ?? newRid()
+    unsettled.current = request
+    const outcome = await sendWrite({ kind: 'resend', rid: request, delivery: rid })
+    if (outcome.ok || outcome.settled) unsettled.current = null
     setBusy(false)
     if (outcome.ok) await deliveries.onSaved('Sending again')
     else setError(outcome.message)

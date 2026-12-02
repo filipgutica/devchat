@@ -32,6 +32,8 @@ const bridgeStateSchema = z.object({
     held: z.literal(true).optional(),
     /** The user asked to send it again (UI route, `resend`): the next run sends a new try. */
     resend: z.literal(true).optional(),
+    /** The rid of every Send again request taken, so a replay of one asks for nothing more. */
+    requests: z.array(z.string()).default([]),
   })),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
@@ -263,7 +265,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       if (check === 'gone') return gone()
       if (check === 'unknown' || !attempt.resend) return hold(attempt)
     }
-    return sendTry({ id, to, live, state, attempt: attempt ?? { tries: [] }, mark, gone, hold })
+    return sendTry({ id, to, live, state, attempt: attempt ?? { tries: [], requests: [] }, mark, gone, hold })
   }
 
   /**
@@ -374,17 +376,21 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   }
 
   /**
-   * The user's "Send again" for a held delivery (UI route `resend`): the next run sends it with a
-   * new attempt key, to the record's `to`. `sent` when the message already carries `fwd`, so a retry
-   * of the request changes nothing; `refused` for a delivery that is not held.
+   * The user's "Send again" for a held delivery (UI route `resend`), as request `request`: the next
+   * run sends it with a new try, to the record's `to`. `replay` for a request already taken, which
+   * asks for nothing more; `sent` when the message already carries `fwd`; `refused` for a delivery
+   * that is not held.
    */
-  async function resend(delivery: string): Promise<'resend' | 'sent' | 'refused'> {
+  async function resend(delivery: string, request: string): Promise<'resend' | 'replay' | 'sent' | 'refused'> {
     const port = createBoardPort(openBoard())
     const message = await findOwn(port, `app:${delivery}`)
     if (message && !message.deleted && message.labels.fwd !== undefined) return 'sent'
     const state = await readBridgeState(stateFile)
     const attempt = state?.attempts[delivery]
-    if (!state || !attempt || !(attempt.held || attempt.resend)) return 'refused'
+    if (!state || !attempt) return 'refused'
+    if (attempt.requests.includes(request)) return 'replay'
+    if (!(attempt.held || attempt.resend)) return 'refused'
+    attempt.requests.push(request)
     attempt.resend = true
     await writeBridgeState(stateFile, state)
     return 'resend'
@@ -425,7 +431,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   return {
     run: () => exclusive(run),
     deliveries,
-    resend: (delivery: string) => exclusive(() => resend(delivery)),
+    resend: (delivery: string, request: string) => exclusive(() => resend(delivery, request)),
     /** The T3 connection as the last run found it, for `/devchat.json`. */
     status: (): T3Status => status,
   }

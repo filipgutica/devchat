@@ -222,10 +222,10 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     const parsed = await readWrite(request, guard)
     if (!('write' in parsed)) return json(response, parsed.status, parsed.error)
     if (parsed.write.kind === 'resend') {
-      // No post: the bridge sends the held delivery again, once, with a new attempt.
-      const outcome = bridge ? await bridge.resend(parsed.write.delivery) : 'refused'
+      // No post: the bridge sends the held delivery again, once per request rid, with a new try.
+      const outcome = bridge ? await bridge.resend(parsed.write.delivery, parsed.write.rid) : 'refused'
       if (outcome === 'refused') return json(response, 409, { error: 'refused', refused: 'delivery' })
-      json(response, outcome === 'resend' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome })
+      json(response, outcome === 'resend' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome === 'replay' ? 'resend' : outcome })
       return void onWrite?.()
     }
     const result = await writer.writeUser(parsed.write)

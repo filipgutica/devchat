@@ -262,7 +262,7 @@ test('A crash between send and mark holds the delivery; the user\'s resend names
   assert.deepEqual(host.delivered(yesterday), [])
   assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
   // The user's resend is the one allowed second send: same ID, the record's to, the same record.
-  assert.equal(await host.bridge().resend(ui(1)), 'resend')
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
   assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'sending' })
   await host.bridge().run()
   assert.deepEqual(host.delivered(yesterday), [ui(1)])
@@ -412,7 +412,7 @@ test('A record whose to thread is gone, as a read confirms, is marked undelivera
   assert.equal(gone?.to, yesterday, 'the record keeps its to')
   assert.equal(gone?.undeliverable, 'to-missing')
   assert.deepEqual(await host.bridge().deliveries([ui(2)]), { [ui(2)]: 'undeliverable' })
-  assert.equal(await host.bridge().resend(ui(2)), 'refused', 'a gone thread is not sent again')
+  assert.equal(await host.bridge().resend(ui(2), ui(900)), 'refused', 'a gone thread is not sent again')
   assert.equal((await host.posted(ui(2))).labels.fwd, undefined)
 
   // The next day: a new message goes to that day's thread; the dead record is not written again.
@@ -474,8 +474,8 @@ test('A send whose answer was lost is held: never resent by a later run, a resta
   await host.bridge().run()
   assert.deepEqual(host.delivered(to), [ui(2)], 'the held delivery is not resent; the next one goes')
   assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
-  assert.equal(await host.bridge().resend(ui(2)), 'sent')
-  assert.equal(await host.bridge().resend('ui-00000000-0000-4000-8000-000000000099'), 'refused')
+  assert.equal(await host.bridge().resend(ui(2), ui(900)), 'sent')
+  assert.equal(await host.bridge().resend('ui-00000000-0000-4000-8000-000000000099', ui(900)), 'refused')
   assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), { [ui(1)]: 'uncertain', [ui(2)]: 'waiting' })
 
   // T3 shows the first send at last: the next run finds its key and marks it, sending nothing.
@@ -483,7 +483,7 @@ test('A send whose answer was lost is held: never resent by a later run, a resta
   await host.bridge().run()
   assert.equal((await host.posted(ui(1))).labels.fwd, to)
   assert.equal(host.fake.accepted.send, 1)
-  assert.equal(await host.bridge().resend(ui(1)), 'sent')
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'sent')
 })
 
 test('Send again for a lost send that T3 shows by now marks it and sends no second copy, also after a re-approval', async (t) => {
@@ -496,7 +496,7 @@ test('Send again for a lost send that T3 shows by now marks it and sends no seco
   host.fake.failNext({ kind: 'lost' })
   await host.bridge().run()
   assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
-  assert.equal(await host.bridge().resend(ui(1)), 'resend')
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
   host.fake.changeNamespace()
   await host.bridge().run()
   assert.deepEqual(host.delivered(to), [ui(1)])
@@ -544,7 +544,7 @@ test('A resend keeps every unresolved try: the original shown late is marked, an
   await host.write({ kind: 'msg', rid: ui(1), text: 'Both sends time out.' })
   fail = 'lose'
   await host.bridge().run()
-  assert.equal(await host.bridge().resend(ui(1)), 'resend')
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
   await host.bridge().run()
   assert.equal(late.length, 2, 'the original and the resend both timed out')
   // T3 shows the original at last: its key still marks the delivery.
@@ -557,7 +557,7 @@ test('A resend keeps every unresolved try: the original shown late is marked, an
   await host.write({ kind: 'msg', rid: ui(2), text: 'The resend is refused.' })
   fail = 'lose'
   await host.bridge().run()
-  assert.equal(await host.bridge().resend(ui(2)), 'resend')
+  assert.equal(await host.bridge().resend(ui(2), ui(900)), 'resend')
   fail = 'refuse'
   await host.bridge().run()
   // The refused resend sent nothing; the original try is still unresolved, so nothing is sent on its own.
@@ -566,4 +566,35 @@ test('A resend keeps every unresolved try: the original shown late is marked, an
   await host.bridge().run()
   assert.equal((await host.posted(ui(2))).labels.fwd, to)
   assert.equal(host.fake.accepted.send, 0, 'no second copy')
+})
+
+test('One Send again request sends once: the same request again, after its send timed out, sends nothing more', async (t) => {
+  let lose = false
+  let sends = 0
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async send(input) {
+        sends += 1
+        if (lose) throw new T3Error('timed out', { kind: 'uncertain' })
+        return port.send(input)
+      },
+    }),
+  })
+  await host.bridge().run()
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Every send times out.' })
+  lose = true
+  await host.bridge().run()
+  const request = ui(901)
+  assert.equal(await host.bridge().resend(ui(1), request), 'resend')
+  await host.bridge().run()
+  assert.equal(sends, 2, 'the original and the one resend')
+  assert.equal(await host.bridge().resend(ui(1), request), 'replay', 'a replay of the request is not a new one')
+  await host.bridge().run()
+  assert.equal(sends, 2)
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+  // A new click is a new request.
+  assert.equal(await host.bridge().resend(ui(1), ui(902)), 'resend')
+  await host.bridge().run()
+  assert.equal(sends, 3)
 })

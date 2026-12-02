@@ -626,17 +626,25 @@ test('A UI route answer sends nosniff when a read fails on the board', async (t)
 test('Send again reaches the bridge only through the UI route and its guards; an intent cannot ask for it', async (t) => {
   const [held, sent, other] = [uiRid(), uiRid(), uiRid()]
   const asked: string[] = []
+  const requests = new Set<string>()
   const host = await startHost(t, {
     bridge: {
-      async resend(delivery) {
+      async resend(delivery, request) {
         asked.push(delivery)
-        return delivery === held ? 'resend' : delivery === sent ? 'sent' : 'refused'
+        if (delivery !== held) return delivery === sent ? 'sent' : 'refused'
+        if (requests.has(request)) return 'replay'
+        requests.add(request)
+        return 'resend'
       },
       deliveries: async (rids) => Object.fromEntries(rids.filter((rid) => rid === held).map((rid) => [rid, 'uncertain' as const])),
     },
   })
   const resend = (delivery: string) => ({ kind: 'resend', rid: uiRid(), delivery })
-  assert.equal((await host.write(resend(held))).status, 201)
+  // The request's rid reaches the bridge: the same body again is a replay, answered 200.
+  const once = resend(held)
+  assert.equal((await host.write(once)).status, 201)
+  assert.equal((await host.write(once)).status, 200)
+  assert.deepEqual([...requests], [once.rid])
   assert.equal((await host.write(resend(sent))).status, 200)
   const refused = await host.write(resend(other))
   assert.deepEqual([refused.status, refused.json().refused], [409, 'delivery'])
@@ -647,7 +655,7 @@ test('Send again reaches the bridge only through the UI route and its guards; an
   ] as const) assert.equal((await host.write(resend(held), headers)).status, status, JSON.stringify(headers))
   assert.equal((await host.write({ ...resend(held), delivery: 'msg-1' })).status, 400, 'only a UI message is delivered')
   assert.equal((await host.write({ ...resend(held), by: 'user' })).status, 400)
-  assert.deepEqual(asked, [held, sent, other])
+  assert.deepEqual(asked, [held, held, sent, other])
 
   const read = await host.call(`/api/ui/deliveries?rid=${held}&rid=${other}`)
   assert.deepEqual([read.status, read.json<object>()], [200, { deliveries: { [held]: 'uncertain' } }])
@@ -657,7 +665,7 @@ test('Send again reaches the bridge only through the UI route and its guards; an
   await host.submit({ v: 1, by: 'coordinator', rid: 'resend-1', kind: 'resend', delivery: held } as unknown as Intent)
   await host.writer.pass()
   assert.equal((await host.messages('inbox')).find(({ text }) => text.includes('resend-1'))?.labels.refused, 'invalid')
-  assert.deepEqual(asked, [held, sent, other])
+  assert.deepEqual(asked, [held, held, sent, other])
 })
 
 test('Without a bridge, Send again is refused and no delivery has a state', async (t) => {
