@@ -141,6 +141,14 @@ const fixture = z.strictObject({
       planned: migratedRecord,
       edited: z.string().nullable(), channel: z.string().nullable(), rid: z.string().nullable(),
     })),
+    // A plan whose outputs share a rid is refused, by filip-stack's migrate plan and migrate apply.
+    collisions: z.strictObject({
+      rule: z.string(),
+      cases: z.array(z.strictObject({
+        name: z.string(), outputs: z.array(z.strictObject({ line: z.number().int().positive(), planned: migratedRecord })).length(2),
+        rid: z.string(), message: z.string(),
+      })).min(1),
+    }),
   }),
 }).parse(read('guide.json'))
 
@@ -503,6 +511,20 @@ for (const c of fixture.migration.rids) {
     if (c.kind !== 'kept') for (const { text } of c.sources) assert.notEqual(captured(text), c.rid, text)
   })
 }
+
+test('guide.json migrated rid collisions: two planned outputs with one rid, and the refusal that names both lines', () => {
+  const { rule, cases } = fixture.migration.collisions
+  assert.match(rule, /migrate plan/)
+  assert.match(rule, /migrate apply/)
+  for (const c of cases) {
+    const rids = c.outputs.map(({ planned }) => migratedRid(planned))
+    for (const mapped of rids) assert.deepEqual(mapped, { channel: (rids[0] as { channel: string }).channel, rid: c.rid }, c.name)
+    assert.notEqual(c.outputs[0]?.planned.text, c.outputs[1]?.planned.text, 'the texts differ, the learning does not')
+    for (const { line } of c.outputs) assert.match(c.message, new RegExp(`\\b${line}\\b`), c.name)
+    assert.match(c.message, new RegExp(c.rid))
+    assert.match(c.message, /merge them in the preview/)
+  }
+})
 
 test('guide.json migration: the source list and receipt labels are the ones devchat-host migrate writes', () => {
   const { sourceList: list, receipt } = fixture.migration

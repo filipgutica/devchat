@@ -2611,6 +2611,34 @@
         "done": "1"
       }
     },
+    "collisions": {
+      "rule": "A plan whose outputs share a rid (migratedRid) is refused: filip-stack's migrate plan refuses it before the preview, and migrate apply before claim. The message names both lines and tells the user to merge them in the preview. migratedRid stays pure.",
+      "cases": [
+        {
+          "name": "two outputs that differ only in case, spacing, and trailing punctuation",
+          "outputs": [
+            {
+              "line": 3,
+              "planned": {
+                "scope": "shared",
+                "subject": "pr-review",
+                "text": "Run the tests before you open a pull request."
+              }
+            },
+            {
+              "line": 7,
+              "planned": {
+                "scope": "shared",
+                "subject": "pr-review",
+                "text": "  run the TESTS before you open a pull request! "
+              }
+            }
+          ],
+          "rid": "g-b0ad8d8d4f1044282a4b000c007f43b6",
+          "message": "lines 3 and 7 plan the same learning (g-b0ad8d8d4f1044282a4b000c007f43b6): merge them in the preview"
+        }
+      ]
+    },
     "rids": [
       {
         "name": "a kept shared record: the rid a fresh capture of its text gets",
