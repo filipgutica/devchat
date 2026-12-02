@@ -424,7 +424,10 @@ test('A record whose to thread is gone, as a read confirms, is marked undelivera
   await host.bridge().run()
   const records = await host.records()
   assert.deepEqual(records.map(({ rid }) => rid), [ui(1), ui(2), ui(3)])
-  assert.ok((await host.posted(ui(3))).labels.fwd)
+  const today = await host.coordinatorThread('2026-12-03')
+  assert.notEqual(today, yesterday, 'the next day has its own thread')
+  assert.equal((await host.posted(ui(3))).labels.fwd, today)
+  assert.deepEqual(host.delivered(today), [ui(3)])
   assert.equal(records[1]?.undeliverable, 'to-missing')
 })
 

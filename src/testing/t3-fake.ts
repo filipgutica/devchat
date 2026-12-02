@@ -16,6 +16,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
   const calls = { launch: 0, send: 0, read: 0, status: 0 }
   const accepted = { launch: 0, send: 0 }
   let namespace = 1
+  /** Thread IDs count launches, so a deleted thread's ID is never used again. */
+  let launches = 0
   let position = 0
   const next: Queued[] = []
   let always: T3Status['state'] | null = null
@@ -57,7 +59,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
       if (failed && failed.kind !== 'lost') throw thrown(failed)
       const threadId = once(clientRequestId, () => {
         accepted.launch += 1
-        const id = `thread-${threads.size + 1}`
+        launches += 1
+        const id = `thread-${launches}`
         threads.set(id, [])
         add(id, 'user', `${title}\n${message}`)
         return id
