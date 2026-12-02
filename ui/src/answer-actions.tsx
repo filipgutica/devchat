@@ -1,6 +1,6 @@
 import { Button } from '@ui-sdk/react/button'
 import { newRid, type ThreadSummary } from './api.ts'
-import { attemptWrite, readComposer, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
+import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { title } from './format.ts'
 import { Icon } from './icons.tsx'
 
@@ -37,7 +37,7 @@ export function AnswerActions({ root, question, text, href, nameQuestion, offlin
     if (current.pending?.body.kind === 'react' && current.pending.body.react !== react) return
     const write: PendingWrite = current.pending ?? { text: '', revision: 0, body: { kind: 'react', root, re: question, react, rid: newRid() } }
     updateComposer(key, () => ({ pending: write }))
-    const confirmed = await attemptWrite(key, write, () => ({ status: { status: 'saved', stamp: 0 } }))
+    const confirmed = await attemptWrite(key, write, () => ({ status: { status: 'saved', stamp: stamp() } }))
     if (confirmed) onAnswered()
     else button.focus()
   }
@@ -50,8 +50,10 @@ export function AnswerActions({ root, question, text, href, nameQuestion, offlin
           const sending = busy && pendingReaction === react
           return (
             <Button key={react} id={react === 'up' ? yesButtonId(question) : undefined} data-size="sm" data-variant="secondary"
-              aria-label={name(label)} aria-busy={sending || undefined} aria-disabled={sending || undefined}
-              disabled={offline || status.status === 'saved' || (pendingReaction !== undefined && pendingReaction !== react)}
+              // Busy and saved lock the tapped button with aria-disabled, so it keeps focus until the
+              // refreshed list moves it; `answer` ignores a tap on it.
+              aria-label={name(label)} aria-busy={sending || undefined} aria-disabled={sending || status.status === 'saved' || undefined}
+              disabled={offline || (pendingReaction !== undefined && pendingReaction !== react)}
               onClick={(event) => void answer(react, event.currentTarget)}>
               {label}
             </Button>

@@ -7,6 +7,8 @@
 
 @layer base {
   html, body, #root { height: 100%; }
+  /* A line the author broke stays broken: Markdown keeps a single newline as text. */
+  .msg-body p { white-space: pre-line; }
 }
 
 /* ---------- Recipes copied unchanged from components.html ---------- */

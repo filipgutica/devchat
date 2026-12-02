@@ -31,6 +31,14 @@ export function AppNavigation({ view, repos, waiting, navigate }: NavigationProp
     return () => width.removeEventListener('change', onWidth)
   }, [])
 
+  // The drawer opens on its current row, centred, however it was opened: ui-sdk skips
+  // `initialFocus` on a touch open, so the scroll lives here.
+  useEffect(() => {
+    if (!drawerOpen) return
+    const frame = requestAnimationFrame(() => drawerBody.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'center' }))
+    return () => cancelAnimationFrame(frame)
+  }, [drawerOpen])
+
   function onSearch(event: FormEvent) {
     event.preventDefault()
     const q = query.trim()
@@ -106,11 +114,7 @@ export function AppNavigation({ view, repos, waiting, navigate }: NavigationProp
           <button type="button" className="quiet-action" aria-label="Search" onClick={showSearch}><Icon name="search" /></button>
         </div>
         <DrawerBackdrop />
-        <DrawerContent id="mobile-navigation" initialFocus={() => {
-          const current = drawerBody.current?.querySelector<HTMLElement>('[aria-current="page"]')
-          current?.scrollIntoView({ block: 'center' })
-          return current
-        }} finalFocus={() => followedLink.current ? heading.current : menu.current}>
+        <DrawerContent id="mobile-navigation" initialFocus={() => drawerBody.current?.querySelector<HTMLElement>('[aria-current="page"]')} finalFocus={() => followedLink.current ? heading.current : menu.current}>
           <header>
             <DrawerTitle>devchat</DrawerTitle>
             <DrawerClose aria-label="Close menu"><Icon name="close" /></DrawerClose>

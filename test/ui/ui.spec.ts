@@ -914,7 +914,7 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
     '| --- | --- |',
     '| Needs you | Ready |',
     '',
-    '[Javascript link](javascript:alert%281%29), [Data link](data:text/plain,hi), [Relative link](/notes), [Fragment](#check), [Email](mailto:user@example.com).',
+    '[Javascript link](javascript:alert%281%29), [Data link](data:text/plain,hi), [Relative link](/notes), [Fragment](#check), [Email](mailto:user@example.com), [![CI badge](https://example.com/ci.svg)](https://example.com/ci).',
     '',
     '<b>Plain words</b> ![Tracking pixel](https://example.com/pixel.png)',
   ].join('\n')
@@ -931,7 +931,11 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   await expect(task).toBeDisabled()
   await expect(body.getByRole('link', { name: 'notes', exact: true })).toHaveAttribute('href', 'https://example.com/notes')
   await expect(body.getByRole('link', { name: 'Relative link' })).toHaveAttribute('href', '/notes')
-  await expect(body.getByRole('link', { name: 'Fragment' })).toHaveAttribute('href', '#check')
+  // The app routes on the hash: a fragment link would open Not found, so it shows as text.
+  await expect(body.getByRole('link', { name: 'Fragment' })).toHaveCount(0)
+  await expect(body.getByText('Fragment', { exact: true })).toBeVisible()
+  // A linked image keeps its link, named by the image's alt text.
+  await expect(body.getByRole('link', { name: 'CI badge' })).toHaveAttribute('href', 'https://example.com/ci')
   await expect(body.getByRole('link', { name: 'Email' })).toHaveAttribute('href', 'mailto:user@example.com')
   await expect(body.getByRole('link', { name: /Javascript link|Data link/ })).toHaveCount(0)
   await expect(body.locator('b, img')).toHaveCount(0)
@@ -940,6 +944,14 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   await expect(table).toHaveAttribute('tabindex', '0')
   await expect(table.getByRole('columnheader', { name: 'Status' })).toBeVisible()
   expect((await host.owner.posted('app:work-md')).text).toBe(markdown)
+})
+
+test('A line the author broke stays broken in the rendered message', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-lines', kind: 'work', channel: 'work', text: 'Step one\nStep two' })
+  await host.pass()
+  await open(page, host, '#/global?tab=work&thread=work-lines')
+  const paragraph = page.getByRole('list', { name: 'Thread root' }).locator('.msg-body p').first()
+  expect(await paragraph.evaluate((element) => (element as HTMLElement).innerText)).toBe('Step one\nStep two')
 })
 
 test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a backdrop tap', async ({ page, host }) => {

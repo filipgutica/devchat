@@ -6,7 +6,12 @@ type Child = Element['children'][number]
 
 const allowedProtocols = new Set(['http:', 'https:', 'mailto:'])
 
+/**
+ * A link's URL, or undefined to show its text alone: http, https, mailto, and relative paths. The app
+ * routes on the URL's hash, so a fragment other than an app route (`#/…`) would open "Not found".
+ */
 function linkUrl(url: string) {
+  if (url.startsWith('#') && !url.startsWith('#/')) return undefined
   try {
     const parsed = new URL(url, 'https://example.com')
     return allowedProtocols.has(parsed.protocol) ? url : undefined
@@ -43,6 +48,8 @@ const components = {
   a: ({ node: _node, href, children, ...props }) => href === undefined
     ? <span>{children}</span>
     : <a href={href} {...props}>{children}</a>,
+  // No images: a picture's alt text stands in for it, so a linked badge still names its link.
+  img: ({ alt }) => alt || null,
   h1: ({ node: _node, ...props }) => <h2 {...props} />,
   h2: ({ node: _node, ...props }) => <h3 {...props} />,
   h3: ({ node: _node, ...props }) => <h4 {...props} />,
@@ -56,7 +63,7 @@ const components = {
 export function MessageMarkdown({ text }: { text: string }) {
   return (
     <Markdown components={components} remarkPlugins={[remarkGfm]} rehypePlugins={[nameTaskCheckboxes]}
-      skipHtml disallowedElements={['img']} urlTransform={linkUrl}>
+      skipHtml urlTransform={linkUrl}>
       {text}
     </Markdown>
   )
