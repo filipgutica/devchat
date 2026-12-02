@@ -60,6 +60,9 @@ main:focus { outline: none; }
 .view-foot { padding: 0 var(--space-6) var(--space-4); }
 /* A message's delivery line (§12): muted like the rest of the links line, with the check once sent. */
 .msg-links .delivery { display: inline-flex; align-items: center; gap: var(--space-1); }
+/* Its Send again and Stop trying sit on the line's baseline, and start flush when the line wraps. */
+.msg-links:has(> [data-slot="button"]) { align-items: baseline; }
+.msg-links > [data-slot="button"][data-variant="text"] { padding-inline: 0; }
 .quiet { padding: var(--space-2); color: var(--color-muted); font-size: var(--text-sm); }
 .alert-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
 .source-thread { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; }
