@@ -308,6 +308,27 @@ test('A send answered after its subscription was renewed changes neither: a late
   assert.equal((await host.labels('work-1')).pushed, 'ask-1')
 })
 
+test('Items the user answers while a send is out: the one being sent is not marked pushed, and the next sends nothing', { timeout: 5_000 }, async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await host.submit(work, blockingAsk('ask-1'), { ...work, rid: 'work-2' }, blockingAsk('ask-2', { root: 'work-2' }))
+  const hold = holdSend()
+  host.answer = hold.send
+  const running = push.run()
+  await hold.reached
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-2', re: 'ask-2', text: 'Yes.' })
+  assert.notEqual((await host.labels('work-1')).ask, 'open')
+  assert.notEqual((await host.labels('work-2')).ask, 'open')
+  host.answer = () => 201
+  hold.answer(201)
+  await running
+  assert.equal(host.sent.length, 1, 'the item answered before its turn sends nothing')
+  assert.equal((await host.labels('work-1')).pushed, undefined)
+  assert.equal((await host.labels('work-2')).pushed, undefined)
+})
+
 test('push.json is mode 600 and holds the VAPID keys and at most 20 subscriptions; a renewed endpoint replaces its subscription', async (t) => {
   const host = await startHost(t)
   const push = await host.push()

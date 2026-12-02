@@ -1,4 +1,4 @@
-import { board, type Board } from '@vercel/board'
+import { board, BoardError, type Board } from '@vercel/board'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import webPush from 'web-push'
 import { z } from 'zod'
@@ -224,13 +224,26 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
     if (!store || store.subscriptions.length === 0) return
     const port = createBoardPort(openBoard())
     const waiting = new Set<string>()
+    const waitsOn = (labels: Record<string, string>, turn: string) => labels.status === 'blocked' && labels.ask === 'open' && labels.turn === turn && labels.pushed !== turn
     for (const { message: root } of await allThreads(port, { channel: channels.work, label: ['status=blocked'] })) {
-      const { ask, turn, pushed } = root.labels
-      if (ask !== 'open' || turn === undefined || pushed === turn) continue
+      const { rid, turn } = root.labels
+      if (turn === undefined || !waitsOn(root.labels, turn)) continue
       const question = await findOwn(port, `app:${turn}`)
       if (!question || question.deleted || question.re !== root.id || question.labels.kind !== 'ask' || question.labels.block !== '1') continue
-      if (await pushTurn(turn)) await setLabelsUnlessDeleted(port, root.id, { set: { pushed: turn } })
-      else waiting.add(turn)
+      // The writer runs beside push, and an earlier item's sends take time: read the root again just
+      // before sending, so an item answered or resolved meanwhile sends nothing.
+      const live = rid === undefined ? null : await findOwn(port, `app:${rid}`)
+      if (!live || live.deleted || !waitsOn(live.labels, turn)) continue
+      if (!await pushTurn(turn)) {
+        waiting.add(turn)
+        continue
+      }
+      // Only while the root still waits on this turn: a root the writer moved on during the sends keeps its labels.
+      try {
+        await setLabelsUnlessDeleted(port, root.id, { set: { pushed: turn }, if: { status: 'blocked', ask: 'open', turn } })
+      } catch (error) {
+        if (!(error instanceof BoardError && error.code === 'label_conflict')) throw error
+      }
     }
     // Only a turn some subscription still waits for needs its record. This drops the turns of items
     // now pushed, no longer blocked, or gone, so `delivered` holds at most one turn per waiting item.
