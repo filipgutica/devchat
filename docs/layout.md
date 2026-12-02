@@ -255,10 +255,21 @@ The app's bridge forwards the user's messages to the coordinator. It runs after 
 
 ### Push
 
-With `push.enabled` in the host's settings, the app keeps `push.json` in its state directory, mode 600: a VAPID key pair, made on its first start with push on, and at most 20 subscriptions. A `push.json` that does not parse stops the app, because new keys would orphan every subscription. Nothing about push is on the board but the `pushed` label.
+With `push.enabled` in the host's settings, the app keeps `push.json` in its state directory, mode 600: a VAPID key pair, made on its first start with push on, and at most 20 subscriptions. The app writes it as a new file and renames it into place. It is host state, not part of the board contract:
+
+```json
+{
+  "vapid": { "publicKey": "<base64url>", "privateKey": "<base64url>" },
+  "subscriptions": [
+    { "endpoint": "https://fcm.googleapis.com/fcm/send/<id>", "expirationTime": null, "keys": { "p256dh": "<base64url>", "auth": "<base64url>" }, "delivered": ["<turn>"] }
+  ]
+}
+```
+
+Each subscription is the browser's `PushSubscription.toJSON()` plus `delivered`: the turns it took whose item is not `pushed` yet. A subscription sent again with its endpoint keeps its `delivered`. A `push.json` that does not parse stops the app, because new keys would orphan every subscription. Nothing about push is on the board but the `pushed` label.
 
 - **Trigger.** After each state writer pass that finished, the app reads the work items with `status=blocked`. It pushes once for each one with `ask=open` whose `turn` names a live question (`kind=ask`) in its thread with `block=1`, and whose `pushed` label is not that `turn`, then sets `pushed=<turn>`. An ask without `block` never pushes. The trigger reads the folded labels, so a blocking ask a later post replaced before the loop ran sends nothing. A new block has a new `turn`, so an item that is resolved, reopened, or answered and then blocked again pushes again.
-- **Sends.** Each push goes to every subscription with the text `An agent is waiting on you`, and nothing else from the board. `pushed` is set only when every subscription took it (2xx) or is gone (404 or 410, which deletes it). Any other answer, or none in 10 seconds of silence, leaves `pushed` alone, and the next loop sends to every subscription again. A crash between the send and the label sends again too: a second notification is accepted, a lost one is not. The VAPID header is the only credential, the subject is `https://github.com/filipgutica/devchat`, and no redirect is followed. The log names a status or an error code, never an endpoint or a key.
+- **Sends.** Each push carries the text `An agent is waiting on you`, and nothing else from the board. A loop sends a turn only to the subscriptions whose `delivered` lacks it. A 2xx adds the turn to that subscription's `delivered` as soon as it comes; a 404 or 410 deletes the subscription. Any other answer, or none in 10 seconds of silence, leaves the subscription without the turn, and the next loop sends to it again, and only to it. `pushed` is set once every subscription has the turn or is gone, and then each `delivered` drops the turn. Each loop also drops every turn whose item is no longer blocked or no longer on the board, so `delivered` holds at most one turn for each item still waiting on a subscription. A crash between a send and its record sends again to that subscription, and a crash between the last record and the label only sets the label: a second notification is accepted, a lost one is not. The VAPID header is the only credential, the subject is `https://github.com/filipgutica/devchat`, and no redirect is followed. The log names a status or an error code, never an endpoint or a key.
 - **`pushed` is not part of a post.** An intent or UI write whose canonical root has `pushed` still replays, as it does with the root's state labels and `env`.
 
 The daily export keys each post by its `rid`, and a record in `out` by `out:<delivery id>`, so a record never collides with the message it delivers. A delivery record always keeps `out:<delivery id>`: another post whose `rid` is that same text moves to `#<board id>` and is listed in `duplicates`.

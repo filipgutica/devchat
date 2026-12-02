@@ -53,8 +53,17 @@ export const pushEndpointSchema = z.object({ endpoint }).strict()
 
 const vapidKeys = z.object({ publicKey: z.string().min(1), privateKey: z.string().min(1) }).strict()
 type VapidKeys = z.infer<typeof vapidKeys>
-const storeSchema = z.object({ vapid: vapidKeys, subscriptions: z.array(pushSubscriptionSchema).max(maxSubscriptions) }).strict()
+/**
+ * A subscription as `push.json` keeps it. `delivered` lists the turns it took whose item is not
+ * `pushed` yet, so a loop sends each turn only to the subscriptions still missing it.
+ */
+const storedSubscription = pushSubscriptionSchema.extend({ delivered: z.array(z.string()) })
+type StoredSubscription = z.infer<typeof storedSubscription>
+const storeSchema = z.object({ vapid: vapidKeys, subscriptions: z.array(storedSubscription).max(maxSubscriptions) }).strict()
 type Store = z.infer<typeof storeSchema>
+
+/** One browser's subscription: a renewed one has the same endpoint and new keys. */
+const sameSubscription = (a: PushSubscription, b: PushSubscription) => a.endpoint === b.endpoint && a.keys.p256dh === b.keys.p256dh
 
 /**
  * Sends one push and answers the push service's HTTP status; rejects when no answer came. Tests
@@ -127,9 +136,12 @@ type PushOptions = {
  * Push (§14). With `enabled`, the first start creates a VAPID key pair in `file`, beside which the
  * browsers' subscriptions are kept, at most 20. `run`, in the state writer's loop after each pass,
  * pushes once for each blocked ask: a work item with `ask=open` whose `turn` post carries
- * `block=1`, and whose `pushed` label is not that turn. It sends first and sets `pushed=<turn>`
- * after, so a crash between the two sends again: a second notification is accepted, a lost one is
- * not. Off, it accepts no subscription and sends nothing.
+ * `block=1`, and whose `pushed` label is not that turn. Each subscription gets the turn once: a send
+ * it took is recorded in its `delivered` right after, and only subscriptions missing the turn are
+ * sent to, so one that keeps failing is retried without the others hearing again. `pushed=<turn>`
+ * is set once every subscription has the turn or is gone. A crash between a send and its record
+ * sends again to that subscription: a second notification is accepted, a lost one is not. Off, it
+ * accepts no subscription and sends nothing.
  */
 export async function createPush({ enabled, file, send = sendWebPush, openBoard = () => board() }: PushOptions) {
   let store: Store | null = null
@@ -156,52 +168,71 @@ export async function createPush({ enabled, file, send = sendWebPush, openBoard 
     return run
   }
 
-  /** Adds a subscription, or replaces the one with its endpoint: `added`, `replaced`, or `full` at 20. */
-  const subscribe = (subscription: PushSubscription) => change((current) => {
-    const others = current.subscriptions.filter(({ endpoint }) => endpoint !== subscription.endpoint)
-    if (others.length === current.subscriptions.length && others.length >= maxSubscriptions) return { next: null, result: 'full' as const }
-    return { next: { ...current, subscriptions: [...others, subscription] }, result: others.length === current.subscriptions.length ? 'added' as const : 'replaced' as const }
-  })
-
-  /** Deletes the subscription with this endpoint, if there is one. */
-  const unsubscribe = (endpoint: string) => change((current) => {
-    const subscriptions = current.subscriptions.filter((one) => one.endpoint !== endpoint)
-    return { next: subscriptions.length === current.subscriptions.length ? null : { ...current, subscriptions }, result: undefined }
+  /** Rewrites the subscriptions with `edit`, which returns each one it leaves alone as it was; writes only on a change. */
+  const editSubscriptions = (edit: (subscriptions: StoredSubscription[]) => StoredSubscription[]) => change((current) => {
+    const subscriptions = edit(current.subscriptions)
+    const unchanged = subscriptions.length === current.subscriptions.length && subscriptions.every((one, index) => one === current.subscriptions[index])
+    return { next: unchanged ? null : { ...current, subscriptions }, result: undefined }
   })
 
   /**
-   * Sends `text` to every subscription. True when each took it or is gone; a gone one is deleted.
-   * False with no subscription, or when any send failed, so the caller tries again next loop.
+   * Adds a subscription, or replaces the one with its endpoint: `added`, `replaced`, or `full` at 20.
+   * A replaced one keeps its `delivered`: its device already showed those turns.
    */
-  async function notify(text: PushText) {
-    if (!store || store.subscriptions.length === 0) return false
-    const { vapid, subscriptions } = store
-    const outcomes = await Promise.all(subscriptions.map((subscription) => send({ subscription, text, vapid }).catch((error: unknown) => error)))
-    const gone = subscriptions.filter((_, index) => typeof outcomes[index] === 'number' && isGone(outcomes[index]))
-    const failed = outcomes.filter((outcome) => typeof outcome !== 'number' || ((outcome < 200 || outcome > 299) && !isGone(outcome)))
-    for (const outcome of failed) console.error(`devchat: push send failed: ${failure(outcome)}`)
-    if (gone.length > 0) {
-      // Only the subscription that was sent to: one the browser renewed since keeps its new keys.
-      await change((current) => ({
-        next: { ...current, subscriptions: current.subscriptions.filter((one) => !gone.some((dead) => dead.endpoint === one.endpoint && dead.keys.p256dh === one.keys.p256dh)) },
-        result: undefined,
-      }))
-      console.error(`devchat: push removed ${gone.length} subscription${gone.length === 1 ? '' : 's'} the push service no longer has`)
-    }
-    return failed.length === 0
+  const subscribe = (subscription: PushSubscription) => change((current) => {
+    const known = current.subscriptions.find(({ endpoint }) => endpoint === subscription.endpoint)
+    if (!known && current.subscriptions.length >= maxSubscriptions) return { next: null, result: 'full' as const }
+    const others = current.subscriptions.filter((one) => one !== known)
+    return { next: { ...current, subscriptions: [...others, { ...subscription, delivered: known?.delivered ?? [] }] }, result: known ? 'replaced' as const : 'added' as const }
+  })
+
+  /** Deletes the subscription with this endpoint, if there is one. */
+  const unsubscribe = (endpoint: string) => editSubscriptions((subscriptions) => subscriptions.filter((one) => one.endpoint !== endpoint))
+
+  /**
+   * Sends the blocked text to each subscription that has not taken `turn`, and records each answer
+   * as it comes: a 2xx adds the turn to that subscription's `delivered`, a 404 or 410 deletes it,
+   * anything else leaves it for the next loop. True when every subscription has the turn.
+   */
+  async function pushTurn(turn: string) {
+    if (!store) return false
+    const { vapid } = store
+    let gone = 0
+    await Promise.all(store.subscriptions.filter(({ delivered }) => !delivered.includes(turn)).map(async ({ delivered: _, ...subscription }) => {
+      const outcome = await send({ subscription, text: pushText.blocked, vapid }).catch((error: unknown) => error)
+      // Only the subscription that was sent to: one the browser renewed since keeps its new keys and has not taken the turn.
+      if (typeof outcome === 'number' && isGone(outcome)) {
+        gone++
+        await editSubscriptions((subscriptions) => subscriptions.filter((one) => !sameSubscription(one, subscription)))
+      } else if (typeof outcome === 'number' && outcome >= 200 && outcome <= 299) {
+        await editSubscriptions((subscriptions) => subscriptions.map((one) => sameSubscription(one, subscription) && !one.delivered.includes(turn) ? { ...one, delivered: [...one.delivered, turn] } : one))
+      } else {
+        console.error(`devchat: push send failed: ${failure(outcome)}`)
+      }
+    }))
+    if (gone > 0) console.error(`devchat: push removed ${gone} subscription${gone === 1 ? '' : 's'} the push service no longer has`)
+    return store.subscriptions.every(({ delivered }) => delivered.includes(turn))
   }
 
   /** One push for each blocked ask not pushed yet (see above), from the folded root labels. */
   async function run() {
     if (!store || store.subscriptions.length === 0) return
     const port = createBoardPort(openBoard())
+    const waiting = new Set<string>()
     for (const { message: root } of await allThreads(port, { channel: channels.work, label: ['status=blocked'] })) {
       const { ask, turn, pushed } = root.labels
       if (ask !== 'open' || turn === undefined || pushed === turn) continue
       const question = await findOwn(port, `app:${turn}`)
       if (!question || question.deleted || question.re !== root.id || question.labels.kind !== 'ask' || question.labels.block !== '1') continue
-      if (await notify(pushText.blocked)) await setLabelsUnlessDeleted(port, root.id, { set: { pushed: turn } })
+      if (await pushTurn(turn)) await setLabelsUnlessDeleted(port, root.id, { set: { pushed: turn } })
+      else waiting.add(turn)
     }
+    // Only a turn some subscription still waits for needs its record. This drops the turns of items
+    // now pushed, no longer blocked, or gone, so `delivered` holds at most one turn per waiting item.
+    await editSubscriptions((subscriptions) => subscriptions.map((one) => {
+      const delivered = one.delivered.filter((turn) => waiting.has(turn))
+      return delivered.length === one.delivered.length ? one : { ...one, delivered }
+    }))
   }
 
   return {
