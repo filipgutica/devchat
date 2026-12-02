@@ -26,10 +26,18 @@ export async function readPrivateFile(file: string): Promise<string | null> {
   }
 }
 
-/** Writes `text` as a new file, mode 600, then renames it into place, so a reader sees the old file or the new one. */
+/**
+ * Writes `text` as a new file, mode 600, then renames it into place, so a reader sees the old file or
+ * the new one. A write or rename that fails takes its temporary file with it: it holds the secret too.
+ */
 export async function writePrivateFile(file: string, text: string) {
   const temporary = `${file}.tmp`
   await rm(temporary, { force: true })
-  await writeFile(temporary, text, { mode: 0o600, flag: 'wx' })
-  await rename(temporary, file)
+  try {
+    await writeFile(temporary, text, { mode: 0o600, flag: 'wx' })
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
