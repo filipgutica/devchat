@@ -7,6 +7,7 @@ import { boardTextLimit, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { brief, summaryState, type BriefItem } from './brief.ts'
 import type { T3Port } from './t3-port.ts'
+import { localDate } from './bridge.ts'
 import { findOwn, isAllowlisted, withTurn } from './writer.ts'
 
 /** The day's coordinator thread, once T3 started it. Kept apart from the bridge's state, which a new `epoch` resets. */
@@ -30,6 +31,8 @@ async function writeState(file: string, state: CoordinatorState) {
 const day = 24 * 60 * 60 * 1000
 /** The state lists open work with no post for this long as quiet (§13). */
 const quietAfter = 3 * day
+/** The summary lists deliveries with no ack from this many days back, by the record's `date`. */
+const noAckDays = 7
 /** The channels whose items can wait on the user; the same ones Needs you reads. */
 const waitingChannels = [channels.todos, channels.work, channels.msg] as const
 
@@ -114,22 +117,41 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
   }
 
   /**
-   * The deliveries of the user's posts that T3 took (`fwd` on the post) more than a day ago and that no
-   * ack settled: a record with no `done` and no `undeliverable`, oldest first, by rid. A record off
-   * the allowlist, or whose post or root the user deleted, is left out.
+   * The records in `out` the bridge wrote on the host's date `cutoff` or later, a page at a time.
+   * Board lists a channel's threads newest first, by their last post, and a record gets no replies,
+   * so the read stops after the first page that reaches a record dated before `cutoff`.
    */
-  async function notActed(port: BoardPort) {
-    const stale: MessageView[] = []
-    for (const { message: record } of await allThreads(port, { channel: channels.out })) {
+  async function recordsSince(port: BoardPort, cutoff: string) {
+    const records: MessageView[] = []
+    for (let before: string | undefined; ;) {
+      const page = await port.threads({ channel: channels.out, limit: 500, ...(before ? { before } : {}) })
+      const messages = page.threads.map(({ message }) => message)
+      records.push(...messages.filter(({ deleted, labels }) => !deleted && labels.date !== undefined && labels.date >= cutoff))
+      if (!page.older || messages.some(({ labels }) => labels.date !== undefined && labels.date < cutoff)) return records
+      before = page.older
+    }
+  }
+
+  /**
+   * The deliveries of the user's posts that T3 took (`fwd` on the post) and that have no ack, from
+   * more than a day ago and the last `noAckDays` days by the record's `date`: a record with no
+   * `done` and no `undeliverable`, newest first, by rid. A record off the allowlist, one whose post
+   * or root the user deleted, and one whose root the user resolved (`status=done` or `dropped`) are
+   * left out.
+   */
+  async function noAck(port: BoardPort) {
+    const found: MessageView[] = []
+    for (const record of await recordsSince(port, localDate(new Date(now().getTime() - noAckDays * day)))) {
       const { rid, kind, done, undeliverable, src, root, repo, dest } = record.labels
       if (rid === undefined || kind === 'summary' || done !== undefined || undeliverable !== undefined) continue
       if (now().getTime() - Date.parse(record.createdAt) <= day) continue
       if ([repo, dest].some((named) => named !== undefined && !isAllowlisted(named, allowlist))) continue
       const [post, rootPost] = await Promise.all([findOwn(port, `app:${src}`), findOwn(port, `app:${root}`)])
       if (!post || post.deleted || post.labels.fwd === undefined || !rootPost || rootPost.deleted) continue
-      stale.push(record)
+      if (rootPost.labels.status === 'done' || rootPost.labels.status === 'dropped') continue
+      found.push(record)
     }
-    return stale.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).map(({ labels }) => labels.rid ?? '')
+    return found.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(({ labels }) => labels.rid ?? '')
   }
 
   return {
@@ -162,7 +184,7 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
         return { item, text: thread.message.labels.ask === 'open' && turn ? turn.text : thread.message.text }
       })
       const limit = boardTextLimit - deliveryText(`summary@${date}`, 'summary').length - 1
-      return summaryState({ allowlist, waiting: texts, quiet: quiet.length, notActed: await notActed(port), limit })
+      return summaryState({ allowlist, waiting: texts, quiet: quiet.length, noAck: await noAck(port), limit })
     },
   }
 }

@@ -74,7 +74,7 @@ async function writeBridgeState(file: string, state: BridgeState) {
 }
 
 /** The host's calendar date, `YYYY-MM-DD`: a record's `date`, and the day of the coordinator thread. */
-const localDate = (date: Date) =>
+export const localDate = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
 /** Each post the envelope quotes is cut here (plan §1, "Envelope"). */

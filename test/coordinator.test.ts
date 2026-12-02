@@ -11,6 +11,7 @@ import { createBridge } from '../src/server/bridge.ts'
 import { createCoordinator } from '../src/server/coordinator.ts'
 import { T3Error, type T3Message } from '../src/server/t3-port.ts'
 import { createStateWriter } from '../src/server/writer.ts'
+import { deliveryRecord } from '../src/shared/delivery.ts'
 import { boardTextLimit, type Intent, type UserPostWrite } from '../src/shared/layout.ts'
 import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
 import { referenceVerify } from './reference-verify.ts'
@@ -843,6 +844,10 @@ test('The summary record: an allowlisted item whose text names a repo off the al
   assert.doesNotMatch(record.join('\n'), /secret/i)
 })
 
+/** The summary state's line that lists the deliveries with no ack, if any. */
+const noAckLines = (state: string) => state.split('\n').filter((line) => line.startsWith('No acknowledgement'))
+const noAckLine = 'No acknowledgement recorded for over a day (last 7 days). Check the original before repeating:'
+
 test('The summary state lists deliveries T3 took over a day ago that no ack settled: rids only, allowlisted only, none deleted or acked', async (t) => {
   const host = await startHost(t, { writerAllowlist: ['example', 'other'], allowlist: ['example'] })
   // Board stamps posts with the real time, so the clock starts there.
@@ -860,23 +865,68 @@ test('The summary state lists deliveries T3 took over a day ago that no ack sett
   const ref = referenceCoordinator(host)
   await ref.handle(coordinator.threadId, `[devchat delivery] id=${ui(1)}`)
   await host.owner.delete((await host.owner.posted(`app:${ui(4)}`)).id)
-  const notActed = (state: string) => state.split('\n').filter((line) => line.startsWith('No acknowledgement'))
 
-  assert.deepEqual(notActed(await host.coordinator().summaryState('2026-12-02')), [], 'none is over a day old yet')
+  assert.deepEqual(noAckLines(await host.coordinator().summaryState('2026-12-02')), [], 'none is over a day old yet')
   host.clock.now = new Date(Date.now() + 2 * day)
   const state = await host.coordinator().summaryState('2026-12-04')
-  assert.deepEqual(notActed(state), [`No acknowledgement recorded for over a day. Check the original before repeating: 1 · ${ui(2)}`])
+  assert.deepEqual(noAckLines(state), [`${noAckLine} 1 · ${ui(2)}`])
   assert.doesNotMatch(state, /secret|Never acted/i, 'rids only, and none off the allowlist')
 })
 
-test('The summary state fits its limit with the deliveries not acted on, and names at most 10 of them', () => {
+test('The summary state lists deliveries with no ack from the last 7 days only, newest first, and none whose message the user resolved', async (t) => {
+  const host = await startHost(t)
+  // Board stamps posts with the real time; a record's `date` is the host's, which the clock sets.
+  const base = Date.now()
+  const at = (days: number) => { host.clock.now = new Date(base + days * day) }
+  const message = async (days: number, ...rids: string[]) => {
+    at(days)
+    await host.write(...rids.map((one) => ({ kind: 'msg' as const, rid: one, text: 'Rerun the nightly import.', repo: 'example/project' })))
+    await host.bridge().run()
+  }
+  at(-9)
+  await firstEnable(host)
+  await message(-9, ui(1))
+  await message(-4, ui(2), ui(3))
+  await message(-3, ui(4))
+  await host.write({ kind: 'done', rid: ui(5), root: ui(3) })
+  assert.equal((await host.labels(`app:${ui(3)}`)).status, 'done')
+  at(2)
+
+  assert.deepEqual(noAckLines(await host.coordinator().summaryState('2026-12-02')), [`${noAckLine} 2 · ${ui(4)}, ${ui(2)}`],
+    'nine days is older than the window, and a resolved message clears its entry')
+})
+
+test('The summary state reads `out` back only to the 7-day cutoff, not to its start', async (t) => {
+  const host = await startHost(t)
+  // More old records than one page holds, all from before the cutoff.
+  for (let n = 0; n < 501; n += 1) {
+    const { channel, ...record } = deliveryRecord({ id: `old-${n}`, kind: 'order', src: `old-${n}`, root: `old-${n}`, date: '2026-11-01', to: 'thread-1', nonce: '0123456789abcdef0123456789abcdef' })
+    await host.owner.post(channel, record)
+  }
+  const reads: { channel?: string | undefined; before?: string | undefined }[] = []
+  const coordinator = createCoordinator({
+    t3: host.fake.port,
+    stateFile: join(tmpdir(), 'devchat-coordinator-unused.json'),
+    settings: { allowlist: ['example'], machines: {}, coordinator: { projectId: coordinatorProject, model: 'model-1' } },
+    openBoard: () => ({ ...host.owner, threads: (query) => { reads.push({ ...query }); return host.owner.threads(query) } }),
+    now: () => new Date(2026, 11, 2, 9, 0),
+  })
+  const state = await coordinator.summaryState('2026-12-02')
+
+  assert.deepEqual(noAckLines(state), [])
+  const outReads = reads.filter(({ channel }) => channel === 'out')
+  assert.equal(outReads.length, 1, 'one page of `out`, whose oldest record is past the cutoff')
+  assert.equal(outReads[0]?.before, undefined)
+})
+
+test('The summary state fits its limit with the deliveries with no ack, and names at most 10 of them', () => {
   const item: BriefItem = { rid: 'work-1', channel: 'work', repo: 'example/project', state: 'question open', days: 0 }
-  const notActed = Array.from({ length: 30 }, (_, n) => `${String(n).padStart(2, '0')}${'a'.repeat(194)}`)
-  const state = summaryState({ allowlist: ['example'], waiting: Array.from({ length: 60 }, () => ({ item, text: 'x'.repeat(400) })), quiet: 0, notActed, limit: 5000 })
+  const noAck = Array.from({ length: 30 }, (_, n) => `${String(n).padStart(2, '0')}${'a'.repeat(194)}`)
+  const state = summaryState({ allowlist: ['example'], waiting: Array.from({ length: 60 }, () => ({ item, text: 'x'.repeat(400) })), quiet: 0, noAck, limit: 5000 })
 
   assert.ok(state.length <= 5000, String(state.length))
-  const [line = ''] = state.split('\n').filter((one) => one.startsWith('No acknowledgement'))
-  assert.ok(line.startsWith('No acknowledgement recorded for over a day. Check the original before repeating: 30 · 00'), line)
+  const [line = ''] = noAckLines(state)
+  assert.ok(line.startsWith(`${noAckLine} 30 · 00`), line)
   assert.ok(line.endsWith(`09${'a'.repeat(194)}, and 20 more`), line)
   assert.match(state, /^- and \d+ more, cut to fit$/m)
 })
