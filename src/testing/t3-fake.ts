@@ -76,7 +76,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     async read({ threadId, limit, beforePosition }) {
       calls.read += 1
       const failed = failure()
-      if (failed) throw thrown(failed.kind === 'definite' ? failed : { kind: 'definite' })
+      // A read acts on nothing: a lost answer is a refusal, a timeout stays uncertain.
+      if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
       const all = threads.get(threadId)
       if (!all) throw missing(threadId)
       const list = all.filter((message) => beforePosition === undefined || message.position < beforePosition)

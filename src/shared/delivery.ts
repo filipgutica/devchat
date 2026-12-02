@@ -77,7 +77,9 @@ export function deliveryRecord({ id, ...labels }: DeliveryInput) {
  * - `waiting`: not sent yet; its record is written, a definite failure left it to retry, or a run stopped before it.
  * - `uncertain`: held; a send's fate is unknown.
  * - `sending`: the user asked to send it again.
+ * - `checking`: the user asked to send it again, and the last read for its earlier tries failed, so
+ *   the resend waits until T3 can check them.
  * - `undeliverable`: its `to` thread is gone.
  * - `unconfirmed`: its `to` thread is gone, and a try T3 may have shown before then was never confirmed.
  */
-export type DeliveryState = 'waiting' | 'uncertain' | 'sending' | 'undeliverable' | 'unconfirmed'
+export type DeliveryState = 'waiting' | 'uncertain' | 'sending' | 'checking' | 'undeliverable' | 'unconfirmed'

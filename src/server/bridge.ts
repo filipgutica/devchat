@@ -32,6 +32,8 @@ const bridgeStateSchema = z.object({
     held: z.literal(true).optional(),
     /** The user asked to send it again (UI route, `resend`): the next run sends a new try. */
     resend: z.literal(true).optional(),
+    /** The last read for the tries failed, so a queued resend waits for T3 to check them first. */
+    unchecked: z.literal(true).optional(),
     /** The rid of every Send again request taken, so a replay of one asks for nothing more. */
     requests: z.array(z.string()).default([]),
   })),
@@ -269,6 +271,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       const check = await reconcile(to, attempt.tries)
       if (check === 'found') return mark()
       if (check === 'gone') return gone()
+      if (check === 'unknown') attempt.unchecked = true
+      else delete attempt.unchecked
       if (check === 'unknown' || !attempt.resend) return hold(attempt)
     }
     return sendTry({ id, to, live, state, attempt: attempt ?? { tries: [], requests: [] }, mark, gone, hold })
@@ -464,7 +468,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       }
       const attempt = state.attempts[id]
       const ended = state.unconfirmed.includes(id) ? 'unconfirmed' : 'undeliverable'
-      found[id] = record.labels.undeliverable ? ended : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'waiting'
+      const resending = attempt?.unchecked ? 'checking' : 'sending'
+      found[id] = record.labels.undeliverable ? ended : attempt?.resend ? resending : attempt?.held ? 'uncertain' : 'waiting'
     }
     const waiting = new Set(state.pending.map(({ rid }) => rid))
     if (unrecorded.every((id) => waiting.has(id)) || status.state !== 'connected') {

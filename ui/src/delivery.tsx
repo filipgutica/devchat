@@ -37,6 +37,7 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
   if (state === 'unconfirmed') return 'Thread is gone; delivery could not be confirmed'
   if (state === 'uncertain') return 'Delivery uncertain'
   if (state === 'sending') return 'Sending again'
+  if (state === 'checking') return 'Waiting for T3 to check the earlier send'
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs
   if (late) return 'Not delivered to the coordinator'
   if (message.channel !== 'msg') return null
