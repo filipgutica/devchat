@@ -7,12 +7,10 @@ export const AuthorsInView = createContext<readonly string[]>([])
 
 /** The Needs you tag, or the resolution note, in a message row's header (components.md, Message row). */
 export type RowStatus =
-  | { kind: 'asks' }
   | { kind: 'blocked' }
   | { kind: 'resolved' | 'dropped'; by?: string }
 
 function StatusTag({ status }: { status: RowStatus }) {
-  if (status.kind === 'asks') return <span className="tag">Asks you</span>
   if (status.kind === 'blocked') return <span className="tag warning">Blocked on you</span>
   // A list of resolved roots names the resolver; the resolving post itself is by the resolver.
   const verb = status.kind === 'resolved' ? 'Resolved' : 'Dropped'
@@ -45,7 +43,6 @@ export function MessageRow({ by, at, cont = false, current = false, status, chil
         {cont ? <span className="sr-only">{name}, {when(at)}</span> : (
           <div className="msg-head">
             <span className={agent ? 'author agent' : 'author'}>{name}</span>
-            {agent && <span className="badge">Agent</span>}
             {status && <StatusTag status={status} />}
             <time dateTime={at}>{when(at)}</time>
           </div>

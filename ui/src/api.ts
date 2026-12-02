@@ -134,6 +134,7 @@ const refusals: Record<string, string> = {
 
 /** Sends one UI write (§12, docs/layout.md "UI route"). The browser adds `Origin` and `Sec-Fetch-Site`. */
 export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
+  const kept = body.kind === 'react' ? 'Your answer' : 'Your text'
   let response: Response
   try {
     response = await fetch('/api/ui/posts', {
@@ -143,14 +144,14 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
       cache: 'no-store',
     })
   } catch {
-    return { ok: false, settled: false, message: "Not sent: devchat can't be reached. Your text is kept; retry when it's back." }
+    return { ok: false, settled: false, message: `Not sent: devchat can't be reached. ${kept} is kept; retry when it's back.` }
   }
   if (response.status === 200 || response.status === 201) return { ok: true }
   if (response.status === 503) {
-    return { ok: false, settled: false, message: "Not sent: devchat's text guard isn't loaded, so it refuses every write until the host is fixed. Your text is kept; retry then." }
+    return { ok: false, settled: false, message: `Not sent: devchat's text guard isn't loaded, so it refuses every write until the host is fixed. ${kept} is kept; retry then.` }
   }
   if (isUnreachable(response.status) || response.status >= 500) {
-    return { ok: false, settled: false, message: 'Not sent: devchat had an error. Your text is kept; retry to send it once.' }
+    return { ok: false, settled: false, message: `Not sent: devchat had an error. ${kept} is kept; retry to send it once.` }
   }
   const reason = await refusalOf(response)
   if (response.status === 422) {

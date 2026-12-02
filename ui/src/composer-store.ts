@@ -3,9 +3,8 @@ import type { UserWrite } from '../../src/shared/layout.ts'
 import { sendWrite } from './api.ts'
 
 /**
- * The page-level store of the UI's writes: each composer's draft, and each composer's or Resolve
- * button's unconfirmed write, keyed `channel:<repo>:<tab>`, `thread:<rid>`, or `resolve:<rid>`. They
- * outlive the component, so closing a thread or leaving a channel keeps them.
+ * The page-level store of drafts and unconfirmed writes. Each composer, Resolve button, or pair
+ * of quick answers uses a stable key, so navigation keeps its draft and write.
  */
 
 /**

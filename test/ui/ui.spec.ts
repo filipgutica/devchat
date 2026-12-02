@@ -3,8 +3,8 @@ import type { Page } from '@playwright/test'
 import type { UiHost } from '../../scripts/ui-host.ts'
 import { agent, expect, open, test } from './fixtures.ts'
 
-/** The message rows of a list, by its accessible name. */
-const rows = (page: Page, list: string) => page.getByRole('list', { name: list, exact: true }).locator('li.msg')
+/** Thread or message rows, excluding day dividers. */
+const rows = (page: Page, list: string) => page.getByRole('list', { name: list, exact: true }).locator(':scope > li:not(.day)')
 const composer = (page: Page, label: string) => page.getByRole('textbox', { name: label, exact: true })
 
 /** Every live post the app wrote in a board channel. */
@@ -27,16 +27,20 @@ test('Needs you lists open and blocked questions first, then the threads the use
   await host.pass()
   await open(page, host)
   // Answer C in its thread, so it moves to the second list.
-  await page.getByRole('link', { name: 'Fix the docs build.' }).click()
+  await page.getByRole('link', { name: 'Reply: Keep the old URL?' }).click()
   await composer(page, 'Answer laptop-claude').fill('Yes, keep it.')
   await composer(page, 'Answer laptop-claude').press('Enter')
   await expect(page.getByText('Saved to the board. Waiting for the agent.')).toBeVisible()
 
   await expect(rows(page, 'Needs you')).toHaveCount(2)
   await expect(rows(page, 'Needs you').nth(0)).toContainText('Which port should it use?')
-  await expect(rows(page, 'Needs you').nth(0)).toContainText('Asks you')
+  await expect(rows(page, 'Needs you').nth(0)).not.toContainText('Asks you')
   await expect(rows(page, 'Needs you').nth(1)).toContainText('May I restart the service?')
   await expect(rows(page, 'Needs you').nth(1)).toContainText('Blocked on you')
+  const disclosure = page.locator('.answered summary')
+  await expect(disclosure).toHaveText('You answered 1 · waiting for the agent')
+  await expect(rows(page, 'You answered')).toHaveCount(0)
+  await disclosure.click()
   await expect(rows(page, 'You answered')).toHaveCount(1)
   await expect(rows(page, 'You answered').first()).toContainText('Yes, keep it.')
   await expect(rows(page, 'You answered').first()).toContainText('Waiting for the agent')
@@ -62,6 +66,10 @@ test('A channel lists its own todos and work items, by tab; #global holds those 
   await expect(page.getByRole('tab')).toHaveText(['Todos', 'Work'])
   await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
   await expect(rows(page, 'Open todos in #global')).toContainText('Global todo.')
+  const todoList = page.getByRole('list', { name: 'Open todos in #global' })
+  await expect(todoList).toHaveClass('rows')
+  await expect(todoList.getByRole('link', { name: 'Global todo.' })).toHaveCSS('white-space', 'nowrap')
+  await expect(todoList.locator('+ .row-more').getByRole('link', { name: 'Show resolved' })).toBeVisible()
   await page.getByRole('tab', { name: 'Work' }).click()
   await expect(rows(page, 'Open work items in #global')).toHaveText([/Global work\./])
 
@@ -116,12 +124,12 @@ test('An answer goes under the work item with re set to the question the pane sh
   await host.submit({ ...agent, by: 'desktop-codex', rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
   await open(page, host)
-  await page.getByRole('link', { name: 'Ship the exporter.' }).click()
+  await page.getByRole('link', { name: 'Reply', exact: true }).click()
 
   const pane = page.getByRole('complementary', { name: /Thread/ })
   await expect(pane.getByRole('heading', { name: /Thread/ })).toBeFocused()
   await expect(pane.locator('.pane-head .badge.info')).toHaveText('Needs you')
-  await expect(rows(page, 'Replies').first()).toContainText('Asks you')
+  await expect(rows(page, 'Replies').first()).not.toContainText('Asks you')
   await composer(page, 'Answer desktop-codex').fill('Use 8443.')
   await composer(page, 'Answer desktop-codex').press('Enter')
   await expect(rows(page, 'Replies')).toHaveCount(2)
@@ -137,7 +145,7 @@ test('Resolve hides a thread from the default view; Show resolved lists it with 
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', repo: 'example/one' })
   await host.pass()
   await open(page, host, '#/repo/example/one?tab=work')
-  await rows(page, 'Open work items in #one').getByRole('link', { name: 'Open thread' }).click()
+  await rows(page, 'Open work items in #one').getByRole('link', { name: 'Ship the exporter.' }).click()
   const pane = page.getByRole('complementary', { name: /Thread/ })
   await expect(rows(page, 'Open work items in #one').first()).toHaveAttribute('aria-current', 'true')
 
@@ -150,17 +158,17 @@ test('Resolve hides a thread from the default view; Show resolved lists it with 
   await expect(page.getByText('No open work items in #one.')).toBeVisible()
   expect((await rootLabels(host, 'work-1')).status).toBe('done')
 
-  await page.getByRole('switch', { name: 'Show resolved' }).click()
+  await page.getByRole('link', { name: 'Show resolved' }).click()
   const resolved = rows(page, 'Resolved work items in #one')
   await expect(resolved).toHaveCount(1)
   await expect(resolved.first()).toContainText('Resolved by You')
-  await expect(resolved.first().locator('.msg-links time')).toHaveText(/^Today \d/)
+  await expect(resolved.first().locator('.row-meta time')).toHaveText(/^Today \d/)
 
   await composer(page, 'Reply to laptop-claude').fill('Reopening: the exporter drops a column.')
   await composer(page, 'Reply to laptop-claude').press('Enter')
   await expect(pane.getByRole('button', { name: 'Resolve' })).toBeVisible()
   await expect(page.getByText('No resolved work items in #one.')).toBeVisible()
-  await page.getByRole('switch', { name: 'Show resolved' }).click()
+  await page.getByRole('link', { name: 'Show open' }).click()
   await expect(rows(page, 'Open work items in #one')).toHaveCount(1)
   expect((await rootLabels(host, 'work-1')).status).toBe('open')
 })
@@ -290,7 +298,7 @@ test('Closing a thread keeps its unconfirmed answer: reopened, Retry resends it,
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
   await open(page, host)
-  await page.getByRole('link', { name: 'Ship the exporter.' }).click()
+  await page.getByRole('link', { name: 'Reply', exact: true }).click()
   const pane = page.getByRole('complementary', { name: /Thread/ })
   const field = pane.getByRole('textbox')
   host.dropNextWriteResponse()
@@ -300,7 +308,9 @@ test('Closing a thread keeps its unconfirmed answer: reopened, Retry resends it,
 
   await pane.getByRole('button', { name: 'Close thread' }).click()
   await expect(pane).toHaveCount(0)
-  await page.getByRole('link', { name: 'Ship the exporter.' }).click()
+  // The board kept the answer even though its response was lost, so reopen it from the disclosure.
+  await page.locator('.answered summary').click()
+  await page.getByRole('list', { name: 'You answered' }).getByRole('link', { name: 'Ship the exporter.' }).click()
   await expect(field).toHaveValue('Use 8443.')
   // The draft changes before the retry: it stays, bound to the question it was written for.
   await field.fill('Use 8443, or 9443.')
@@ -612,6 +622,7 @@ test('"You answered" shows the user\'s answer, not an agent note posted after it
   await host.submit({ ...agent, rid: 'note-1', root: 'work-1', kind: 'note', text: 'Still building.' })
   await host.pass()
   await page.reload()
+  await page.locator('.answered summary').click()
   const answered = rows(page, 'You answered')
   await expect(answered).toHaveCount(1)
   await expect(answered.first()).toContainText('Use 8443.')
@@ -759,7 +770,7 @@ test('On a phone the thread replaces the list; Back, or the browser\'s Back, ret
   await page.setViewportSize({ width: 390, height: 844 })
   await open(page, host, '#/repo/example/one?tab=work')
   const list = page.getByRole('list', { name: 'Open work items in #one', exact: true })
-  const opener = list.locator('li.msg').filter({ hasText: 'Work item 12.' }).getByRole('link', { name: 'Open thread' })
+  const opener = list.getByRole('link', { name: 'Work item 12.', exact: true })
   await expect(opener).toBeVisible()
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   const scrolled = await page.evaluate(() => window.scrollY)
@@ -795,4 +806,237 @@ test('On a phone the offline notice shows over an open thread, and Resolve is di
   await page.clock.runFor(15_000)
   await expect(page.getByRole('status').filter({ hasText: "Offline: devchat can't be reached." })).toBeVisible()
   await expect(pane.getByRole('button', { name: 'Resolve' })).toBeDisabled()
+})
+
+test('Yes sends one answer on a double tap, then focus advances; No sends down and focuses the answered summary', async ({ page, host }) => {
+  await host.seed()
+  await open(page, host)
+  const yes = page.getByRole('button', { name: /^Yes: Should the composer/ })
+  const no = page.getByRole('button', { name: /^No: Should the composer/ })
+  const next = page.getByRole('button', { name: /^Yes: Should wide tables/ })
+  let releaseWrite = () => {}
+  const waitForDoubleTap = new Promise<void>((resolve) => { releaseWrite = resolve })
+  await page.route('**/api/ui/posts', async (route) => {
+    await waitForDoubleTap
+    await route.continue()
+  }, { times: 1 })
+
+  try {
+    await yes.dblclick()
+    await expect(yes).toHaveAttribute('aria-busy', 'true')
+    await expect(no).toBeDisabled()
+  } finally {
+    releaseWrite()
+  }
+
+  await expect(yes).toHaveCount(0)
+  const nextYes = page.getByRole('button', { name: 'Yes', exact: true })
+  await expect(next).toHaveCount(0)
+  await expect(nextYes).toBeFocused()
+  await expect(page.getByRole('status').filter({ hasText: /^Answered$/ })).toBeAttached()
+  expect(host.writes).toHaveLength(1)
+  expect(JSON.parse(host.writes[0]!)).toEqual({
+    kind: 'react', root: 'seed-work-1', re: 'seed-ask-1', react: 'up',
+    rid: expect.stringMatching(/^ui-[0-9a-f-]{36}$/),
+  })
+  const answer = (await posts(host, 'work')).find((post) => post.labels.re === 'seed-ask-1')
+  expect(answer?.labels).toMatchObject({ kind: 'answer', by: 'user', react: 'up' })
+
+  await page.getByRole('button', { name: 'No', exact: true }).click()
+  const summary = page.locator('.answered summary')
+  await expect(summary).toHaveText('You answered 4 · waiting for the agents')
+  await expect(summary).toBeFocused()
+  expect(host.writes).toHaveLength(2)
+  expect(JSON.parse(host.writes[1]!)).toMatchObject({ kind: 'react', root: 'seed-work-2', re: 'seed-ask-2', react: 'down' })
+  await summary.press('Enter')
+  await expect(page.getByRole('list', { name: 'You answered' })).toContainText('Waiting for the agent')
+  await expect(page.locator('main .answers')).toHaveCount(0)
+  expect((await host.owner.posted('app:seed-ask-1')).labels.react).toBe('up')
+})
+
+test('A refused quick answer keeps the question and returns focus to the tapped button', async ({ page, host }) => {
+  await host.seed()
+  await open(page, host)
+  await page.route('**/api/ui/posts', (route) => route.fulfill({ status: 400, json: { refused: 're' } }), { times: 1 })
+  const no = page.getByRole('button', { name: /^No: Should the composer/ })
+  await no.click()
+  await expect(page.getByRole('alert')).toContainText('the question changed')
+  await expect(no).toBeEnabled()
+  await expect(no).toBeFocused()
+  await expect(page.getByRole('button', { name: /^Yes: Should the composer/ })).toBeEnabled()
+  expect((await rootLabels(host, 'seed-work-1')).ask).toBe('open')
+})
+
+test('A lost quick answer response retries the same reaction with its original rid', async ({ page, host }) => {
+  await host.seed()
+  await open(page, host)
+  const yes = page.getByRole('button', { name: /^Yes: Should the composer/ })
+  host.dropNextWriteResponse()
+  await yes.click()
+  await expect(page.getByRole('alert')).toContainText('Your answer is kept')
+  await expect(yes).toBeFocused()
+  await expect(page.getByRole('button', { name: /^No: Should the composer/ })).toBeDisabled()
+  await yes.click()
+  await expect(yes).toHaveCount(0)
+  expect(host.writes).toHaveLength(2)
+  expect(host.writes[1]).toBe(host.writes[0])
+  expect((await posts(host, 'work')).filter((post) => post.labels.re === 'seed-ask-1')).toHaveLength(1)
+})
+
+test('Offline quick answers are disabled and Reply stays available', async ({ page, host }) => {
+  await host.seed()
+  await page.clock.install()
+  await open(page, host)
+  const yes = page.getByRole('button', { name: /^Yes: Should the composer/ })
+  await expect(yes).toBeEnabled()
+  await page.evaluate(() => document.fonts.ready)
+  host.setReachable(false)
+  await page.clock.runFor(15_000)
+  await expect(page.getByRole('status').filter({ hasText: /^Offline/ })).toBeVisible()
+  await expect(yes).toBeDisabled()
+  await expect(page.getByRole('button', { name: /^No: Should the composer/ })).toBeDisabled()
+  await expect(page.getByRole('link', { name: /^Reply: Should the composer/ })).toBeVisible()
+  expect(host.writes).toEqual([])
+})
+
+test('Message Markdown renders structure and safe links, preserves stored text, and suppresses raw HTML and images', async ({ page, host }) => {
+  const markdown = [
+    '# Release check',
+    '',
+    '- Run `pnpm verify`',
+    '- [x] **Read** the [notes](https://example.com/notes)',
+    '',
+    '```sh',
+    'pnpm test:ui',
+    '```',
+    '',
+    '| View | Status |',
+    '| --- | --- |',
+    '| Needs you | Ready |',
+    '',
+    '[Javascript link](javascript:alert%281%29), [Data link](data:text/plain,hi), [Relative link](/notes), [Fragment](#check), [Email](mailto:user@example.com), [![CI badge](https://example.com/ci.svg)](https://example.com/ci), [![](https://example.com/logo.svg)](https://example.com/home).',
+    '',
+    '<b>Plain words</b> ![Tracking pixel](https://example.com/pixel.png)',
+    '',
+    '<script>window.__xss = 1</script><img src=https://example.com/raw.png onerror="window.__xss = 2"><a href="javascript:window.__xss = 3">Raw link</a><svg onload="window.__xss = 4"></svg><iframe src="https://example.com/frame"></iframe>',
+    '',
+    '[VB link](vbscript:msgbox%281%29), [Tab link](java&#x09;script:alert%281%29), [Empty link](), []() and a note[^1].',
+    '',
+    '[^1]: The footnote.',
+  ].join('\n')
+  const requests: string[] = []
+  page.on('request', (request) => { if (new URL(request.url()).hostname === 'example.com') requests.push(request.url()) })
+  await host.submit({ ...agent, rid: 'work-md', kind: 'work', channel: 'work', text: markdown })
+  await host.pass()
+  await open(page, host, '#/global?tab=work&thread=work-md')
+  const body = page.getByRole('list', { name: 'Thread root' }).locator('.msg-body')
+  await expect(body.getByRole('heading', { name: 'Release check', level: 2 })).toBeVisible()
+  await expect(body.locator(':scope > ul > li')).toHaveCount(2)
+  await expect(body.locator('li code')).toHaveText('pnpm verify')
+  await expect(body.locator('pre code')).toHaveText('pnpm test:ui')
+  const task = body.getByRole('checkbox', { name: 'Read the notes' })
+  await expect(task).toBeChecked()
+  await expect(task).toBeDisabled()
+  await expect(body.getByRole('link', { name: 'notes', exact: true })).toHaveAttribute('href', 'https://example.com/notes')
+  await expect(body.getByRole('link', { name: 'Relative link' })).toHaveAttribute('href', '/notes')
+  // The app routes on the hash: a fragment link would open Not found, so it shows as text.
+  await expect(body.getByRole('link', { name: 'Fragment' })).toHaveCount(0)
+  await expect(body.getByText('Fragment', { exact: true })).toBeVisible()
+  // A linked image keeps its link, named by the image's alt text.
+  await expect(body.getByRole('link', { name: 'CI badge' })).toHaveAttribute('href', 'https://example.com/ci')
+  // One with no alt text shows its URL, so it is never an empty link.
+  await expect(body.getByRole('link', { name: 'https://example.com/home' })).toHaveAttribute('href', 'https://example.com/home')
+  await expect(body.getByRole('link', { name: 'Email' })).toHaveAttribute('href', 'mailto:user@example.com')
+  await expect(body.getByRole('link', { name: /Javascript link|Data link|VB link|Tab link|Raw link/ })).toHaveCount(0)
+  // An empty URL is no link: it would leave the hash route, and with no text it would have no name.
+  await expect(body.getByText('Empty link', { exact: true })).toBeVisible()
+  await expect(body.locator('a:not([href]), a[href=""]')).toHaveCount(0)
+  await expect(body.getByRole('link', { name: 'Empty link' })).toHaveCount(0)
+  // A link leaves the app without telling the site where it came from or a handle on this window.
+  for (const link of await body.locator('a[href^="http"], a[href^="mailto:"]').all()) await expect(link).toHaveAttribute('rel', 'noreferrer noopener')
+  await expect(body.getByRole('link', { name: 'Relative link' })).not.toHaveAttribute('rel')
+  await expect(body.locator('script, svg, iframe, img, b')).toHaveCount(0)
+  // Two messages on one page must not repeat an id, so Markdown adds none (footnotes and headings would).
+  await expect(body.locator('[id]')).toHaveCount(0)
+  expect(await page.evaluate(() => (window as { __xss?: unknown }).__xss)).toBeUndefined()
+  expect(requests).toEqual([])
+  await expect(body.getByText('Plain words')).toBeVisible()
+  const table = body.getByRole('region', { name: 'Table' })
+  await expect(table).toHaveAttribute('tabindex', '0')
+  await expect(table.getByRole('columnheader', { name: 'Status' })).toBeVisible()
+  expect((await host.owner.posted('app:work-md')).text).toBe(markdown)
+})
+
+test('A line the author broke stays broken in the rendered message, once for a Markdown hard break too', async ({ page, host }) => {
+  for (const [rid, text] of [['work-lines', 'Step one\nStep two'], ['work-hard', 'Step one  \nStep two'], ['work-slash', 'Step one\\\nStep two']] as const) {
+    await host.submit({ ...agent, rid, kind: 'work', channel: 'work', text })
+    await host.pass()
+    await open(page, host, `#/global?tab=work&thread=${rid}`)
+    const paragraph = page.getByRole('list', { name: 'Thread root' }).locator('.msg-body p').first()
+    expect(await paragraph.evaluate((element) => (element as HTMLElement).innerText), rid).toBe('Step one\nStep two')
+  }
+})
+
+test('At 390px Menu opens a focus-trapped drawer that closes on Escape or a backdrop tap', async ({ page, host }) => {
+  await host.seed()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page, host)
+  const menu = page.getByRole('button', { name: 'Menu', exact: true })
+  const drawer = page.getByRole('dialog', { name: 'devchat' })
+  await expect(page.locator('.appbar').getByRole('heading', { name: 'Needs you', level: 1 })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Channels' })).toHaveCount(0)
+  await expect(page.locator('.sidebar')).toBeHidden()
+
+  await menu.press('Enter')
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByRole('link', { name: /Needs you/ })).toBeFocused()
+  for (const key of ['Tab', 'Shift+Tab']) {
+    for (let step = 0; step < 8; step++) {
+      await page.keyboard.press(key)
+      await expect(drawer.locator(':focus')).toHaveCount(1)
+    }
+  }
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await expect(menu).toBeFocused()
+  await expect(menu).toHaveAttribute('aria-expanded', 'false')
+
+  await menu.click()
+  await expect(drawer).toBeVisible()
+  await expect(menu).toHaveAttribute('aria-expanded', 'true')
+  await expect(menu).toHaveAttribute('aria-controls', await drawer.getAttribute('id') ?? '')
+  await page.mouse.click(380, 420)
+  await expect(drawer).toBeHidden()
+  await expect(menu).toBeFocused()
+
+  await menu.click()
+  await drawer.getByRole('link', { name: '#devchat', exact: true }).click()
+  await expect(drawer).toBeHidden()
+  const heading = page.getByRole('heading', { name: '#devchat', level: 1 })
+  await expect(heading).toBeFocused()
+  await expect(page.getByRole('tab', { name: 'Todos' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const field = page.getByRole('searchbox', { name: 'Search todos and work' })
+  await expect(field).toBeFocused()
+  await field.fill('release notes')
+  await field.press('Enter')
+  await expect(page.getByRole('status').filter({ hasText: /match(?:es)? “release notes”/ })).toBeVisible()
+})
+
+test('A row keeps its metadata whole; at 390px a row with a state shows the state without the time', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'A work item whose goal is long enough to need an ellipsis on a phone screen.' })
+  await host.submit({ ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', block: 1, text: 'Which port?' })
+  await host.submit({ ...agent, rid: 'work-2', kind: 'work', channel: 'work', text: 'Quiet work item.' })
+  await host.pass()
+  await open(page, host, '#/global?tab=work')
+  const meta = (text: string) => rows(page, 'Open work items in #global').filter({ hasText: text }).locator('.row-meta')
+  await expect(meta('long enough')).toHaveText(/^Blocked on you · Today \d/)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(meta('long enough')).toHaveText('Blocked on you', { useInnerText: true })
+  await expect(meta('Quiet work item')).toHaveText(/^Today \d/, { useInnerText: true })
+  for (const text of ['long enough', 'Quiet work item']) {
+    const box = await meta(text).evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+    expect(box.scroll, text).toBeLessThanOrEqual(box.client)
+  }
 })
