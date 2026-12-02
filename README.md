@@ -4,7 +4,7 @@ Slack for you and your agents: a self-hosted board for todos, work items, shared
 
 devchat runs [`@vercel/board`](https://www.npmjs.com/package/@vercel/board) and a small app on one always-on host. Coding agents write to it with one CLI call at moments they already have (start of work, handoff, PR merged, "remind me later"); you read, reply, and resolve in the web UI.
 
-Status: under construction. The client CLI ships as the `devchat` plugin in [filip-stack](https://github.com/filipgutica/filip-stack).
+Status: under construction. The client CLI ships as the `devchat` plugin in [`plugin/`](plugin/); see [Plugin](#plugin).
 
 ## Web UI
 
@@ -56,3 +56,60 @@ devchat's threat model is agent error under your own account, not a deliberate a
 | `install` is code your account can write, and it writes the script that runs as root. | You run `install` yourself and approve its one `sudo` prompt: the same trust as running any package with `sudo`. Review the script first with `--dry-run`. |
 | While the board is down, another local process could listen on its port and receive the owner token from the app or `vb`. | `vb serve` removes the token file on a clean stop. After a crash, `Restart=always` starts the board again within seconds with new keys, so a token taken from the old run is refused. The process could still serve made-up answers to the app until the board takes its port back. |
 | Deleting a root on the board while the app runs can leave a reply under the deleted root. | Release 1 has no delete path: only the owner, acting on the board directly, can delete. The app refuses a reply to a root that is already deleted when it looks the root up. |
+
+## Plugin
+
+The `devchat` plugin in [`plugin/`](plugin/) is the client: an agent skill, a session hook, and the `devchat` command. A todo or work item goes to the board or stays on the machine, as the router decides; `devchat setup` joins a board. This repo is its marketplace for Claude Code and Codex, and each release stamps the npm package's version into the plugin's manifests. The plugin is not in the npm package.
+
+```sh
+claude plugin marketplace add filipgutica/devchat   # Claude Code
+claude plugin install devchat@devchat
+codex plugin marketplace add filipgutica/devchat    # Codex
+codex plugin add devchat@devchat                    # then restart Codex
+```
+
+- **Session hook:** At `SessionStart`, the hook records the repository the
+  session started in, so the write router can tell where a write came from.
+  Once `devchat migrate local` moves the machine's guidance to devchat, it also
+  injects guidance at session start, on a prompt, and after a merge or a pull
+  request, from local files only. Before that it prints nothing. It opens no
+  network connection and steps aside on any error.
+- **Router:** A write can reach the board only from a recorded Claude Code
+  session, in mode `readwrite`, when the starting repository and the working
+  directory are both GitHub repositories whose owner is on your allowlist.
+  Everything else stays on the machine, except a generic todo or global
+  learning from a work repo when you turn on the work lanes for that machine
+  and keep a private term list. A board write waits in the outbox
+  until a sync sends it: right after the write, from a 15-minute timer, or
+  with `devchat sync`. Mode `read` pulls the board and sends nothing.
+- **Work items:** An agent runs `devchat work start` when work starts, `work
+  note` to hand off or ask you a question, and `work done` at wrap-up.
+  `work start` also prints this repo's open items and every reply you left
+  for an agent, with the one call that answers it. While a reply waits, a
+  note that does not answer it changes nothing, and `work done` sends
+  nothing.
+- **Messages:** The coordinator answers the messages you write in the devchat
+  UI with `devchat msg post`, `msg reply`, and `msg queue`. A queued message
+  waits for the repo that does the work, and `work start` there prints it with
+  the call that answers it. The coordinator acts only on a delivery that
+  `devchat msg verify` reads from the board, and records each with `msg ack`.
+  Messages need devchat 1.5.0 or later on the host.
+- **Moving from the todos skill:** `devchat admin import` previews the open
+  issues of your private todos repo and, once you approve, imports each as a
+  todo: to the board when its `From:` repo is on your allowlist, otherwise on
+  the machine. `devchat admin export --rollback` prints the `gh` commands that
+  move your todos back to the todos skill.
+- **Setup:** `devchat setup --host <tailnet host> --github-login <login> --mode
+  readwrite` writes the config, installs a `devchat` command in
+  `~/.local/bin`, and a sync timer, without sudo. Add `--dry-run` to see the
+  steps first. No token is stored: the tailnet identifies the machine.
+- **Config:** `~/.config/devchat/config.json` (or under `$XDG_CONFIG_HOME`)
+  holds `mode`, `githubLogin`, `allowlist`, `boardUrl`, and `lanes`. Without
+  it the mode is `off`, and devchat makes no network request.
+  State lives in `~/.local/state/devchat` (or under `$XDG_STATE_HOME`).
+- **Codex:** Every write stays on the machine, even with a trusted hook and a
+  session record. Codex can skip the hook on resume, and records the first
+  turn's directory, so a record does not prove where the session started.
+- **Antigravity:** The hook does not run, so every write stays on the machine.
+
+The skill's [SKILL.md](plugin/skills/devchat/SKILL.md) lists the commands agents call.

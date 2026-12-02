@@ -1,0 +1,13 @@
+{
+  "name": "devchat",
+  "version": "1.13.0",
+  "owner": {
+    "name": "Filip Gutica"
+  },
+  "plugins": [
+    {
+      "name": "devchat",
+      "source": "./plugin"
+    }
+  ]
+}

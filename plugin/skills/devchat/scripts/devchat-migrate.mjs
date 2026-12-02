@@ -1,0 +1,567 @@
+// devchat migration (spec §9, R3.4a): the Field Guide store reader, the store digest, the
+// migration bundle and its checks, the work path's candidates, the plan's items, the plan checks,
+// the resolved plan, its hash, the preview, and the caps. Pure apart from reading the store: the
+// client does the other file I/O and the prompts. Node builtins, devchat-guide.mjs, and
+// devchat-lanes.mjs only, so the client imports it without a cycle. The guard comes in as an
+// argument, as in devchat-lanes.mjs.
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { captureTextRefusal, globalChannel, guideRepoRefusal, isDay, isGithubRepo, isLabelValue, isSubject, maxGuideText, migratedRid, recordLabels } from './devchat-guide.mjs'
+import { laneTextRefusal } from './devchat-lanes.mjs'
+
+const hex = (text) => createHash('sha256').update(text).digest('hex')
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+const matches = (pattern, value) => typeof value === 'string' && pattern.test(value)
+const byId = (left, right) => (left.id < right.id ? -1 : Number(left.id > right.id))
+const unique = (values) => [...new Set(values)]
+
+const fieldGuideIdPattern = /^guidance:v1:[0-9a-f]{64}$/u
+const fingerprintPattern = /^fingerprint:v1:[0-9a-f]{64}$/u
+const guideStates = ['candidate', 'active', 'superseded', 'withdrawn', 'archived']
+const maxBundleText = 4096
+
+/**
+ * The receipt's `digest` of a source list (guide.json `migration.receipt.digest`): the SHA-256 of
+ * the distinct IDs sorted by UTF-16 code unit and joined by a newline; an empty list hashes ''.
+ */
+export const sourceListDigest = (ids) => hex(unique(ids).sort().join('\n'))
+
+// The bundle (guide.json `bundles`, devchat's `migrationBundle`): strict, so a field outside the
+// shape refuses the bundle. Each check returns a fixed reason that quotes no record.
+const bundleKeys = ['schema', 'machine', 'digest', 'records', 'index']
+const recordKeys = ['id', 'fingerprint', 'scope', 'subject', 'text', 'state', 'origin', 'created', 'triggers']
+const hasExactly = (value, required, optional = []) => isPlainObject(value)
+  && required.every((key) => Object.hasOwn(value, key))
+  && Object.keys(value).every((key) => required.includes(key) || optional.includes(key))
+const isBundleRepo = (repo) => isGithubRepo(repo) && repo === repo.toLowerCase()
+
+const recordChecks = [
+  [(record) => hasExactly(record, recordKeys, ['repo']), 'its fields are not the bundle shape'],
+  [(record) => matches(fieldGuideIdPattern, record.id) && matches(fingerprintPattern, record.fingerprint), "its id or fingerprint is not Field Guide's"],
+  [(record) => ['shared', 'project'].includes(record.scope) && (record.scope === 'project') === Object.hasOwn(record, 'repo'), 'a project record names its repo, and a shared one does not'],
+  [(record) => !Object.hasOwn(record, 'repo') || isBundleRepo(record.repo), 'its repo is not a lowercase <owner>/<repo>'],
+  [(record) => isSubject(record.subject) && Array.isArray(record.triggers) && record.triggers.every(isSubject), 'its subject or a trigger is not a subject key'],
+  [(record) => typeof record.text === 'string' && record.text.length >= 1 && record.text.length <= maxBundleText, `its text is empty or over ${maxBundleText} characters`],
+  [(record) => guideStates.includes(record.state) && ['explicit', 'inferred'].includes(record.origin), 'its state or origin is not a guidance one'],
+  [(record) => typeof record.created === 'string' && isDay(record.created), 'its created date is not YYYY-MM-DD'],
+]
+const recordProblem = (record) => recordChecks.find(([passes]) => !passes(record))?.[1] ?? null
+const isIndexEntry = (entry) => hasExactly(entry, ['id', 'fingerprint']) && matches(fieldGuideIdPattern, entry.id) && matches(fingerprintPattern, entry.fingerprint)
+
+const bundleChecks = [
+  [(bundle) => hasExactly(bundle, bundleKeys), 'its fields are not the bundle shape'],
+  [(bundle) => bundle.schema === 1, 'its schema is not 1'],
+  [(bundle) => isLabelValue(bundle.machine), 'its machine is not a label value: 1 to 256 characters, no control character or lone surrogate'],
+  [(bundle) => matches(/^[0-9a-f]{64}$/u, bundle.digest), 'its digest is not a SHA-256'],
+  [(bundle) => Array.isArray(bundle.records) && Array.isArray(bundle.index), 'its records or index is not a list'],
+  [(bundle) => bundle.index.every(isIndexEntry), 'an index entry is not {id, fingerprint}'],
+]
+
+/** Why `bundle` is not a migration bundle, or null. A record's problem names its position. */
+export const bundleProblem = (bundle) => {
+  const problem = bundleChecks.find(([passes]) => !passes(bundle))?.[1]
+  if (problem) return problem
+  const index = bundle.records.findIndex((record) => recordProblem(record) !== null)
+  return index === -1 ? null : `record ${index + 1}: ${recordProblem(bundle.records[index])}`
+}
+
+// The strings of a record that a guard reads: its text, subject, and triggers.
+const textStrings = ({ text, subject, triggers }) => [text, subject, ...triggers]
+
+/**
+ * Why a bundle the user copied to the host cannot be planned, or null: not the bundle shape, a
+ * text, subject, or trigger the host's guard refuses, or a project repo with no board channel. A
+ * refused record is named by its ID.
+ */
+export const hostBundleProblem = ({ bundle, guardReason }) => {
+  const shape = bundleProblem(bundle)
+  if (shape) return shape
+  const refused = bundle.records.find((record) => textStrings(record).some((text) => guardReason(text) !== null))
+  if (refused) return `record ${refused.id} holds text the guard refuses`
+  const local = bundle.records.find((record) => migratedRid(record).channel === undefined)
+  return local ? `record ${local.id} is for a repo with no board channel` : null
+}
+
+// Field Guide's store: the JSON block after the last marker in `memory.md` (Field Guide's canonical
+// store; `memory.json` is a cache), and `annotations.json` beside it, keyed by fingerprint.
+const memoryMarker = '<!-- field-guide-memory-json:v1 -->\n```json\n'
+const notAStore = { problem: 'memory.md holds no Field Guide store this command reads' }
+
+const memoryBlockOf = (content) => {
+  const start = content.lastIndexOf(memoryMarker)
+  const end = start === -1 ? -1 : content.indexOf('\n```', start + memoryMarker.length)
+  if (end === -1) return undefined
+  try {
+    return JSON.parse(content.slice(start + memoryMarker.length, end))
+  } catch {
+    return undefined
+  }
+}
+
+const isStoreScope = (scope) => isPlainObject(scope) && (scope.kind === 'shared' || (scope.kind === 'project' && typeof scope.repositoryIdentity === 'string'))
+const isTransitionList = (transitions) => Array.isArray(transitions) && transitions.length > 0 && transitions.every((transition) => isPlainObject(transition) && typeof transition.source === 'string')
+const isStoreRecord = (guidance) => isPlainObject(guidance)
+  && matches(fieldGuideIdPattern, guidance.id) && matches(fingerprintPattern, guidance.fingerprint)
+  && isStoreScope(guidance.scope) && isSubject(guidance.subjectKey)
+  && typeof guidance.learning === 'string' && guidance.learning !== '' && guideStates.includes(guidance.status)
+  && isTransitionList(guidance.transitions) && matches(/^\d{4}-\d{2}-\d{2}T/u, guidance.createdAt) && isDay(guidance.createdAt.slice(0, 10))
+
+const isAnnotationRecord = (record) => isPlainObject(record)
+  && ['triggers', 'confirmations', 'acknowledged'].every((key) => Array.isArray(record[key]))
+  && record.confirmations.every(isPlainObject) && record.triggers.every((entry) => isPlainObject(entry) && isSubject(entry.trigger))
+
+// The annotation records by fingerprint: none without the file, undefined when it is not Field Guide's.
+const readAnnotations = (path) => {
+  if (!existsSync(path)) return {}
+  let annotations
+  try {
+    annotations = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return undefined
+  }
+  const valid = isPlainObject(annotations) && annotations.schemaVersion === 1 && isPlainObject(annotations.records)
+    && Object.values(annotations.records).every(isAnnotationRecord)
+  return valid ? annotations.records : undefined
+}
+
+// An annotation entry counts until the record acknowledges its ID.
+const outstanding = ({ annotation, key }) => (annotation === undefined ? [] : annotation[key].filter(({ id }) => !annotation.acknowledged.includes(id)))
+
+const storeRecordOf = ({ guidance, annotation }) => ({
+  id: guidance.id,
+  fingerprint: guidance.fingerprint,
+  scope: guidance.scope.kind,
+  identity: guidance.scope.repositoryIdentity ?? null,
+  subject: guidance.subjectKey,
+  text: guidance.learning,
+  state: guidance.status,
+  // The first transition's source is `user` for an explicit capture.
+  origin: guidance.transitions[0].source === 'user' ? 'explicit' : 'inferred',
+  created: guidance.createdAt.slice(0, 10),
+  triggers: unique(outstanding({ annotation, key: 'triggers' }).map(({ trigger }) => trigger)).sort(),
+  // Confirmations are this machine's authority and never migrate; this only counts them.
+  confirmed: outstanding({ annotation, key: 'confirmations' }).length > 0,
+})
+
+/**
+ * Reads the Field Guide store in `guideRoot`: null when it has no `memory.md`, `{ problem }` when
+ * the files are not Field Guide's shape, else `{ records }`. A problem quotes nothing from the files.
+ */
+export const readFieldGuideStore = (guideRoot) => {
+  const memoryFile = join(guideRoot, 'memory.md')
+  if (!existsSync(memoryFile)) return null
+  const memory = memoryBlockOf(readFileSync(memoryFile, 'utf8'))
+  const valid = isPlainObject(memory) && Array.isArray(memory.guidance) && memory.guidance.every(isStoreRecord)
+    && unique(memory.guidance.map(({ id }) => id)).length === memory.guidance.length
+  if (!valid) return notAStore
+  const annotations = readAnnotations(join(guideRoot, 'annotations.json'))
+  if (annotations === undefined) return { problem: 'annotations.json is not Field Guide\'s annotations' }
+  return { records: memory.guidance.map((guidance) => storeRecordOf({ guidance, annotation: annotations[guidance.fingerprint] })) }
+}
+
+/** The store digest: the SHA-256 of `<id>\t<fingerprint>\t<state>` of every record, sorted, joined by a newline. */
+export const storeDigest = (records) => hex(records.map(({ id, fingerprint, state }) => `${id}\t${fingerprint}\t${state}`).sort().join('\n'))
+
+/**
+ * How the store differs from the manifest of the last collect: `added`, its records the manifest
+ * does not hold, and `changed`, `{id, from, to}` for each ID whose state changed or that is gone
+ * (`to` null).
+ */
+export const storeChanges = ({ manifest, records }) => {
+  const known = new Set(manifest.records.map(({ id }) => id))
+  const current = new Map(records.map((record) => [record.id, record.state]))
+  return {
+    added: records.filter(({ id }) => !known.has(id)),
+    changed: manifest.records.filter(({ id, state }) => current.get(id) !== state).map(({ id, state }) => ({ id, from: state, to: current.get(id) ?? null })),
+  }
+}
+
+// Field Guide's repository identity of a github.com checkout: `remote:github.com/<owner>/<repo>`.
+const githubIdentity = /^remote:(github\.com\/[^/]+\/[^/]+)$/u
+
+// `{ repo }`, the lowercase repo of a project record that may leave this machine, or `{ held }`.
+const projectPlace = ({ identity, allowlisted }) => {
+  const github = githubIdentity.exec(identity)?.[1]
+  if (github === undefined) return { held: 'not-github' }
+  const repo = allowlisted(github)
+  if (repo === null) return { held: 'off-allowlist' }
+  return guideRepoRefusal(repo) === null ? { repo: repo.toLowerCase() } : { held: 'no-channel' }
+}
+
+/**
+ * Where a record goes on the personal path: `{ held }`, a fixed class word that quotes nothing, or
+ * the bundle, with `{ repo }` for a project record. `allowlisted` takes `github.com/<owner>/<repo>`
+ * and returns `<owner>/<repo>` when the owner is on the allowlist, else null.
+ */
+export const personalPlace = ({ record, allowlisted, guardReason }) => {
+  const place = record.scope === 'project' ? projectPlace({ identity: record.identity, allowlisted }) : {}
+  if (place.held) return place
+  if (record.text.length > maxBundleText) return { held: 'too-long' }
+  return textStrings(record).some((text) => guardReason(text) !== null) ? { held: 'guard' } : place
+}
+
+const indexKey = ({ id, fingerprint }) => `${id} ${fingerprint}`
+
+/**
+ * The work path's first two steps (plan §4) over this machine's shared records: `indexed`, those
+ * whose ID and fingerprint the host's bundle index holds, and `candidates`, every other one that
+ * passes the guard, the work guard, and the term list over its text, subject, and triggers. With
+ * no usable term list (`terms` null) no record is a candidate. Project records stay here.
+ */
+export const workCandidates = ({ records, index, terms, guardReason }) => {
+  const onHost = new Set(index.map(indexKey))
+  const shared = records.filter((record) => record.scope === 'shared')
+  const passes = (record) => terms !== null && record.text.length <= maxBundleText && laneTextRefusal({ strings: textStrings(record), terms, guardReason }) === null
+  return {
+    indexed: shared.filter((record) => onHost.has(indexKey(record))),
+    candidates: shared.filter((record) => !onHost.has(indexKey(record)) && passes(record)),
+  }
+}
+
+/**
+ * The work path's last step: the records whose every string passes the guard, the work guard, and
+ * the term list once more (`terms` null checks the guards alone). A record that fails stays here.
+ */
+export const workFinal = ({ records, terms, guardReason }) => records.filter((record) => laneTextRefusal({ strings: textStrings(record), terms: terms ?? [], guardReason }) === null)
+
+/** The 0-based lines an answer chooses (`all`, `none`, empty for none, or `1,3-5`), or null when it is not one. */
+export const chosenLines = ({ answer, count }) => {
+  const text = answer.trim().toLowerCase()
+  if (text === '' || text === 'none') return []
+  if (text === 'all') return [...Array(count).keys()]
+  const chosen = new Set()
+  for (const part of text.split(',')) {
+    const [, from, to = from] = /^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/u.exec(part) ?? []
+    if (from === undefined || Number(from) < 1 || Number(to) > count || Number(from) > Number(to)) return null
+    for (let line = Number(from); line <= Number(to); line += 1) chosen.add(line - 1)
+  }
+  return [...chosen].sort((left, right) => left - right)
+}
+
+/** A store record as its bundle holds it: `repo` only on a project record. */
+export const bundleRecordOf = ({ record: { id, fingerprint, scope, subject, text, state, origin, created, triggers }, repo }) => ({
+  id, fingerprint, scope, subject, text, state, origin, created, triggers, ...(repo === undefined ? {} : { repo }),
+})
+
+/**
+ * This machine's bundle: `{schema: 1, machine, digest, records, index}`, where `records` are
+ * `{record, repo?}` from the store and `index` lists the ID and fingerprint of each, and of nothing else.
+ */
+export const bundleOf = ({ machine, digest, records }) => ({
+  schema: 1,
+  machine,
+  digest,
+  records: records.map(bundleRecordOf),
+  index: records.map(({ record: { id, fingerprint } }) => ({ id, fingerprint })),
+})
+
+// Items: the records of every bundle that plan the same learning in the same channel. Field
+// Guide's ID hashes the scope, subject, and normalized learning, so two records that share an ID
+// also share a `migratedRid`, and grouping by channel and rid joins them too.
+const stateRank = (state) => ({ active: 0, candidate: 1 })[state] ?? 2
+// The strongest state: active, then candidate, then the first retired one.
+const strongest = (states) => [...states].sort((left, right) => stateRank(left) - stateRank(right))[0]
+const isRetired = (state) => stateRank(state) === 2
+
+const addToItem = ({ items, machine, record }) => {
+  const { channel, rid } = migratedRid(record)
+  const key = `${channel} ${rid}`
+  if (!items.has(key)) items.set(key, { channel, rid, scope: record.scope, repo: record.repo, subject: record.subject, records: [], variants: new Map() })
+  const item = items.get(key)
+  item.records.push(record)
+  item.variants.set(record.text, unique([...(item.variants.get(record.text) ?? []), machine]))
+}
+
+const finishItem = ({ records, variants, ...place }) => {
+  const [text] = variants.keys()
+  return {
+    ...place,
+    sources: unique(records.map(({ id }) => id)).sort(),
+    variants: [...variants].map(([variant, machines]) => ({ text: variant, machines })),
+    state: strongest(records.map(({ state }) => state)),
+    origin: records.some(({ origin }) => origin === 'explicit') ? 'explicit' : 'inferred',
+    created: records.map(({ created }) => created).sort()[0],
+    triggers: unique(records.flatMap(({ triggers }) => triggers)).sort(),
+    // The kept text is the first machine's wording, so the host's wins.
+    text,
+    over: text.length > maxGuideText,
+  }
+}
+
+const byPlace = (left, right) => left.channel.localeCompare(right.channel) || left.subject.localeCompare(right.subject) || left.rid.localeCompare(right.rid)
+
+/**
+ * The first source ID that two bundle records give different learnings (another channel, rid, or
+ * fingerprint), or null. Field Guide's ID hashes the learning, so only a damaged or forged bundle
+ * does this; variants of one learning share the rid and pass.
+ */
+export const sourceConflict = (bundles) => {
+  const seen = new Map()
+  for (const { machine, records } of bundles) {
+    for (const record of records) {
+      const { channel, rid } = migratedRid(record)
+      const learning = `${channel} ${rid} ${record.fingerprint}`
+      const earlier = seen.get(record.id) ?? { learning, machine }
+      if (earlier.learning !== learning) return `source ${record.id} plans different learnings in ${earlier.machine} and ${machine}`
+      seen.set(record.id, earlier)
+    }
+  }
+  return null
+}
+
+/**
+ * The plan's items from `bundles` in the `--machines` order: each item holds its channel, rid,
+ * scope, repo, subject, sources (Field Guide IDs), variants (each raw text with its machines), the
+ * strongest state, origin (`explicit` if any source is), the earliest `created`, the triggers'
+ * union, the kept text, and `over` when that text is over 400 characters.
+ */
+export const itemsOf = (bundles) => {
+  const items = new Map()
+  for (const { machine, records } of bundles) {
+    for (const record of [...records].sort(byId)) addToItem({ items, machine, record })
+  }
+  return [...items.values()].map(finishItem).sort(byPlace)
+}
+
+// The plan file (plan §2): `{schema: 1, outputs}`, one output per line of the preview, numbered from 1.
+const outputShapes = {
+  keep: { required: ['sources'], optional: ['edit'] },
+  rewrite: { required: ['sources', 'text'], optional: ['edit', 'reject'] },
+  merge: { required: ['sources', 'subject', 'text'], optional: ['edit', 'reject'] },
+  retire: { required: ['sources'], optional: [] },
+  ask: { required: ['a', 'b', 'side'], optional: [] },
+}
+// A source is named by its Field Guide ID, so no refusal ever prints other text from the plan.
+const isSourceList = (value) => Array.isArray(value) && value.length > 0 && value.every((id) => matches(fieldGuideIdPattern, id)) && unique(value).length === value.length
+const valueChecks = {
+  sources: [isSourceList, 'a list of distinct Field Guide IDs'],
+  a: [isSourceList, 'a list of distinct Field Guide IDs'],
+  b: [isSourceList, 'a list of distinct Field Guide IDs'],
+  text: [(value) => typeof value === 'string', 'a string'],
+  edit: [(value) => typeof value === 'string', 'a string'],
+  subject: [isSubject, 'a subject key'],
+  reject: [(value) => typeof value === 'boolean', 'true or false'],
+  side: [(value) => value === 'a' || value === 'b', 'a or b'],
+}
+
+const outputShapeProblem = (output, line) => {
+  if (!isPlainObject(output) || !Object.hasOwn(outputShapes, output.action)) return `line ${line}: action must be one of ${Object.keys(outputShapes).join(', ')}`
+  const { required, optional } = outputShapes[output.action]
+  if (Object.hasOwn(output, 'state')) return `line ${line}: an output's state comes from its sources, so an active source stays active: remove state`
+  // An unknown key is not printed: it is text from the plan file.
+  if (Object.keys(output).some((key) => key !== 'action' && !required.includes(key) && !optional.includes(key))) return `line ${line}: a ${output.action} takes only ${['action', ...required, ...optional].join(', ')}`
+  if (output.action === 'ask' && !Object.hasOwn(output, 'side')) return `line ${line}: the ask has no answer: set side to a or b`
+  const missing = required.find((key) => !Object.hasOwn(output, key))
+  if (missing) return `line ${line}: a ${output.action} needs ${missing}`
+  const wrong = Object.keys(output).find((key) => key !== 'action' && !valueChecks[key][0](output[key]))
+  return wrong ? `line ${line}: ${wrong} must be ${valueChecks[wrong][1]}` : null
+}
+
+const planShapeProblem = (plan) => {
+  if (!hasExactly(plan, ['schema', 'outputs']) || plan.schema !== 1 || !Array.isArray(plan.outputs)) return 'the plan is not {"schema": 1, "outputs": [...]}'
+  return plan.outputs.map((output, index) => outputShapeProblem(output, index + 1)).find(Boolean) ?? null
+}
+
+const sourcesOf = (output) => (output.action === 'ask' ? [...output.a, ...output.b] : output.sources)
+// The source lists an output must name whole items in: each side of an ask, else its sources.
+const groupsOf = (output) => (output.action === 'ask' ? [output.a, output.b] : [output.sources])
+const itemsIn = ({ ids, itemOf }) => unique(ids.map((id) => itemOf.get(id)))
+
+// One output's check: each returns a reason, or null. `line` is the output's preview line.
+const outputChecks = [
+  ({ output, line, itemOf }) => {
+    const unknown = sourcesOf(output).find((id) => !itemOf.has(id))
+    return unknown ? `line ${line}: source ${unknown} is in no bundle` : null
+  },
+  ({ output, line, itemOf }) => {
+    const partial = groupsOf(output).flatMap((ids) => itemsIn({ ids, itemOf }).filter((item) => !item.sources.every((id) => ids.includes(id))))[0]
+    return partial ? `line ${line}: names part of item ${partial.rid}: name all its sources together` : null
+  },
+  ({ output, line, itemOf }) => {
+    const retired = itemsIn({ ids: sourcesOf(output), itemOf }).find((item) => isRetired(item.state))
+    return retired && output.action !== 'retire' ? `line ${line}: item ${retired.rid} is already retired, so only retire takes it` : null
+  },
+  ({ output, line, itemOf }) => {
+    const items = itemsIn({ ids: sourcesOf(output), itemOf })
+    if (output.action === 'keep' && (items.length > 1 || items[0].over)) return `line ${line}: a keep takes one item of at most ${maxGuideText} characters: rewrite or merge it`
+    if (output.action === 'rewrite' && items.length > 1) return `line ${line}: a rewrite takes one item: merge several`
+    const chosen = output.action === 'ask' ? itemsIn({ ids: output[output.side], itemOf }) : []
+    return chosen.some(({ over }) => over) ? `line ${line}: the chosen side holds an item over ${maxGuideText} characters: rewrite it` : null
+  },
+  ({ output, line, itemOf }) => (output.action !== 'retire' && unique(itemsIn({ ids: sourcesOf(output), itemOf }).map(({ channel }) => channel)).length > 1
+    ? `line ${line}: its sources are in more than one channel` : null),
+  ({ output, line, guardReason }) => {
+    const refused = ['text', 'edit'].filter((key) => typeof output[key] === 'string').map((key) => [key, captureTextRefusal(output[key], guardReason)]).find(([, reason]) => reason)
+    return refused ? `line ${line}: the ${refused[0]} is refused: ${refused[1]}` : null
+  },
+]
+
+// The first check that refuses an output. The checks run in order, since a later one reads the
+// items an earlier one proved exist.
+const outputProblem = (context) => {
+  for (const check of outputChecks) {
+    const problem = check(context)
+    if (problem) return problem
+  }
+  return null
+}
+
+// Every source of every item is named by exactly one output.
+const coverageProblem = ({ outputs, items }) => {
+  const named = new Map()
+  for (const [index, output] of outputs.entries()) {
+    for (const id of sourcesOf(output)) {
+      if (named.has(id)) return `source ${id} is named twice, on lines ${named.get(id)} and ${index + 1}`
+      named.set(id, index + 1)
+    }
+  }
+  const unnamed = items.flatMap(({ sources }) => sources).find((id) => !named.has(id))
+  return unnamed ? `source ${unnamed} is named by no output` : null
+}
+
+/** The record an item imports as it is: a kept item, or one a rejected output or an ask's chosen side keeps. */
+const resolvedRecord = ({ line, channel, rid, text, subject, items }) => ({
+  line,
+  channel,
+  rid,
+  text,
+  labels: {
+    ...recordLabels({
+      rid,
+      subject,
+      state: strongest(items.map(({ state }) => state)),
+      origin: items.some(({ origin }) => origin === 'explicit') ? 'explicit' : 'inferred',
+      created: items.map(({ created }) => created).sort()[0],
+      triggers: unique(items.flatMap(({ triggers }) => triggers)).sort(),
+    }),
+    ...Object.fromEntries(unique(items.flatMap(({ sources }) => sources)).sort().map((id, index) => [`mig.${index + 1}`, id])),
+  },
+})
+
+const keptRecord = ({ item, line, text = item.text }) => resolvedRecord({ line, channel: item.channel, rid: item.rid, text, subject: item.subject, items: [item] })
+
+// A rewrite or merge: the rid of its planned text in its items' channel, and the edited text if any.
+const plannedRecord = ({ output, line, items }) => {
+  const [{ scope, repo }] = items
+  const subject = output.subject ?? items[0].subject
+  const { channel, rid } = migratedRid({ scope, repo, subject, text: output.text })
+  return resolvedRecord({ line, channel, rid, text: output.edit ?? output.text, subject, items })
+}
+
+const listed = ({ ids, line }) => ids.map((id) => ({ line, id }))
+
+// Each action's records, and the sources it adds to the source list. A rejected rewrite or merge
+// imports each item unchanged, as a keep; an item over 400 cannot be, so its sources are listed.
+const resolvers = {
+  keep: ({ output, line, items }) => ({ records: [keptRecord({ item: items[0], line, text: output.edit ?? items[0].text })], listed: [] }),
+  retire: ({ output, line }) => ({ records: [], listed: listed({ ids: output.sources, line }) }),
+  ask: ({ output, line, itemOf }) => ({
+    records: itemsIn({ ids: output[output.side], itemOf }).map((item) => keptRecord({ item, line })),
+    listed: listed({ ids: output[output.side === 'a' ? 'b' : 'a'], line }),
+  }),
+  planned: ({ output, line, items }) => (output.reject
+    ? { records: items.filter(({ over }) => !over).map((item) => keptRecord({ item, line })), listed: listed({ ids: items.filter(({ over }) => over).flatMap(({ sources }) => sources), line }) }
+    : { records: [plannedRecord({ output, line, items })], listed: [] }),
+}
+
+/**
+ * Resolves a valid plan against its items: `records`, each with the `line` of its output, its
+ * channel, rid, text, and labels (`mig.<n>` the sorted source IDs), and `listed`, each source the
+ * plan retires with its line.
+ */
+export const resolvePlan = ({ plan, items }) => {
+  const itemOf = new Map(items.flatMap((item) => item.sources.map((id) => [id, item])))
+  const resolved = plan.outputs.map((output, index) => {
+    const resolve = resolvers[output.action] ?? resolvers.planned
+    return resolve({ output, line: index + 1, items: itemsIn({ ids: sourcesOf(output), itemOf }), itemOf })
+  })
+  return { records: resolved.flatMap(({ records }) => records), listed: resolved.flatMap(({ listed: ids }) => ids) }
+}
+
+// The checks a capture makes, on what the plan would post: each record's final text, and its subject
+// against the guard. A refusal names the line and the rule, never the text.
+const resolvedProblem = ({ records, guardReason }) => {
+  for (const { line, text, labels } of records) {
+    const textReason = captureTextRefusal(text, guardReason)
+    if (textReason) return `line ${line}: the record is refused: ${textReason}`
+    const subjectReason = guardReason(labels.subject)
+    if (subjectReason) return `line ${line}: the subject is refused: ${subjectReason}`
+  }
+  return null
+}
+
+// guide.json `migration.collisions`: two outputs that plan the same rid.
+const collisionProblem = (records) => {
+  const lines = new Map()
+  for (const { rid, line } of records) {
+    if (lines.has(rid)) return `lines ${lines.get(rid)} and ${line} plan the same learning (${rid}): merge them in the preview`
+    lines.set(rid, line)
+  }
+  return null
+}
+
+/**
+ * Why `plan` cannot be frozen against `items`, or null. Each reason names lines or IDs, never a
+ * record's text: the plan's shape; a source in no bundle; one no output names, or one named twice;
+ * an output that names part of an item; a non-retire output on a retired item; a keep of several
+ * items or of one over 400; a rewrite of several; an ask whose chosen side is over 400; an output
+ * across channels; a text or edit a capture refuses; and two outputs that plan one rid.
+ */
+export const planProblem = ({ plan, items, guardReason }) => {
+  const shape = planShapeProblem(plan)
+  if (shape) return shape
+  const itemOf = new Map(items.flatMap((item) => item.sources.map((id) => [id, item])))
+  const problem = plan.outputs.map((output, index) => outputProblem({ output, line: index + 1, itemOf, guardReason })).find(Boolean) ?? coverageProblem({ outputs: plan.outputs, items })
+  if (problem) return problem
+  const { records } = resolvePlan({ plan, items })
+  return resolvedProblem({ records, guardReason }) ?? collisionProblem(records)
+}
+
+// JSON with every object's keys sorted, so the hash does not depend on key order.
+const canonical = (value) => {
+  if (Array.isArray(value)) return value.map(canonical)
+  return isPlainObject(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value
+}
+
+/**
+ * H, a frozen plan's hash: the SHA-256 of the canonical JSON of `[1, kind, bundles, outputs,
+ * records, list]`. It binds the user's decisions (`outputs`, the plan file's) and what `apply`
+ * posts and lists, so each edit, reject, or answer gives a new one, even one that posts the same.
+ */
+export const planHash = ({ kind, bundles, outputs, records, list }) => hex(JSON.stringify(canonical([1, kind, bundles, outputs, records, list])))
+
+/**
+ * The count of each state against its cap, per channel: `guide/global` against `caps.global`, and
+ * each project channel against `caps.project`. `entries` are `{channel, state}`; retired ones do not count.
+ */
+export const capCounts = ({ entries, caps }) => unique([globalChannel, ...entries.map(({ channel }) => channel)]).flatMap((channel) => ['active', 'candidate'].map((state) => {
+  const count = entries.filter((entry) => entry.channel === channel && entry.state === state).length
+  const cap = caps[channel === globalChannel ? 'global' : 'project'][state]
+  return { channel, state, count, cap, over: count > cap }
+}))
+
+/** One line per count: `<channel>  <state> <count>/<cap>`, and `OVER` when it exceeds the cap. */
+export const capLines = (counts) => counts.map(({ channel, state, count, cap, over }) => `${channel}  ${state} ${count}/${cap}${over ? '  OVER' : ''}`)
+
+const actionWord = (output) => {
+  if (output.action === 'ask') return `ask (${output.side})`
+  return output.reject ? `${output.action} (rejected)` : output.action
+}
+
+/**
+ * The preview of a frozen plan: one numbered line per record (its output's line), one per output
+ * that posts nothing, one per listed source, the counts against the caps, the source list's
+ * digest, and H. `show` makes a text safe on one line.
+ */
+export const previewLines = ({ plan, resolved, frozen, caps, show }) => [
+  ...plan.outputs.flatMap((output, index) => {
+    const records = resolved.records.filter(({ line }) => line === index + 1)
+    if (records.length === 0) return [`${index + 1}  ${actionWord(output)}  posts no record`]
+    return records.map(({ rid, channel, text, labels }) => `${index + 1}  ${actionWord(output)}  ${rid}  ${channel}  ${labels.state}  ${labels.subject}  ${show(text)}`)
+  }),
+  ...resolved.listed.map(({ line, id }) => `${line}  list  ${id}`),
+  ...capLines(capCounts({ entries: resolved.records.map(({ channel, labels }) => ({ channel, state: labels.state })), caps })),
+  `source list: ${frozen.list.length} ID(s), digest ${sourceListDigest(frozen.list)}`,
+  `plan ${frozen.hash}`,
+]

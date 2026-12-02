@@ -1,0 +1,2280 @@
+{
+  "source": "Field Guide at filip-stack a11347b2 (a11347b2c57bf43a0f9856e5fa15f4129ed8bb26, plugins/field-guide), recorded by test/plugin/field-guide/record.mjs",
+  "selection": {
+    "store": {
+      "captures": [
+        {
+          "subject": "project-0",
+          "text": "Project rule 0: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-1",
+          "text": "Project rule 1: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-2",
+          "text": "Project rule 2: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-3",
+          "text": "Project rule 3: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-0",
+          "text": "Project rule 4: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-1",
+          "text": "Project rule 5: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-2",
+          "text": "Project rule 6: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-3",
+          "text": "Project rule 7: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-0",
+          "text": "Project rule 8: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-1",
+          "text": "Project rule 9: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "git-branching",
+          "text": "Delete the branch after the release merge.",
+          "trigger": "pr-merged"
+        },
+        {
+          "subject": "review",
+          "text": "Ask for review after the release checklist passes.",
+          "trigger": "pr-created",
+          "linked": [
+            "release"
+          ]
+        },
+        {
+          "scope": "shared",
+          "subject": "release",
+          "text": "Tag each release from main after the keyboard tests."
+        },
+        {
+          "scope": "shared",
+          "subject": "handoff",
+          "text": "Write a handoff note with the open questions.",
+          "trigger": "handoff"
+        },
+        {
+          "scope": "shared",
+          "subject": "pr-merge",
+          "text": "Delete the remote branch once the release merge lands.",
+          "trigger": "pr-merged"
+        },
+        {
+          "scope": "shared",
+          "subject": "project-1",
+          "text": "Project rule 1: check the release notes and the keyboard tests."
+        },
+        {
+          "scope": "shared",
+          "subject": "testing",
+          "text": "Run the keyboard tests before each release."
+        },
+        {
+          "scope": "shared",
+          "subject": "dialogs",
+          "text": "Keep keyboard focus inside a dialog."
+        },
+        {
+          "scope": "shared",
+          "subject": "naming",
+          "text": "Name branches after the issue they close.",
+          "explicit": false
+        },
+        {
+          "scope": "shared",
+          "subject": "retired",
+          "text": "Squash every release merge."
+        },
+        {
+          "cwd": "elsewhere",
+          "subject": "notes",
+          "text": "Notes rule: keep release notes short."
+        },
+        {
+          "cwd": "elsewhere",
+          "subject": "notes",
+          "text": "Notes rule: link the keyboard tests.",
+          "trigger": "pr-merged"
+        },
+        {
+          "cwd": "elsewhere",
+          "subject": "notes-review",
+          "text": "Notes review waits for the release."
+        },
+        {
+          "scope": "shared",
+          "subject": "commits",
+          "text": "Write each commit message for the release log.",
+          "trigger": "handoff"
+        }
+      ],
+      "guidance": [
+        {
+          "id": "guidance:v1:06efc1e848181af37f2478dccb6d3c0b4e580d1a17a16b9c55ba15a3acae455a",
+          "fingerprint": "fingerprint:v1:06efc1e848181af37f2478dccb6d3c0b4e580d1a17a16b9c55ba15a3acae455a",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-0",
+          "linkedSubjects": [],
+          "learning": "Project rule 0: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:81315594-5053-4e64-8f76-ae0cad462e39"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.656Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.656Z",
+          "updatedAt": "2026-12-02T22:11:57.656Z"
+        },
+        {
+          "id": "guidance:v1:62eaecedf87fd5db6c7b3fb2d8b96f484192dd836e2b4eddf247f55e35ddc166",
+          "fingerprint": "fingerprint:v1:62eaecedf87fd5db6c7b3fb2d8b96f484192dd836e2b4eddf247f55e35ddc166",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 1: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:9e5e132d-8fa4-4e42-9c20-9bfc0225068f"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.698Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.698Z",
+          "updatedAt": "2026-12-02T22:11:57.698Z"
+        },
+        {
+          "id": "guidance:v1:5e72f25606e1d09fa1c33e0efbcbab3ea13ef5f6f6c1f66f6cac60f862c8f457",
+          "fingerprint": "fingerprint:v1:5e72f25606e1d09fa1c33e0efbcbab3ea13ef5f6f6c1f66f6cac60f862c8f457",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-2",
+          "linkedSubjects": [],
+          "learning": "Project rule 2: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:e853af75-69f2-4337-87c3-cd77727dd9ac"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.746Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.746Z",
+          "updatedAt": "2026-12-02T22:11:57.746Z"
+        },
+        {
+          "id": "guidance:v1:9c3aaad5718e367cb1e16ecf0ca203de1353148344d8de31941748b5de899781",
+          "fingerprint": "fingerprint:v1:9c3aaad5718e367cb1e16ecf0ca203de1353148344d8de31941748b5de899781",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-3",
+          "linkedSubjects": [],
+          "learning": "Project rule 3: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:3726d2da-0462-4de2-b2f0-f3969c7a5eff"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.794Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.794Z",
+          "updatedAt": "2026-12-02T22:11:57.794Z"
+        },
+        {
+          "id": "guidance:v1:241d763863bc3547a75fbcf5d1460972fca56e0322227a53439d11bd81070888",
+          "fingerprint": "fingerprint:v1:241d763863bc3547a75fbcf5d1460972fca56e0322227a53439d11bd81070888",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-0",
+          "linkedSubjects": [],
+          "learning": "Project rule 4: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:8a866904-d1f4-4538-9365-67c378500c73"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.841Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.841Z",
+          "updatedAt": "2026-12-02T22:11:57.841Z"
+        },
+        {
+          "id": "guidance:v1:55bce21d065ecf7ebeb3d7ad11c7ee77970162c08e384f43eea4536eeb7807b1",
+          "fingerprint": "fingerprint:v1:55bce21d065ecf7ebeb3d7ad11c7ee77970162c08e384f43eea4536eeb7807b1",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 5: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:07f2d61d-b7bc-4673-bf7e-87fb5cb9d166"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.888Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.888Z",
+          "updatedAt": "2026-12-02T22:11:57.888Z"
+        },
+        {
+          "id": "guidance:v1:72e58fe6222dc587c44ba72db258a8bbfd76cdcc6d45375afdd26112de40122b",
+          "fingerprint": "fingerprint:v1:72e58fe6222dc587c44ba72db258a8bbfd76cdcc6d45375afdd26112de40122b",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-2",
+          "linkedSubjects": [],
+          "learning": "Project rule 6: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:d29e8a4a-bf1d-43ac-b421-fded136d84eb"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.939Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.939Z",
+          "updatedAt": "2026-12-02T22:11:57.939Z"
+        },
+        {
+          "id": "guidance:v1:d7549f4585048feb768418cdb7d3355095f87c5461d4de126902c4094de2d364",
+          "fingerprint": "fingerprint:v1:d7549f4585048feb768418cdb7d3355095f87c5461d4de126902c4094de2d364",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-3",
+          "linkedSubjects": [],
+          "learning": "Project rule 7: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:e9a203fd-4ff7-45ce-a04c-5c5ca13ddf94"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:57.987Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:57.987Z",
+          "updatedAt": "2026-12-02T22:11:57.987Z"
+        },
+        {
+          "id": "guidance:v1:fed7e2133f55662bcead66932f2ab79744ff4f5be7ae5f3106936b2112d30d4b",
+          "fingerprint": "fingerprint:v1:fed7e2133f55662bcead66932f2ab79744ff4f5be7ae5f3106936b2112d30d4b",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-0",
+          "linkedSubjects": [],
+          "learning": "Project rule 8: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:a58cafc2-b1c9-4347-87bf-c6156d8e945d"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.038Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.038Z",
+          "updatedAt": "2026-12-02T22:11:58.038Z"
+        },
+        {
+          "id": "guidance:v1:333a6fe8ee598545938bae03025bc717b233707ed21e91485f8f5d8069b40a64",
+          "fingerprint": "fingerprint:v1:333a6fe8ee598545938bae03025bc717b233707ed21e91485f8f5d8069b40a64",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 9: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:781d3ebc-cb1d-46f5-9751-380ed2b9e23a"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.089Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.089Z",
+          "updatedAt": "2026-12-02T22:11:58.089Z"
+        },
+        {
+          "id": "guidance:v1:8dfe2a1c6d48c8fef0891024a415d07865f912e1f02afe8f7688ec6a99aac3b0",
+          "fingerprint": "fingerprint:v1:8dfe2a1c6d48c8fef0891024a415d07865f912e1f02afe8f7688ec6a99aac3b0",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "git-branching",
+          "linkedSubjects": [],
+          "learning": "Delete the branch after the release merge.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:74bd5c46-351f-48b4-9477-71d15c350d65"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.138Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.138Z",
+          "updatedAt": "2026-12-02T22:11:58.138Z"
+        },
+        {
+          "id": "guidance:v1:7c6dc5110aa0d78b77c11f01082df941c16f21ca5ea165dc087c568bc71615f1",
+          "fingerprint": "fingerprint:v1:7c6dc5110aa0d78b77c11f01082df941c16f21ca5ea165dc087c568bc71615f1",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "review",
+          "linkedSubjects": [
+            "release"
+          ],
+          "learning": "Ask for review after the release checklist passes.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:609fba10-1a40-4d6b-b63b-0c82e7bfe8cc"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.228Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.228Z",
+          "updatedAt": "2026-12-02T22:11:58.228Z"
+        },
+        {
+          "id": "guidance:v1:3710606c7628ea4ebe82a74eb9f4ae796813d6abf7b7c92f103544ecb5e32434",
+          "fingerprint": "fingerprint:v1:3710606c7628ea4ebe82a74eb9f4ae796813d6abf7b7c92f103544ecb5e32434",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "release",
+          "linkedSubjects": [],
+          "learning": "Tag each release from main after the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:94dcf194-e80c-4656-aa7d-017e731b9314"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.319Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.319Z",
+          "updatedAt": "2026-12-02T22:11:58.319Z"
+        },
+        {
+          "id": "guidance:v1:b55c3b3500d46b51476dae182e345d7673ff563416f0c71599f4a7160df6ea7b",
+          "fingerprint": "fingerprint:v1:b55c3b3500d46b51476dae182e345d7673ff563416f0c71599f4a7160df6ea7b",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "handoff",
+          "linkedSubjects": [],
+          "learning": "Write a handoff note with the open questions.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:acc5b3aa-7196-4ca2-915a-c82b40134d29"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.367Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.367Z",
+          "updatedAt": "2026-12-02T22:11:58.367Z"
+        },
+        {
+          "id": "guidance:v1:247b0ea59fb667eff342367cc9c819c24eca5be204c7bc4d4292404aaa0fbd26",
+          "fingerprint": "fingerprint:v1:247b0ea59fb667eff342367cc9c819c24eca5be204c7bc4d4292404aaa0fbd26",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "pr-merge",
+          "linkedSubjects": [],
+          "learning": "Delete the remote branch once the release merge lands.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:6deb0d47-7583-41c3-93e6-d932d0d3ddb4"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.459Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.459Z",
+          "updatedAt": "2026-12-02T22:11:58.459Z"
+        },
+        {
+          "id": "guidance:v1:381d2420d7a1b287adbf56750e2fea749a6191280404492e45174badafd946e6",
+          "fingerprint": "fingerprint:v1:381d2420d7a1b287adbf56750e2fea749a6191280404492e45174badafd946e6",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 1: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:9cb704f4-d713-46c1-82a6-8ed13b7a325e"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.549Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.549Z",
+          "updatedAt": "2026-12-02T22:11:58.549Z"
+        },
+        {
+          "id": "guidance:v1:64cf8a875145a804fe4179191a2f4e1c04ca13e8f6cb08997b5b5f51185a6bc9",
+          "fingerprint": "fingerprint:v1:64cf8a875145a804fe4179191a2f4e1c04ca13e8f6cb08997b5b5f51185a6bc9",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "testing",
+          "linkedSubjects": [],
+          "learning": "Run the keyboard tests before each release.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:1cb84076-9b7b-47c0-a14d-4705b47a329c"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.599Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.599Z",
+          "updatedAt": "2026-12-02T22:11:58.599Z"
+        },
+        {
+          "id": "guidance:v1:1441bcd5b1d40bc06c6de4db3e5a20741cec816718e52639a4e64aa11da7b0ff",
+          "fingerprint": "fingerprint:v1:1441bcd5b1d40bc06c6de4db3e5a20741cec816718e52639a4e64aa11da7b0ff",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "dialogs",
+          "linkedSubjects": [],
+          "learning": "Keep keyboard focus inside a dialog.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:41bb403a-1a9b-48f7-a27b-2ffc465c099f"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.648Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.648Z",
+          "updatedAt": "2026-12-02T22:11:58.648Z"
+        },
+        {
+          "id": "guidance:v1:e7eaeb89cd199150e169aead0a6f5d9a98df4fd0e652df7d220dc7fafb9da288",
+          "fingerprint": "fingerprint:v1:e7eaeb89cd199150e169aead0a6f5d9a98df4fd0e652df7d220dc7fafb9da288",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "naming",
+          "linkedSubjects": [],
+          "learning": "Name branches after the issue they close.",
+          "status": "candidate",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:e646e6ae-b3b7-43ef-8dbf-e952107964ae"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "candidate",
+              "reason": "inferred-observation",
+              "source": "observation",
+              "at": "2026-12-02T22:11:58.698Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.698Z",
+          "updatedAt": "2026-12-02T22:11:58.698Z"
+        },
+        {
+          "id": "guidance:v1:729ff0d49bf19b1360669cc5484e57f2cf9e5359e55a177033054dcb92632aab",
+          "fingerprint": "fingerprint:v1:729ff0d49bf19b1360669cc5484e57f2cf9e5359e55a177033054dcb92632aab",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "retired",
+          "linkedSubjects": [],
+          "learning": "Squash every release merge.",
+          "status": "withdrawn",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:8dc83534-3b89-4ad0-bce0-e7807426864d"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.749Z"
+            },
+            {
+              "from": "active",
+              "to": "withdrawn",
+              "reason": "Retired.",
+              "source": "user",
+              "at": "2026-12-02T22:11:59.085Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.749Z",
+          "updatedAt": "2026-12-02T22:11:59.085Z",
+          "retirements": [
+            "retirement:v1:321f9396fe8668cb2f2e7f416d3bd01d1a5ae97cc9d34f69f10011bd75517bbd"
+          ],
+          "acknowledged": []
+        },
+        {
+          "id": "guidance:v1:3b0f58314484734fca70bfd6e3955a926cdeeadd373882107ff6a42b41ec110d",
+          "fingerprint": "fingerprint:v1:3b0f58314484734fca70bfd6e3955a926cdeeadd373882107ff6a42b41ec110d",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/notes"
+          },
+          "subjectKey": "notes",
+          "linkedSubjects": [],
+          "learning": "Notes rule: keep release notes short.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:02da9b2a-c9d4-4edd-a713-e41c386e9bd1"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.798Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.798Z",
+          "updatedAt": "2026-12-02T22:11:58.798Z"
+        },
+        {
+          "id": "guidance:v1:dbc1243a03d2c1dbf9e40f09d619b2718a6bd9707e6ec6db222d8956ff2e417d",
+          "fingerprint": "fingerprint:v1:dbc1243a03d2c1dbf9e40f09d619b2718a6bd9707e6ec6db222d8956ff2e417d",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/notes"
+          },
+          "subjectKey": "notes",
+          "linkedSubjects": [],
+          "learning": "Notes rule: link the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:7c8ebcb9-cf62-46b0-aec8-6020df2f5289"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.849Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.849Z",
+          "updatedAt": "2026-12-02T22:11:58.849Z"
+        },
+        {
+          "id": "guidance:v1:271809b9f087ca0d65a115e38f4051f955e733223e7c0b4fd83f853d3e08dc18",
+          "fingerprint": "fingerprint:v1:271809b9f087ca0d65a115e38f4051f955e733223e7c0b4fd83f853d3e08dc18",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/notes"
+          },
+          "subjectKey": "notes-review",
+          "linkedSubjects": [],
+          "learning": "Notes review waits for the release.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:5734b6d4-cd87-4b45-8612-71133aa1bec4"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.942Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.942Z",
+          "updatedAt": "2026-12-02T22:11:58.942Z"
+        },
+        {
+          "id": "guidance:v1:b9e9cdc0d3e7d60dfc3f72e96963130d51f8c238be5d7c3dc4da4428d4ccbd7c",
+          "fingerprint": "fingerprint:v1:b9e9cdc0d3e7d60dfc3f72e96963130d51f8c238be5d7c3dc4da4428d4ccbd7c",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "commits",
+          "linkedSubjects": [],
+          "learning": "Write each commit message for the release log.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:996590d8-e64e-4474-a743-1949e37bcd20"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:11:58.992Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:11:58.992Z",
+          "updatedAt": "2026-12-02T22:11:58.992Z"
+        }
+      ],
+      "triggers": {
+        "guidance:v1:8dfe2a1c6d48c8fef0891024a415d07865f912e1f02afe8f7688ec6a99aac3b0": "pr-merged",
+        "guidance:v1:7c6dc5110aa0d78b77c11f01082df941c16f21ca5ea165dc087c568bc71615f1": "pr-created",
+        "guidance:v1:b55c3b3500d46b51476dae182e345d7673ff563416f0c71599f4a7160df6ea7b": "handoff",
+        "guidance:v1:247b0ea59fb667eff342367cc9c819c24eca5be204c7bc4d4292404aaa0fbd26": "pr-merged",
+        "guidance:v1:dbc1243a03d2c1dbf9e40f09d619b2718a6bd9707e6ec6db222d8956ff2e417d": "pr-merged",
+        "guidance:v1:b9e9cdc0d3e7d60dfc3f72e96963130d51f8c238be5d7c3dc4da4428d4ccbd7c": "handoff"
+      }
+    },
+    "steps": [
+      {
+        "step": {
+          "compare": "startup",
+          "event": "SessionStart",
+          "key": "main"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "Field Guide: stored user guidance for this repository. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [project-1] Project rule 9: check the release notes and the keyboard tests.\n- [project-0] Project rule 8: check the release notes and the keyboard tests.\n- [project-3] Project rule 7: check the release notes and the keyboard tests.\n- [project-2] Project rule 6: check the release notes and the keyboard tests.\n- [project-1] Project rule 5: check the release notes and the keyboard tests.\n- [project-0] Project rule 4: check the release notes and the keyboard tests.\n\nOther stored Field Guide subjects: commits, dialogs, handoff, pr-merge, project-0, project-1, project-2, project-3, release, testing. Retrieve one with $field-guide:field-guide when the task touches it."
+          }
+        }
+      },
+      {
+        "step": {
+          "event": "SessionStart",
+          "key": "prompt-0"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "Field Guide: stored user guidance for this repository. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [project-1] Project rule 9: check the release notes and the keyboard tests.\n- [project-0] Project rule 8: check the release notes and the keyboard tests.\n- [project-3] Project rule 7: check the release notes and the keyboard tests.\n- [project-2] Project rule 6: check the release notes and the keyboard tests.\n- [project-1] Project rule 5: check the release notes and the keyboard tests.\n- [project-0] Project rule 4: check the release notes and the keyboard tests.\n\nOther stored Field Guide subjects: commits, dialogs, handoff, pr-merge, project-0, project-1, project-2, project-3, release, testing. Retrieve one with $field-guide:field-guide when the task touches it."
+          }
+        }
+      },
+      {
+        "step": {
+          "compare": "first prompt 0",
+          "event": "UserPromptSubmit",
+          "key": "prompt-0",
+          "text": "check the release notes before tagging"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "Field Guide: stored user guidance that may apply to this request. Follow it when it applies.\n- [project-3] Project rule 3: check the release notes and the keyboard tests.\n- [project-2] Project rule 2: check the release notes and the keyboard tests.\n- [project-1] Project rule 1: check the release notes and the keyboard tests.\n\nBefore your final response, privately choose capture, ask, or skip for durable learning. Capture a clear, durable user preference, correction, or independently repeated miss, as a short paraphrase in your own words. Ask when the intended behavior, durability, scope, or relationship to stored guidance is unclear. Skip temporary or task-specific details, rules already in current instructions, and sensitive content such as credentials, personal data, or proprietary code, even when asked to remember it. Preserve the normal task response for every decision. Skip uses no tools, writes nothing, and adds nothing. If capture is warranted, follow $field-guide:field-guide and append only its concise change notice. If ask is warranted, append one focused learning question and write no memory while awaiting the answer. Learning must not delay or replace the task result. Add no other lifecycle or storage text."
+          }
+        }
+      },
+      {
+        "step": {
+          "event": "SessionStart",
+          "key": "prompt-1"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "Field Guide: stored user guidance for this repository. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [project-1] Project rule 9: check the release notes and the keyboard tests.\n- [project-0] Project rule 8: check the release notes and the keyboard tests.\n- [project-3] Project rule 7: check the release notes and the keyboard tests.\n- [project-2] Project rule 6: check the release notes and the keyboard tests.\n- [project-1] Project rule 5: check the release notes and the keyboard tests.\n- [project-0] Project rule 4: check the release notes and the keyboard tests.\n\nOther stored Field Guide subjects: commits, dialogs, handoff, pr-merge, project-0, project-1, project-2, project-3, release, testing. Retrieve one with $field-guide:field-guide when the task touches it."
+          }
+        }
+      },
+      {
+        "step": {
+          "compare": "first prompt 1",
+          "event": "UserPromptSubmit",
+          "key": "prompt-1",
+          "text": "keyboard focus in the dialog"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "Field Guide: stored user guidance that may apply to this request. Follow it when it applies.\n- [dialogs] Keep keyboard focus inside a dialog.\n\nBefore your final response, privately choose capture, ask, or skip for durable learning. Capture a clear, durable user preference, correction, or independently repeated miss, as a short paraphrase in your own words. Ask when the intended behavior, durability, scope, or relationship to stored guidance is unclear. Skip temporary or task-specific details, rules already in current instructions, and sensitive content such as credentials, personal data, or proprietary code, even when asked to remember it. Preserve the normal task response for every decision. Skip uses no tools, writes nothing, and adds nothing. If capture is warranted, follow $field-guide:field-guide and append only its concise change notice. If ask is warranted, append one focused learning question and write no memory while awaiting the answer. Learning must not delay or replace the task result. Add no other lifecycle or storage text."
+          }
+        }
+      },
+      {
+        "step": {
+          "event": "SessionStart",
+          "key": "prompt-2"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "Field Guide: stored user guidance for this repository. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [project-1] Project rule 9: check the release notes and the keyboard tests.\n- [project-0] Project rule 8: check the release notes and the keyboard tests.\n- [project-3] Project rule 7: check the release notes and the keyboard tests.\n- [project-2] Project rule 6: check the release notes and the keyboard tests.\n- [project-1] Project rule 5: check the release notes and the keyboard tests.\n- [project-0] Project rule 4: check the release notes and the keyboard tests.\n\nOther stored Field Guide subjects: commits, dialogs, handoff, pr-merge, project-0, project-1, project-2, project-3, release, testing. Retrieve one with $field-guide:field-guide when the task touches it."
+          }
+        }
+      },
+      {
+        "step": {
+          "compare": "first prompt 2",
+          "event": "UserPromptSubmit",
+          "key": "prompt-2",
+          "text": "tests and branches for the release"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "Field Guide: stored user guidance that may apply to this request. Follow it when it applies.\n- [project-3] Project rule 3: check the release notes and the keyboard tests.\n- [project-2] Project rule 2: check the release notes and the keyboard tests.\n- [project-1] Project rule 1: check the release notes and the keyboard tests.\n\nBefore your final response, privately choose capture, ask, or skip for durable learning. Capture a clear, durable user preference, correction, or independently repeated miss, as a short paraphrase in your own words. Ask when the intended behavior, durability, scope, or relationship to stored guidance is unclear. Skip temporary or task-specific details, rules already in current instructions, and sensitive content such as credentials, personal data, or proprietary code, even when asked to remember it. Preserve the normal task response for every decision. Skip uses no tools, writes nothing, and adds nothing. If capture is warranted, follow $field-guide:field-guide and append only its concise change notice. If ask is warranted, append one focused learning question and write no memory while awaiting the answer. Learning must not delay or replace the task result. Add no other lifecycle or storage text."
+          }
+        }
+      },
+      {
+        "step": {
+          "compare": "gh pr merge",
+          "event": "PostToolUse",
+          "key": "main",
+          "command": "gh pr merge 5"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "step": {
+          "compare": "gh pr create",
+          "event": "PostToolUse",
+          "key": "main",
+          "command": "gh pr create --fill"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-created]. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes."
+          }
+        }
+      },
+      {
+        "step": {
+          "compare": "handoff retrieve",
+          "event": "PostToolUse",
+          "key": "main",
+          "command": "",
+          "retrieve": true
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [handoff]. Follow it when it applies.\n- [handoff] [commits] Write each commit message for the release log.\n- [handoff] \\[handoff] Write a handoff note with the open questions."
+          }
+        }
+      },
+      {
+        "step": {
+          "event": "UserPromptSubmit",
+          "key": "main",
+          "text": "write a handoff note with the open questions"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "Before your final response, privately choose capture, ask, or skip for durable learning. Capture a clear, durable user preference, correction, or independently repeated miss, as a short paraphrase in your own words. Ask when the intended behavior, durability, scope, or relationship to stored guidance is unclear. Skip temporary or task-specific details, rules already in current instructions, and sensitive content such as credentials, personal data, or proprietary code, even when asked to remember it. Preserve the normal task response for every decision. Skip uses no tools, writes nothing, and adds nothing. If capture is warranted, follow $field-guide:field-guide and append only its concise change notice. If ask is warranted, append one focused learning question and write no memory while awaiting the answer. Learning must not delay or replace the task result. Add no other lifecycle or storage text."
+          }
+        }
+      },
+      {
+        "step": {
+          "compare": "compaction",
+          "event": "SessionStart",
+          "key": "main",
+          "source": "compact"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "Field Guide: stored user guidance for this repository, and shared guidance this session received before compaction. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [project-1] Project rule 9: check the release notes and the keyboard tests.\n- [project-0] Project rule 8: check the release notes and the keyboard tests.\n- [project-3] Project rule 7: check the release notes and the keyboard tests.\n- [project-2] Project rule 6: check the release notes and the keyboard tests.\n- [project-1] Project rule 5: check the release notes and the keyboard tests.\n- [project-0] Project rule 4: check the release notes and the keyboard tests.\n\nOther stored Field Guide subjects: commits, dialogs, handoff, pr-merge, project-0, project-1, project-2, project-3, release, testing. Retrieve one with $field-guide:field-guide when the task touches it."
+          }
+        }
+      }
+    ]
+  },
+  "corpus": {
+    "store": {
+      "captures": [
+        {
+          "subject": "project-0",
+          "text": "Project rule 0: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-1",
+          "text": "Project rule 1: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-2",
+          "text": "Project rule 2: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-3",
+          "text": "Project rule 3: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-0",
+          "text": "Project rule 4: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-1",
+          "text": "Project rule 5: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-2",
+          "text": "Project rule 6: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-3",
+          "text": "Project rule 7: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-0",
+          "text": "Project rule 8: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "project-1",
+          "text": "Project rule 9: check the release notes and the keyboard tests."
+        },
+        {
+          "subject": "git-branching",
+          "text": "Delete the branch after the release merge.",
+          "trigger": "pr-merged"
+        },
+        {
+          "subject": "review",
+          "text": "Ask for review after the release checklist passes.",
+          "trigger": "pr-created",
+          "linked": [
+            "release"
+          ]
+        },
+        {
+          "scope": "shared",
+          "subject": "release",
+          "text": "Tag each release from main after the keyboard tests."
+        },
+        {
+          "scope": "shared",
+          "subject": "handoff",
+          "text": "Write a handoff note with the open questions.",
+          "trigger": "handoff"
+        },
+        {
+          "scope": "shared",
+          "subject": "pr-merge",
+          "text": "Delete the remote branch once the release merge lands.",
+          "trigger": "pr-merged"
+        },
+        {
+          "scope": "shared",
+          "subject": "project-1",
+          "text": "Project rule 1: check the release notes and the keyboard tests."
+        },
+        {
+          "scope": "shared",
+          "subject": "testing",
+          "text": "Run the keyboard tests before each release."
+        },
+        {
+          "scope": "shared",
+          "subject": "dialogs",
+          "text": "Keep keyboard focus inside a dialog."
+        },
+        {
+          "scope": "shared",
+          "subject": "naming",
+          "text": "Name branches after the issue they close.",
+          "explicit": false
+        },
+        {
+          "scope": "shared",
+          "subject": "retired",
+          "text": "Squash every release merge."
+        },
+        {
+          "cwd": "elsewhere",
+          "subject": "notes",
+          "text": "Notes rule: keep release notes short."
+        },
+        {
+          "cwd": "elsewhere",
+          "subject": "notes",
+          "text": "Notes rule: link the keyboard tests.",
+          "trigger": "pr-merged"
+        },
+        {
+          "cwd": "elsewhere",
+          "subject": "notes-review",
+          "text": "Notes review waits for the release."
+        },
+        {
+          "scope": "shared",
+          "subject": "commits",
+          "text": "Write each commit message for the release log.",
+          "trigger": "handoff"
+        }
+      ],
+      "guidance": [
+        {
+          "id": "guidance:v1:06efc1e848181af37f2478dccb6d3c0b4e580d1a17a16b9c55ba15a3acae455a",
+          "fingerprint": "fingerprint:v1:06efc1e848181af37f2478dccb6d3c0b4e580d1a17a16b9c55ba15a3acae455a",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-0",
+          "linkedSubjects": [],
+          "learning": "Project rule 0: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:27b8cd7a-64f0-4727-a7b5-2a007e3b79bf"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.409Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.409Z",
+          "updatedAt": "2026-12-02T22:12:00.409Z"
+        },
+        {
+          "id": "guidance:v1:62eaecedf87fd5db6c7b3fb2d8b96f484192dd836e2b4eddf247f55e35ddc166",
+          "fingerprint": "fingerprint:v1:62eaecedf87fd5db6c7b3fb2d8b96f484192dd836e2b4eddf247f55e35ddc166",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 1: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:d8a61df5-87f9-44c5-b243-1259aa1ae98c"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.450Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.450Z",
+          "updatedAt": "2026-12-02T22:12:00.450Z"
+        },
+        {
+          "id": "guidance:v1:5e72f25606e1d09fa1c33e0efbcbab3ea13ef5f6f6c1f66f6cac60f862c8f457",
+          "fingerprint": "fingerprint:v1:5e72f25606e1d09fa1c33e0efbcbab3ea13ef5f6f6c1f66f6cac60f862c8f457",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-2",
+          "linkedSubjects": [],
+          "learning": "Project rule 2: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:b26b4f90-795f-4eba-a3e7-ef0e16cf33f5"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.497Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.497Z",
+          "updatedAt": "2026-12-02T22:12:00.497Z"
+        },
+        {
+          "id": "guidance:v1:9c3aaad5718e367cb1e16ecf0ca203de1353148344d8de31941748b5de899781",
+          "fingerprint": "fingerprint:v1:9c3aaad5718e367cb1e16ecf0ca203de1353148344d8de31941748b5de899781",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-3",
+          "linkedSubjects": [],
+          "learning": "Project rule 3: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:972f999d-da5c-45e5-b444-d29450197568"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.543Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.543Z",
+          "updatedAt": "2026-12-02T22:12:00.543Z"
+        },
+        {
+          "id": "guidance:v1:241d763863bc3547a75fbcf5d1460972fca56e0322227a53439d11bd81070888",
+          "fingerprint": "fingerprint:v1:241d763863bc3547a75fbcf5d1460972fca56e0322227a53439d11bd81070888",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-0",
+          "linkedSubjects": [],
+          "learning": "Project rule 4: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:1f461045-a67e-4d26-bb9e-5c1bf6810d28"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.595Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.595Z",
+          "updatedAt": "2026-12-02T22:12:00.595Z"
+        },
+        {
+          "id": "guidance:v1:55bce21d065ecf7ebeb3d7ad11c7ee77970162c08e384f43eea4536eeb7807b1",
+          "fingerprint": "fingerprint:v1:55bce21d065ecf7ebeb3d7ad11c7ee77970162c08e384f43eea4536eeb7807b1",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 5: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:f55ff51c-41c4-4f3f-a3fb-0cd4fedee148"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.643Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.643Z",
+          "updatedAt": "2026-12-02T22:12:00.643Z"
+        },
+        {
+          "id": "guidance:v1:72e58fe6222dc587c44ba72db258a8bbfd76cdcc6d45375afdd26112de40122b",
+          "fingerprint": "fingerprint:v1:72e58fe6222dc587c44ba72db258a8bbfd76cdcc6d45375afdd26112de40122b",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-2",
+          "linkedSubjects": [],
+          "learning": "Project rule 6: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:b70205b1-ddf1-4ce6-9f22-840616757549"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.691Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.691Z",
+          "updatedAt": "2026-12-02T22:12:00.691Z"
+        },
+        {
+          "id": "guidance:v1:d7549f4585048feb768418cdb7d3355095f87c5461d4de126902c4094de2d364",
+          "fingerprint": "fingerprint:v1:d7549f4585048feb768418cdb7d3355095f87c5461d4de126902c4094de2d364",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-3",
+          "linkedSubjects": [],
+          "learning": "Project rule 7: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:8c43c1c7-f2e7-4721-9f85-91f559ba406c"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.738Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.738Z",
+          "updatedAt": "2026-12-02T22:12:00.738Z"
+        },
+        {
+          "id": "guidance:v1:fed7e2133f55662bcead66932f2ab79744ff4f5be7ae5f3106936b2112d30d4b",
+          "fingerprint": "fingerprint:v1:fed7e2133f55662bcead66932f2ab79744ff4f5be7ae5f3106936b2112d30d4b",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-0",
+          "linkedSubjects": [],
+          "learning": "Project rule 8: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:f4969393-e948-4982-9f52-f4f48bcf81a4"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.787Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.787Z",
+          "updatedAt": "2026-12-02T22:12:00.787Z"
+        },
+        {
+          "id": "guidance:v1:333a6fe8ee598545938bae03025bc717b233707ed21e91485f8f5d8069b40a64",
+          "fingerprint": "fingerprint:v1:333a6fe8ee598545938bae03025bc717b233707ed21e91485f8f5d8069b40a64",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 9: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:7e6f87a0-67d2-4122-a8bd-7c228f6c0310"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.834Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.834Z",
+          "updatedAt": "2026-12-02T22:12:00.834Z"
+        },
+        {
+          "id": "guidance:v1:8dfe2a1c6d48c8fef0891024a415d07865f912e1f02afe8f7688ec6a99aac3b0",
+          "fingerprint": "fingerprint:v1:8dfe2a1c6d48c8fef0891024a415d07865f912e1f02afe8f7688ec6a99aac3b0",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "git-branching",
+          "linkedSubjects": [],
+          "learning": "Delete the branch after the release merge.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:58c9adde-1c68-42e9-b52f-6b806f109fac"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.882Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.882Z",
+          "updatedAt": "2026-12-02T22:12:00.882Z"
+        },
+        {
+          "id": "guidance:v1:7c6dc5110aa0d78b77c11f01082df941c16f21ca5ea165dc087c568bc71615f1",
+          "fingerprint": "fingerprint:v1:7c6dc5110aa0d78b77c11f01082df941c16f21ca5ea165dc087c568bc71615f1",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/tools"
+          },
+          "subjectKey": "review",
+          "linkedSubjects": [
+            "release"
+          ],
+          "learning": "Ask for review after the release checklist passes.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:87f7d4d3-abc9-4f28-b51f-238c1b55a6ad"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:00.974Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:00.974Z",
+          "updatedAt": "2026-12-02T22:12:00.974Z"
+        },
+        {
+          "id": "guidance:v1:3710606c7628ea4ebe82a74eb9f4ae796813d6abf7b7c92f103544ecb5e32434",
+          "fingerprint": "fingerprint:v1:3710606c7628ea4ebe82a74eb9f4ae796813d6abf7b7c92f103544ecb5e32434",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "release",
+          "linkedSubjects": [],
+          "learning": "Tag each release from main after the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:11c3274a-15bc-43e9-a4cd-9a0228bb3e41"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.063Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.063Z",
+          "updatedAt": "2026-12-02T22:12:01.063Z"
+        },
+        {
+          "id": "guidance:v1:b55c3b3500d46b51476dae182e345d7673ff563416f0c71599f4a7160df6ea7b",
+          "fingerprint": "fingerprint:v1:b55c3b3500d46b51476dae182e345d7673ff563416f0c71599f4a7160df6ea7b",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "handoff",
+          "linkedSubjects": [],
+          "learning": "Write a handoff note with the open questions.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:140886ab-74ba-489a-8fb4-9221a8c6432a"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.113Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.113Z",
+          "updatedAt": "2026-12-02T22:12:01.113Z"
+        },
+        {
+          "id": "guidance:v1:247b0ea59fb667eff342367cc9c819c24eca5be204c7bc4d4292404aaa0fbd26",
+          "fingerprint": "fingerprint:v1:247b0ea59fb667eff342367cc9c819c24eca5be204c7bc4d4292404aaa0fbd26",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "pr-merge",
+          "linkedSubjects": [],
+          "learning": "Delete the remote branch once the release merge lands.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:1481bc50-280c-4ae3-8c69-8e0bf437471c"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.209Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.209Z",
+          "updatedAt": "2026-12-02T22:12:01.209Z"
+        },
+        {
+          "id": "guidance:v1:381d2420d7a1b287adbf56750e2fea749a6191280404492e45174badafd946e6",
+          "fingerprint": "fingerprint:v1:381d2420d7a1b287adbf56750e2fea749a6191280404492e45174badafd946e6",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "project-1",
+          "linkedSubjects": [],
+          "learning": "Project rule 1: check the release notes and the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:7bdace97-7d30-4a2c-bd8d-7700108637c2"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.305Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.305Z",
+          "updatedAt": "2026-12-02T22:12:01.305Z"
+        },
+        {
+          "id": "guidance:v1:64cf8a875145a804fe4179191a2f4e1c04ca13e8f6cb08997b5b5f51185a6bc9",
+          "fingerprint": "fingerprint:v1:64cf8a875145a804fe4179191a2f4e1c04ca13e8f6cb08997b5b5f51185a6bc9",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "testing",
+          "linkedSubjects": [],
+          "learning": "Run the keyboard tests before each release.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:2ecc4a56-1a1e-47b8-a957-33ed3f34ebef"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.356Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.356Z",
+          "updatedAt": "2026-12-02T22:12:01.356Z"
+        },
+        {
+          "id": "guidance:v1:1441bcd5b1d40bc06c6de4db3e5a20741cec816718e52639a4e64aa11da7b0ff",
+          "fingerprint": "fingerprint:v1:1441bcd5b1d40bc06c6de4db3e5a20741cec816718e52639a4e64aa11da7b0ff",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "dialogs",
+          "linkedSubjects": [],
+          "learning": "Keep keyboard focus inside a dialog.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:df719720-abcb-4b34-98ca-7db90bc2d8a1"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.407Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.407Z",
+          "updatedAt": "2026-12-02T22:12:01.407Z"
+        },
+        {
+          "id": "guidance:v1:e7eaeb89cd199150e169aead0a6f5d9a98df4fd0e652df7d220dc7fafb9da288",
+          "fingerprint": "fingerprint:v1:e7eaeb89cd199150e169aead0a6f5d9a98df4fd0e652df7d220dc7fafb9da288",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "naming",
+          "linkedSubjects": [],
+          "learning": "Name branches after the issue they close.",
+          "status": "candidate",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:43d59e1f-4c90-4a49-b818-f06ff02e1139"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "candidate",
+              "reason": "inferred-observation",
+              "source": "observation",
+              "at": "2026-12-02T22:12:01.458Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.458Z",
+          "updatedAt": "2026-12-02T22:12:01.458Z"
+        },
+        {
+          "id": "guidance:v1:729ff0d49bf19b1360669cc5484e57f2cf9e5359e55a177033054dcb92632aab",
+          "fingerprint": "fingerprint:v1:729ff0d49bf19b1360669cc5484e57f2cf9e5359e55a177033054dcb92632aab",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "retired",
+          "linkedSubjects": [],
+          "learning": "Squash every release merge.",
+          "status": "withdrawn",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:dfa9a32c-b2a2-4ead-b8ed-4cb9702952f2"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.508Z"
+            },
+            {
+              "from": "active",
+              "to": "withdrawn",
+              "reason": "Retired.",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.848Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.508Z",
+          "updatedAt": "2026-12-02T22:12:01.848Z",
+          "retirements": [
+            "retirement:v1:f9341a604ca498c51a2abc60ceee742b3e1a3f1a836cac05465ef0306e9d8af1"
+          ],
+          "acknowledged": []
+        },
+        {
+          "id": "guidance:v1:3b0f58314484734fca70bfd6e3955a926cdeeadd373882107ff6a42b41ec110d",
+          "fingerprint": "fingerprint:v1:3b0f58314484734fca70bfd6e3955a926cdeeadd373882107ff6a42b41ec110d",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/notes"
+          },
+          "subjectKey": "notes",
+          "linkedSubjects": [],
+          "learning": "Notes rule: keep release notes short.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:25284794-2f04-4f4a-b89c-fc9e16067483"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.558Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.558Z",
+          "updatedAt": "2026-12-02T22:12:01.558Z"
+        },
+        {
+          "id": "guidance:v1:dbc1243a03d2c1dbf9e40f09d619b2718a6bd9707e6ec6db222d8956ff2e417d",
+          "fingerprint": "fingerprint:v1:dbc1243a03d2c1dbf9e40f09d619b2718a6bd9707e6ec6db222d8956ff2e417d",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/notes"
+          },
+          "subjectKey": "notes",
+          "linkedSubjects": [],
+          "learning": "Notes rule: link the keyboard tests.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:00d9e5b9-a852-46c4-a7f2-be6ec0879c96"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.610Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.610Z",
+          "updatedAt": "2026-12-02T22:12:01.610Z"
+        },
+        {
+          "id": "guidance:v1:271809b9f087ca0d65a115e38f4051f955e733223e7c0b4fd83f853d3e08dc18",
+          "fingerprint": "fingerprint:v1:271809b9f087ca0d65a115e38f4051f955e733223e7c0b4fd83f853d3e08dc18",
+          "scope": {
+            "kind": "project",
+            "repositoryIdentity": "remote:github.com/example-owner/notes"
+          },
+          "subjectKey": "notes-review",
+          "linkedSubjects": [],
+          "learning": "Notes review waits for the release.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:541a6c6c-4d0b-4825-ba01-01a9ca909c4b"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.705Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.705Z",
+          "updatedAt": "2026-12-02T22:12:01.705Z"
+        },
+        {
+          "id": "guidance:v1:b9e9cdc0d3e7d60dfc3f72e96963130d51f8c238be5d7c3dc4da4428d4ccbd7c",
+          "fingerprint": "fingerprint:v1:b9e9cdc0d3e7d60dfc3f72e96963130d51f8c238be5d7c3dc4da4428d4ccbd7c",
+          "scope": {
+            "kind": "shared"
+          },
+          "subjectKey": "commits",
+          "linkedSubjects": [],
+          "learning": "Write each commit message for the release log.",
+          "status": "active",
+          "confidence": "high",
+          "examples": [],
+          "evidenceIds": [
+            "evidence:v1:b3e28dd3-a2fd-49b7-b94e-9c8afa0ec243"
+          ],
+          "independentEvidenceCount": 1,
+          "transitions": [
+            {
+              "from": null,
+              "to": "active",
+              "reason": "explicit-preference",
+              "source": "user",
+              "at": "2026-12-02T22:12:01.754Z"
+            }
+          ],
+          "createdAt": "2026-12-02T22:12:01.754Z",
+          "updatedAt": "2026-12-02T22:12:01.754Z"
+        }
+      ],
+      "triggers": {
+        "guidance:v1:8dfe2a1c6d48c8fef0891024a415d07865f912e1f02afe8f7688ec6a99aac3b0": "pr-merged",
+        "guidance:v1:7c6dc5110aa0d78b77c11f01082df941c16f21ca5ea165dc087c568bc71615f1": "pr-created",
+        "guidance:v1:b55c3b3500d46b51476dae182e345d7673ff563416f0c71599f4a7160df6ea7b": "handoff",
+        "guidance:v1:247b0ea59fb667eff342367cc9c819c24eca5be204c7bc4d4292404aaa0fbd26": "pr-merged",
+        "guidance:v1:dbc1243a03d2c1dbf9e40f09d619b2718a6bd9707e6ec6db222d8956ff2e417d": "pr-merged",
+        "guidance:v1:b9e9cdc0d3e7d60dfc3f72e96963130d51f8c238be5d7c3dc4da4428d4ccbd7c": "handoff"
+      }
+    },
+    "cases": [
+      {
+        "command": "gh pr merge 5",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 5",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge #5",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge https://github.com/example-owner/tools/pull/5",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 6 --squash --delete-branch",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 7 --auto",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies. The merge used --auto, so it may only be queued: confirm the PR merged before acting on this guidance.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 7",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 8 --repo example-owner/tools",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 9 --repo other-owner/service",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge https://github.com/other-owner/service/pull/9",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh stack merge",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr create --fill",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-created]. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes."
+          }
+        }
+      },
+      {
+        "command": "gh pr create --title \"x\" --body \"y\"",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-created]. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 10 --help",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr create --web",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 11 --dry-run",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "bash -c 'gh pr merge 12'",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "zsh -i -c \"gh pr merge 13\"",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "sh -n -c 'gh pr merge 14'",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "cd <here> && gh pr merge 15",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "cd <elsewhere> && gh pr merge 16",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [notes] Notes rule: link the keyboard tests.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "cd - && gh pr merge 17",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 18 || true",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 19 && echo done",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "echo start; gh pr merge 20",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 21; echo after",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 22 &",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "echo \"gh pr merge 23\"",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "GH_REPO=other-owner/service gh pr merge 24",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "env GH_HOST=example.com gh pr merge 25",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge $(cat number.txt)",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 26 # merged",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "git status",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr create --body \"$(cat <<'EOF'\nBody text.\nEOF\n)\"",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-created]. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes."
+          }
+        }
+      },
+      {
+        "command": "RETRIEVE",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [handoff]. Follow it when it applies.\n- [handoff] [commits] Write each commit message for the release log.\n- [handoff] \\[handoff] Write a handoff note with the open questions."
+          }
+        }
+      },
+      {
+        "command": "RETRIEVE",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [handoff]. Follow it when it applies.\n- [handoff] [commits] Write each commit message for the release log.\n- [handoff] \\[handoff] Write a handoff note with the open questions."
+          }
+        }
+      },
+      {
+        "command": "command gh pr merge 27",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-merged]. Follow it when it applies.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge -R other-owner/service 28",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr create && gh pr merge 29",
+        "response": {
+          "stdout": "",
+          "interrupted": false
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "Field Guide: stored user guidance tagged [pr-created] or [pr-merged]. Follow it when it applies.\n- [pr-created] [review] Ask for review after the release checklist passes.\n- [pr-merged] [git-branching] Delete the branch after the release merge.\n- [pr-merged] [pr-merge] Delete the remote branch once the release merge lands."
+          }
+        }
+      },
+      {
+        "command": "gh pr merge 30",
+        "response": {
+          "stdout": "",
+          "is_error": true
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 31",
+        "response": {
+          "stdout": "",
+          "interrupted": true
+        },
+        "output": null
+      },
+      {
+        "command": "gh pr merge 32",
+        "response": {
+          "stdout": "",
+          "backgroundTaskId": "b1"
+        },
+        "output": null
+      }
+    ]
+  }
+}
