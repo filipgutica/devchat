@@ -473,31 +473,31 @@ const control = await new Promise((resolve) => request('https://control.invalid/
 console.log(JSON.stringify({ push, control }))
 `
 
-test('A renewal that arrives while pushed is being written waits for it: pushed is only ever set while every kept subscription has the turn', { timeout: 5_000 }, async (t) => {
+test('A label write the board holds blocks neither subscribe nor unsubscribe; a device renewed meanwhile came after the decision and gets no earlier turn', { timeout: 5_000 }, async (t) => {
   const host = await startHost(t)
   const push = await host.push()
   await push.subscribe(subscription(1))
+  await push.subscribe(subscription(2))
   await host.submit(work, blockingAsk('ask-1'))
   let release = () => {}
   const released = new Promise<void>((resolve) => { release = resolve })
   let marking = () => {}
   const marked = new Promise<void>((resolve) => { marking = resolve })
-  const atMark: StoredSubscription[][] = []
   host.beforeMark = async () => {
     marking()
     await released
-    atMark.push(await host.stored())
   }
   const running = push.run()
   await marked
-  const renewing = push.subscribe(renewal(1, 99))
-  // Long enough for the renewal to be saved, unless it waits for the label.
-  await Promise.race([renewing, delay(100)])
+  assert.deepEqual((JSON.parse(await readFile(host.file, 'utf8')) as { decided: string[] }).decided, ['ask-1'], 'the decision is recorded before the label')
+  assert.equal(await push.subscribe(renewal(1, 99)), 'replaced')
+  await push.unsubscribe(subscription(2).endpoint)
   release()
   await running
-  assert.equal(await renewing, 'replaced')
-  assert.deepEqual(atMark.map((subscriptions) => subscriptions.map(({ delivered }) => delivered)), [[['ask-1']]], 'at the label, every kept subscription had the turn')
   assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+  assert.deepEqual(await host.stored(), [{ ...renewal(1, 99), delivered: [] }])
+  await push.run()
+  assert.equal(host.sent.length, 2, 'the renewed device gets no earlier turn')
 })
 
 test('With the last subscription gone, no item is marked pushed; a device that enrolls next gets each', async (t) => {

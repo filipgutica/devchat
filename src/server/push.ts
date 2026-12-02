@@ -4,7 +4,7 @@ import { Agent, request } from 'node:https'
 import webPush from 'web-push'
 import { z } from 'zod'
 import { channels } from '../shared/layout.ts'
-import { createBoardPort, type BoardPort } from './board-port.ts'
+import { createBoardPort } from './board-port.ts'
 import { allThreads, findOwn, setLabelsUnlessDeleted } from './writer.ts'
 
 /** The only texts a push carries (§14): never a question, repo, or machine. */
@@ -60,7 +60,11 @@ type VapidKeys = z.infer<typeof vapidKeys>
  */
 const storedSubscription = pushSubscriptionSchema.extend({ delivered: z.array(z.string()) })
 type StoredSubscription = z.infer<typeof storedSubscription>
-const storeSchema = z.object({ vapid: vapidKeys, subscriptions: z.array(storedSubscription).max(maxSubscriptions) }).strict()
+/**
+ * `decided` lists the turns every kept subscription had when push last checked, whose item it has
+ * not yet seen marked `pushed`: no subscription is sent them again, whatever enrolls later.
+ */
+const storeSchema = z.object({ vapid: vapidKeys, subscriptions: z.array(storedSubscription).max(maxSubscriptions), decided: z.array(z.string()) }).strict()
 type Store = z.infer<typeof storeSchema>
 
 /**
@@ -158,7 +162,8 @@ type PushOptions = {
  * `block=1`, and whose `pushed` label is not that turn. Each subscription gets the turn once: a send
  * it took is recorded in its `delivered` right after, and only subscriptions missing the turn are
  * sent to, so one that keeps failing is retried without the others hearing again. `pushed=<turn>`
- * is set once at least one subscription is kept and every one has the turn. A crash between a send and its record
+ * is set once at least one subscription is kept and every one has the turn, a decision `push.json`
+ * records before the label is written. A crash between a send and its record
  * sends again to that subscription: a second notification is accepted, a lost one is not. Off, it
  * accepts no subscription and sends nothing.
  */
@@ -167,7 +172,7 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
   if (enabled) {
     store = await readStore(file)
     if (!store) {
-      store = { vapid: webPush.generateVAPIDKeys(), subscriptions: [] }
+      store = { vapid: webPush.generateVAPIDKeys(), subscriptions: [], decided: [] }
       await writeStore(file, store)
     }
   }
@@ -245,20 +250,15 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
   }
 
   /**
-   * Sets `pushed=<turn>` on the root if every subscription has the turn, and there is at least one,
-   * and the root still waits on it. True when it did. It runs alone, so no subscription is added or
-   * renewed between the check and the label: one that comes after it is a device that enrolled after
-   * the push, which gets no earlier turn.
+   * Records `turn` in `decided` if it is there already, or if at least one subscription is kept and
+   * every one has the turn. True when it is decided. The check and the record are one store change,
+   * so a subscription saved or renewed after it is a device that enrolled after the push, which gets
+   * no earlier turn; the board's label then needs no lock on the store.
    */
-  const markPushed = (port: BoardPort, rootId: string, turn: string) => exclusive(async () => {
-    if (!store || store.subscriptions.length === 0 || !store.subscriptions.every(({ delivered }) => delivered.includes(turn))) return false
-    try {
-      await setLabelsUnlessDeleted(port, rootId, { set: { pushed: turn }, if: { status: 'blocked', ask: 'open', turn } })
-    } catch (error) {
-      // The writer moved the root on during the sends: it keeps its labels.
-      if (!(error instanceof BoardError && error.code === 'label_conflict')) throw error
-    }
-    return true
+  const decide = (turn: string) => change((current) => {
+    if (current.decided.includes(turn)) return { next: null, result: true }
+    if (current.subscriptions.length === 0 || !current.subscriptions.every(({ delivered }) => delivered.includes(turn))) return { next: null, result: false }
+    return { next: { ...current, decided: [...current.decided, turn] }, result: true }
   })
 
   /** One push for each blocked ask not pushed yet (see above), from the folded root labels. */
@@ -269,8 +269,6 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
     const failing = new Set<string>()
     const waitsOn = (labels: Record<string, string>, turn: string) => labels.status === 'blocked' && labels.ask === 'open' && labels.turn === turn && labels.pushed !== turn
     for (const { message: root } of await allThreads(port, { channel: channels.work, label: ['status=blocked'] })) {
-      // The last subscription went (a 404 or 410): no item can be sent to now.
-      if (store.subscriptions.length === 0) break
       const { rid, turn } = root.labels
       if (turn === undefined || !waitsOn(root.labels, turn)) continue
       const question = await findOwn(port, `app:${turn}`)
@@ -279,15 +277,30 @@ export async function createPush({ enabled, file, send = sendWebPush, deadline =
       // before sending, so an item answered or resolved meanwhile sends nothing.
       const live = rid === undefined ? null : await findOwn(port, `app:${rid}`)
       if (!live || live.deleted || !waitsOn(live.labels, turn)) continue
-      await pushTurn(turn, failing)
-      if (!await markPushed(port, root.id, turn)) waiting.add(turn)
+      // A decided turn is only labeled: a crash or a failed label before left it so.
+      if (!store.decided.includes(turn)) await pushTurn(turn, failing)
+      if (!await decide(turn)) {
+        waiting.add(turn)
+        continue
+      }
+      // Only while the root still waits on this turn: a root the writer moved on during the sends keeps its labels.
+      try {
+        await setLabelsUnlessDeleted(port, root.id, { set: { pushed: turn }, if: { status: 'blocked', ask: 'open', turn } })
+      } catch (error) {
+        if (!(error instanceof BoardError && error.code === 'label_conflict')) throw error
+      }
     }
     // Only a turn some subscription still waits for needs its record. This drops the turns of items
     // now pushed, no longer blocked, or gone, so `delivered` holds at most one turn per waiting item.
-    await editSubscriptions((subscriptions) => subscriptions.map((one) => {
-      const delivered = one.delivered.filter((turn) => waiting.has(turn))
-      return delivered.length === one.delivered.length ? one : { ...one, delivered }
-    }))
+    // Every decided turn still waiting was labeled above, so `decided` empties.
+    await change((current) => {
+      const subscriptions = current.subscriptions.map((one) => {
+        const delivered = one.delivered.filter((turn) => waiting.has(turn))
+        return delivered.length === one.delivered.length ? one : { ...one, delivered }
+      })
+      const unchanged = current.decided.length === 0 && subscriptions.every((one, index) => one === current.subscriptions[index])
+      return { next: unchanged ? null : { ...current, subscriptions, decided: [] }, result: undefined }
+    })
   }
 
   /**
