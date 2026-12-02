@@ -1,6 +1,6 @@
 import { T3Error, type T3Message, type T3Port, type T3Status } from '../server/t3-port.ts'
 
-type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' }
+type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' } | { kind: 'missing' }
 /** `ok` lets one call through, so a failure queued after it lands on a later call. */
 type Queued = Failure | { kind: 'ok' }
 
@@ -15,6 +15,10 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
   const requests = new Map<string, string>()
   const calls = { launch: 0, send: 0, read: 0, status: 0 }
   const accepted = { launch: 0, send: 0 }
+  /** Each launch T3 performed, as it was asked for: the project, the title, and the first message. */
+  const launched: { threadId: string; projectId: string; title: string; message: string }[] = []
+  /** Each thread's project and title, as `t3_thread_list` shows them. */
+  const meta = new Map<string, { projectId: string; title: string }>()
   let namespace = 1
   /** Thread IDs count launches, so a deleted thread's ID is never used again. */
   let launches = 0
@@ -29,9 +33,12 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     return !queued || queued.kind === 'ok' ? null : queued
   }
   const missing = (threadId: string) => new T3Error(`no thread ${threadId}`, { kind: 'definite', reason: 'thread-missing' })
-  const thrown = (failed: Failure) => (failed.kind === 'lost' || failed.kind === 'timeout'
-    ? new T3Error(failed.kind === 'lost' ? 'the answer was lost' : 'the call timed out', { kind: 'uncertain' })
-    : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) }))
+  const thrown = (failed: Failure) => {
+    if (failed.kind === 'missing') return new T3Error('no such thread', { kind: 'definite', reason: 'thread-missing' })
+    return failed.kind === 'lost' || failed.kind === 'timeout'
+      ? new T3Error(failed.kind === 'lost' ? 'the answer was lost' : 'the call timed out', { kind: 'uncertain' })
+      : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) })
+  }
 
   function add(threadId: string, role: T3Message['role'], text: string) {
     const list = threads.get(threadId)
@@ -53,7 +60,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
   }
 
   const port: T3Port = {
-    async launch({ title, message, clientRequestId }) {
+    async launch({ title, projectId, message, clientRequestId }) {
       calls.launch += 1
       const failed = failure()
       if (failed && failed.kind !== 'lost') throw thrown(failed)
@@ -62,7 +69,9 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
         launches += 1
         const id = `thread-${launches}`
         threads.set(id, [])
-        add(id, 'user', `${title}\n${message}`)
+        meta.set(id, { projectId, title })
+        add(id, 'user', message)
+        launched.push({ threadId: id, projectId, title, message })
         return id
       })
       if (failed) throw thrown(failed)
@@ -100,13 +109,29 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     port,
     calls,
     accepted,
+    launched,
     /** Every message of a thread, oldest first. */
     messages: (threadId: string) => [...(threads.get(threadId) ?? [])],
+    /**
+     * The live threads of a project, newest first, as `t3_thread_list` with `projectId` and
+     * `titleContains` lists them: IDs and titles only, never a message. A queued failure fails it as
+     * it fails a read. Not on `port`: the app never lists threads; a test's coordinator does.
+     */
+    list: async ({ projectId, titleContains = '' }: { projectId: string; titleContains?: string }) => {
+      const failed = failure()
+      if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
+      return [...threads.keys()].reverse().flatMap((threadId) => {
+        const shown = meta.get(threadId)
+        return shown && shown.projectId === projectId && shown.title.includes(titleContains) ? [{ threadId, title: shown.title }] : []
+      })
+    },
     /** A message from the thread's agent, or another sender, in a thread. */
     post: (threadId: string, role: T3Message['role'], text: string) => add(threadId, role, text),
     /**
      * The next calls fail in this order: `definite` acts not at all; `lost` acts and then throws an
-     * uncertain error; `timeout` throws an uncertain error and acts not at all, as when T3 never got it.
+     * uncertain error; `timeout` throws an uncertain error and acts not at all, as when T3 never got it;
+     * `missing` acts not at all and answers that the thread does not exist, as for a thread deleted
+     * between a list and a read.
      */
     failNext: (...failures: Queued[]) => { next.push(...failures) },
     /** Every call fails with this state until `failAll(null)`. */

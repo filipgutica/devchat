@@ -49,6 +49,30 @@ export async function findOwn(port: BoardPort, id: string) {
   }
 }
 
+/**
+ * Each thread with the post its `turn` names, the question that waits or the user's answer, which a
+ * Needs you row and the morning summary show. A later reply can follow it: the pending guard skips an
+ * agent's note that does not answer the user (§2), so `last` is not always the turn.
+ */
+export async function withTurn<T extends { message: MessageView; last: MessageView | null }>(port: BoardPort, threads: T[]) {
+  return Promise.all(threads.map(async (thread) => {
+    const { turn } = thread.message.labels
+    const post = !turn ? null : thread.last?.labels.rid === turn ? thread.last : await findOwn(port, `app:${turn}`)
+    return { ...thread, turn: post && !post.deleted ? post : null }
+  }))
+}
+
+/** Every thread of a channel, or of a label query on it, whose root is not deleted, a page at a time. */
+export async function allThreads(port: BoardPort, query: { channel: string; label?: string[] }) {
+  const threads: Awaited<ReturnType<BoardPort['threads']>>['threads'] = []
+  for (let before: string | undefined; ;) {
+    const page = await port.threads({ ...query, limit: 500, ...(before ? { before } : {}) })
+    threads.push(...page.threads.filter(({ message }) => !message.deleted))
+    if (!page.older) return threads
+    before = page.older
+  }
+}
+
 /** Every page of a channel's messages after `after` (Board's `'0'` is the start), oldest first. */
 export async function* channelPages(port: BoardPort, channel: string, after: string) {
   for (let page = await port.readChannel(channel, { after }); page.messages.length > 0;
@@ -103,7 +127,7 @@ async function foldThread(port: BoardPort, rootId: string) {
 }
 
 /** `<owner>/<repo>` as GitHub names it, with its owner on the allowlist, ignoring case (§5). */
-const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
+export const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
   const owner = isGithubRepo(repo) ? repo.slice(0, repo.indexOf('/')).toLowerCase() : undefined
   return owner !== undefined && allowlist.some((entry) => entry.toLowerCase() === owner)
 }

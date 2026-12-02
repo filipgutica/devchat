@@ -33,11 +33,13 @@ type HostOptions = {
   scanLimit?: number
   /** Runs after each label change the bridge makes, as a crash right after it would. */
   afterLabel?: (change: Parameters<MemoryHandle['label']>[1]) => void
+  /** The host's local `HH:MM` from which the morning summary is due; none without it. */
+  summaryTime?: string
 }
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel }: HostOptions = {}) {
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -69,7 +71,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     return labelled
   }
   const bridgeBoard = { ...handle, thread, label }
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}) })
+  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}) })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -1043,4 +1045,69 @@ test('A read that shows the earlier envelope with a time it cannot parse, on a p
     deliveries: await bridge.deliveries([delivery]),
   }
   assert.deepEqual(actual, { accepted: 1, fwd: undefined, deliveries: { [delivery]: 'checking' } })
+})
+
+test('The summary timer writes one summary@<date> record a day from summaryTime on, sends its pointer, and sets fwd on it', async (t) => {
+  const host = await startHost(t, { summaryTime: '08:00' })
+  // Local times: the record's date and the timer both follow the host's clock.
+  host.clock.now = new Date(2026, 11, 2, 7, 59)
+  await host.bridge().run()
+  assert.deepEqual(await host.records(), [], 'nothing before the summary time')
+
+  host.clock.now = new Date(2026, 11, 2, 8, 0)
+  await host.bridge().run()
+  const first = await host.coordinatorThread('2026-12-02')
+  const nonce = (await host.records())[0]?.nonce ?? ''
+  assert.deepEqual(await host.records(), [{ rid: 'summary@2026-12-02', kind: 'summary', date: '2026-12-02', to: first, nonce, fwd: first }])
+  assert.equal((await host.handle.posted('out:summary@2026-12-02')).text, `Post the morning summary: devchat msg post --summary '<text>' --for summary@2026-12-02 --profile coordinator\n- state on 2026-12-02`, 'the record carries the state read when it was written')
+  assert.deepEqual(host.delivered(first), ['summary@2026-12-02'])
+  const envelope = host.fake.messages(first).at(-1)?.text.split('\n') ?? []
+  assert.deepEqual(envelope.slice(0, 2), ['[devchat delivery] id=summary@2026-12-02', 'Check it first: devchat msg verify summary@2026-12-02 --profile coordinator'])
+
+  host.clock.now = new Date(2026, 11, 2, 23, 59)
+  await host.bridge().run()
+  assert.equal(host.fake.accepted.send, 1, 'one a day')
+
+  host.clock.now = new Date(2026, 11, 3, 9, 30)
+  await host.bridge().run()
+  const second = await host.coordinatorThread('2026-12-03')
+  assert.deepEqual((await host.records()).map(({ rid, fwd }) => [rid, fwd]), [['summary@2026-12-02', first], ['summary@2026-12-03', second]])
+  assert.equal(host.fake.accepted.send, 2)
+})
+
+test('A summary send whose answer was lost is held, then marked when T3 shows it, never sent twice; a definite failure sends again next run', async (t) => {
+  const host = await startHost(t, { summaryTime: '08:00' })
+  host.clock.now = new Date(2026, 11, 2, 8, 0)
+  const to = await host.coordinatorThread('2026-12-02')
+  host.fake.failNext({ kind: 'lost' })
+  await host.bridge().run()
+  assert.equal((await host.records())[0]?.fwd, undefined)
+  // A re-approval: T3 no longer dedupes the delivery ID, so only the read keeps it from going twice.
+  host.fake.changeNamespace()
+  await host.bridge().run()
+  assert.equal((await host.records())[0]?.fwd, to, 'the read finds the lost send')
+  assert.equal(host.fake.accepted.send, 1)
+  assert.deepEqual(host.delivered(to), ['summary@2026-12-02'])
+
+  host.clock.now = new Date(2026, 11, 3, 8, 0)
+  const next = await host.coordinatorThread('2026-12-03')
+  host.fake.failNext({ kind: 'definite' })
+  await host.bridge().run()
+  assert.equal(host.fake.accepted.send, 1)
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(next), ['summary@2026-12-03'])
+  assert.equal((await host.records()).length, 2, 'no second record')
+})
+
+test('A day without the summary sends none late, and its unsettled try is dropped', async (t) => {
+  const host = await startHost(t, { summaryTime: '08:00' })
+  host.clock.now = new Date(2026, 11, 2, 8, 0)
+  await host.coordinatorThread('2026-12-02')
+  host.fake.failNext({ kind: 'timeout' })
+  await host.bridge().run()
+  host.clock.now = new Date(2026, 11, 3, 7, 0)
+  await host.bridge().run()
+  assert.deepEqual(JSON.parse(await readFile(host.stateFile, 'utf8')).attempts, {})
+  assert.equal(host.fake.accepted.send, 0)
+  assert.deepEqual((await host.records()).map(({ rid }) => rid), ['summary@2026-12-02'])
 })
