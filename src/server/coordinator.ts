@@ -106,31 +106,18 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
   }
 
   /**
-   * The records in `out` the bridge wrote on the host's date `cutoff` or later, a page at a time.
-   * Board lists a channel's threads newest first, by their last post, and a record gets no replies,
-   * so the read stops after the first page that reaches a record dated before `cutoff`.
-   */
-  async function recordsSince(port: BoardPort, cutoff: string) {
-    const records: MessageView[] = []
-    for (let before: string | undefined; ;) {
-      const page = await port.threads({ channel: channels.out, limit: 500, ...(before ? { before } : {}) })
-      const messages = page.threads.map(({ message }) => message)
-      records.push(...messages.filter(({ deleted, labels }) => !deleted && labels.date !== undefined && labels.date >= cutoff))
-      if (!page.older || messages.some(({ labels }) => labels.date !== undefined && labels.date < cutoff)) return records
-      before = page.older
-    }
-  }
-
-  /**
    * The deliveries of the user's posts that T3 took (`fwd` on the post) and that have no ack, from
    * more than a day ago and the last `noAckDays` days by the record's `date`: a record with no
    * `done` and no `undeliverable`, newest first, by rid. A record off the allowlist, one whose post
    * or root the user deleted, and one whose root the user resolved (`status=done` or `dropped`) are
-   * left out.
+   * left out. One label filter reads the records dated from `noAckDays` days ago through today,
+   * every page of them, so the read does not depend on the order Board lists `out` in.
    */
   async function noAck(port: BoardPort) {
+    const today = now()
+    const dates = Array.from({ length: noAckDays + 1 }, (_, back) => localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - back)))
     const found: MessageView[] = []
-    for (const record of await recordsSince(port, localDate(new Date(now().getTime() - noAckDays * day)))) {
+    for (const { message: record } of await allThreads(port, { channel: channels.out, label: [`date=${dates.join('|')}`] })) {
       const { rid, kind, done, undeliverable, src, root, repo, dest } = record.labels
       if (rid === undefined || kind === 'summary' || done !== undefined || undeliverable !== undefined) continue
       if (now().getTime() - Date.parse(record.createdAt) <= day) continue

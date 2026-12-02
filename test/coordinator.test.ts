@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test'
 import { board, type Board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
 import { brief, briefRules, summaryState, type BriefItem } from '../src/server/brief.ts'
-import { createBridge } from '../src/server/bridge.ts'
+import { createBridge, localDate } from '../src/server/bridge.ts'
 import { createCoordinator } from '../src/server/coordinator.ts'
 import { T3Error, type T3Message } from '../src/server/t3-port.ts'
 import { createStateWriter } from '../src/server/writer.ts'
@@ -944,14 +944,14 @@ test('The summary state lists deliveries with no ack from the last 7 days only, 
     'nine days is older than the window, and a resolved message clears its entry')
 })
 
-test('The summary state reads `out` back only to the 7-day cutoff, not to its start', async (t) => {
+test('The summary state reads only the `out` records dated in its 7-day window, by one label filter', async (t) => {
   const host = await startHost(t)
   // More old records than one page holds, all from before the cutoff.
   for (let n = 0; n < 501; n += 1) {
     const { channel, ...record } = deliveryRecord({ id: `old-${n}`, kind: 'order', src: `old-${n}`, root: `old-${n}`, date: '2026-11-01', to: 'thread-1', nonce: '0123456789abcdef0123456789abcdef' })
     await host.owner.post(channel, record)
   }
-  const reads: { channel?: string | undefined; before?: string | undefined }[] = []
+  const reads: { channel?: string | undefined; before?: string | undefined; label?: unknown }[] = []
   const coordinator = createCoordinator({
     t3: host.fake.port,
     stateFile: join(tmpdir(), 'devchat-coordinator-unused.json'),
@@ -963,8 +963,34 @@ test('The summary state reads `out` back only to the 7-day cutoff, not to its st
 
   assert.deepEqual(noAckLines(state), [])
   const outReads = reads.filter(({ channel }) => channel === 'out')
-  assert.equal(outReads.length, 1, 'one page of `out`, whose oldest record is past the cutoff')
+  assert.equal(outReads.length, 1, 'one page of `out`, which holds no record from the window')
   assert.equal(outReads[0]?.before, undefined)
+  assert.deepEqual(outReads[0]?.label, ['date=2026-12-02|2026-12-01|2026-11-30|2026-11-29|2026-11-28|2026-11-27|2026-11-26|2026-11-25'])
+})
+
+test('The summary state lists a delivery from day 3 past the first page of `out`, with an older record among the newest threads', async (t) => {
+  const host = await startHost(t)
+  // Board stamps posts with the real time; a record's `date` is the host's, which the clock sets.
+  const base = Date.now()
+  const at = (days: number) => { host.clock.now = new Date(base + days * day) }
+  const dated = (days: number) => localDate(new Date(base + days * day))
+  const nonce = '0123456789abcdef0123456789abcdef'
+  at(-3)
+  await firstEnable(host)
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Rerun the nightly import.', repo: 'example/project' })
+  await host.bridge().run()
+  // A full page of acked records from the window, all newer on the board than the delivery.
+  for (let n = 0; n < 500; n += 1) {
+    const { channel, ...record } = deliveryRecord({ id: `acked-${n}`, kind: 'order', src: `acked-${n}`, root: `acked-${n}`, date: dated(-2), to: 'thread-1', nonce })
+    await host.owner.post(channel, { ...record, labels: { ...record.labels, done: '1' } })
+  }
+  // A record dated before the window that Board lists among its newest threads, acked today: as a
+  // host date that lags Board's order would leave it, or a board that moves a thread on a label write.
+  const { channel, ...old } = deliveryRecord({ id: 'old-1', kind: 'order', src: 'old-1', root: 'old-1', date: dated(-20), to: 'thread-1', nonce })
+  await host.owner.label((await host.owner.post(channel, old)).id, { set: { done: '1' } })
+  at(2)
+
+  assert.deepEqual(noAckLines(await host.coordinator().summaryState(dated(2))), [`${noAckLine} 1 · ${ui(1)}`])
 })
 
 test('The summary state fits its limit with the deliveries with no ack, and names at most 10 of them', () => {
