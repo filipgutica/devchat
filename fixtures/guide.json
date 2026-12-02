@@ -240,6 +240,44 @@
         }
       },
       {
+        "name": "an explicit capture of an active inferred record adds its observation, then makes it explicit, act raised",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "active",
+          "act": "1",
+          "origin": "inferred"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "observe",
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "act": "2"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        }
+      },
+      {
+        "name": "an explicit capture of an active explicit record only adds its observation",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "active",
+          "act": "1",
+          "origin": "explicit"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "observe",
+          "activate": null
+        }
+      },
+      {
         "name": "a withdrawn record is refused, and the refusal names guide undo",
         "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",

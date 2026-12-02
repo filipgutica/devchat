@@ -133,17 +133,20 @@ const retiredStates: ReadonlySet<GuideState> = new Set(['superseded', 'withdrawn
 
 /**
  * What a capture does when a record already has its `rid`, as Field Guide does today. A candidate
- * or active record gains an observation (`promotedState` then decides an inferred capture's state);
- * an explicit capture of a candidate then makes it active and explicit by `explicitActivation`. A
+ * or active record gains an observation (`promotedState` then decides an inferred capture's state).
+ * Explicit means explicit on every path: an explicit capture of a candidate, or of an active record
+ * that is not yet explicit, then makes it active and explicit by `explicitActivation`. A
  * retired record stays retired (§6): a withdrawn one names `guide undo`, a superseded one names its
  * replacement, and an archived one returns to active only for an explicit capture, by `explicitActivation`.
  */
-export function recapture({ labels, explicit }: { labels: LifecycleLabels & { rid: string }; explicit: boolean }):
+export function recapture({ labels, explicit }: { labels: LifecycleLabels & { rid: string; origin?: string | undefined }; explicit: boolean }):
   | { outcome: 'observe'; activate: GuideLabelChange | null }
   | { outcome: 'reactivate'; change: GuideLabelChange }
   | { outcome: 'refused'; message: string } {
   const { rid, state } = labels
-  if (state === 'candidate' || state === 'active') return { outcome: 'observe', activate: explicit && state === 'candidate' ? explicitActivation(labels) : null }
+  if (state === 'candidate' || state === 'active') {
+    return { outcome: 'observe', activate: explicit && (state === 'candidate' || labels.origin !== 'explicit') ? explicitActivation(labels) : null }
+  }
   if (state === 'withdrawn') return { outcome: 'refused', message: `${rid} is withdrawn, and a capture does not restore it. To restore it: devchat guide undo ${rid}` }
   if (state === 'superseded') {
     return { outcome: 'refused', message: `${rid} is superseded by ${labels['superseded-by'] ?? 'another record'}, and a capture does not restore it` }
@@ -153,8 +156,8 @@ export function recapture({ labels, explicit }: { labels: LifecycleLabels & { ri
 }
 
 /**
- * The write when the user acts on an existing record: an explicit capture of a candidate or an
- * archived record, or a UI edit whose text reaches a record. It makes the record active and
+ * The write when the user acts on an existing record: an explicit capture of a candidate, an
+ * inferred active record, or an archived record, or a UI edit whose text reaches a record. It makes the record active and
  * `origin=explicit`, raises `act`, unsets `superseded-by`, and sets `extra`, on the condition of the
  * `state` and `act` read.
  */

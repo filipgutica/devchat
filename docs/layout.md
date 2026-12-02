@@ -140,12 +140,12 @@ Board 0.56.1 bounds every label, and these limits come from it: a key is 1 to 64
 
 | Existing `state` | Capture |
 | --- | --- |
-| `candidate`, `active` | Adds an observation; promotion decides an inferred capture's `state`. An explicit capture of a candidate then makes its explicit activation, below. |
+| `candidate`, `active` | Adds an observation; promotion decides an inferred capture's `state`. An explicit capture of a candidate, or of an active record that is not `origin=explicit`, then makes its explicit activation, below. |
 | `withdrawn` | Refused; the refusal names `devchat guide undo <rid>` |
 | `superseded` | Refused; the refusal names the `superseded-by` record |
 | `archived` | Refused, unless the capture is explicit: then the explicit activation below makes it active and explicit and raises `act` |
 
-**Explicit activation.** When the user acts on an existing record (an explicit capture of a candidate or an archived record, or a UI edit that reaches it), one write makes it active and explicit: `set` `state=active`, `origin=explicit`, `act=<act+1>`; `unset` `superseded-by` when set; `if` the `state` and `act` read. A UI edit also sets `edit`. An explicit capture of an active record only observes.
+**Explicit activation.** Explicit means explicit on every path. When the user acts on an existing record (an explicit capture of a candidate, an inferred active record, or an archived record, or a UI edit that reaches it), one write makes it active and explicit: `set` `state=active`, `origin=explicit`, `act=<act+1>`; `unset` `superseded-by` when set; `if` the `state` and `act` read. A UI edit also sets `edit`. An explicit capture of an active record that is already `origin=explicit` only observes.
 
 **UI edit** (`uiEdit`). An edit does not rewrite the edited record: the edited text becomes a record of its own, in the same channel and subject. Its `rid` is the one a capture of the edited text gets; `ui-<uuid>` is the request ID of the UI write, which the edit also stores as `edit` on each record it writes. The request carries the edited record's `act` as the user saw it. The edit is explicit. In order, each write with `if` on the labels read:
 

@@ -34,7 +34,7 @@ const migratedRecord = z.discriminatedUnion('scope', [
   z.strictObject({ scope: z.literal('shared'), subject: z.string(), text: z.string() }),
   z.strictObject({ scope: z.literal('project'), repo: z.string(), subject: z.string(), text: z.string() }),
 ])
-const recaptureLabels = z.strictObject({ rid: z.string(), state, act: z.string().optional(), 'superseded-by': z.string().optional() })
+const recaptureLabels = z.strictObject({ rid: z.string(), state, act: z.string().optional(), origin: z.enum(['explicit', 'inferred']).optional(), 'superseded-by': z.string().optional() })
 const recaptureResult = z.discriminatedUnion('outcome', [
   // An observation, then, for an explicit capture of a candidate, its explicit activation.
   z.strictObject({ outcome: z.literal('observe'), activate: change.nullable() }),
@@ -224,9 +224,12 @@ for (const c of fixture.capture.recapture) {
   test(`guide.json recapture: ${c.name}`, () => assert.deepEqual(recapture(c), c.result))
 }
 
-test('guide.json recapture: an explicit capture of a candidate activates it as explicit, an inferred one only observes', () => {
-  const candidate = fixture.capture.recapture.filter(({ labels }) => labels.state === 'candidate')
-  assert.deepEqual(candidate.map(({ explicit, result }) => [explicit, result.outcome === 'observe' && result.activate !== null]).sort(), [[false, false], [true, true]])
+test('guide.json recapture: explicit means explicit on every path, so an explicit capture activates a candidate or an inferred active record', () => {
+  const activates = (state: string) => fixture.capture.recapture.filter((c) => c.labels.state === state)
+    .map(({ explicit, labels, result }) => [explicit, labels.origin ?? null, result.outcome === 'observe' && result.activate !== null])
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+  assert.deepEqual(activates('candidate'), [[false, null, false], [true, null, true]])
+  assert.deepEqual(activates('active'), [[false, null, false], [true, 'explicit', false], [true, 'inferred', true]])
 })
 
 test('guide.json UI edits cover every target state, a stale request, other wording under the rid, and retries', () => {
