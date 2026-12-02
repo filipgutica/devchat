@@ -88,7 +88,9 @@ async function startStub(t: TestContext) {
         assert.equal(args.view, 'messages')
         const { messages } = await fake.port.read({ threadId, limit: Number(args.limit), ...(args.beforePosition === undefined ? {} : { beforePosition: Number(args.beforePosition) }) })
         return {
-          thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: false, earlierPosition: null,
+          thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: false,
+          // Null once the page reaches the thread's first message, as T3 answers.
+          earlierPosition: messages[0] === undefined || messages[0].position === stub.fake.messages(threadId)[0]?.position ? null : messages[0].position,
           items: messages.map(({ id, position, role, text, createdAt }) => ({
             itemId: id, position, visibility: 'local', sourceThreadId: threadId, runId: null, messageId: null, createdBy: role === 'user' ? 'user' : 'agent',
             creationSource: 'mcp', type: role === 'user' ? 'user_message' : 'assistant_message', status: 'completed', title: null, text, textTruncated: false, updatedAt: createdAt,

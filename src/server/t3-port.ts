@@ -27,8 +27,11 @@ export type T3Port = {
    * (P4 Q4), so the bridge never relies on it across a reconnect.
    */
   send(input: { threadId: string; message: string; clientRequestId: string }): Promise<{ messageId: string }>
-  /** Up to `limit` messages of a thread, oldest first: the newest ones, or with `beforePosition` the newest before it. */
-  read(input: { threadId: string; limit: number; beforePosition?: number }): Promise<{ messages: T3Message[] }>
+  /**
+   * Up to `limit` messages of a thread, oldest first: the newest ones, or with `beforePosition` the
+   * newest before it. `atStart` is true when T3 says nothing older is left (its `earlierPosition` is null).
+   */
+  read(input: { threadId: string; limit: number; beforePosition?: number }): Promise<{ messages: T3Message[]; atStart?: boolean }>
   status(): Promise<T3Status>
 }
 

@@ -138,6 +138,8 @@ const launched = z.object({ threadId: z.string().min(1) })
 const sent = z.object({ messageId: z.string().min(1) })
 const readPage = z.object({
   items: z.array(z.object({ itemId: z.string(), position: z.number().int(), type: z.string(), text: z.string().nullable(), textTruncated: z.boolean(), updatedAt: z.string() })),
+  /** Null when nothing is older than the page; missing from peers that only read forward. */
+  earlierPosition: z.number().int().nullable().optional(),
 })
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
@@ -285,7 +287,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, fe
       return { messageId }
     },
     async read({ threadId, limit, beforePosition }) {
-      const { items } = await tool(t3Tools.read, {
+      const { items, earlierPosition } = await tool(t3Tools.read, {
         threadId, view: 'messages', limit, maxCharsPerItem: 20_000, ...(beforePosition === undefined ? {} : { beforePosition }),
       }, readPage)
       const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt }): T3Message => {
@@ -294,7 +296,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, fe
         if (role === 'user' && (text === null || textTruncated)) throw uncertain('T3 cut a message in the thread, so the read proves nothing')
         return { id: itemId, position, role, text: text ?? '', createdAt: updatedAt }
       })
-      return { messages: messages.sort((a, b) => a.position - b.position) }
+      return { messages: messages.sort((a, b) => a.position - b.position), atStart: earlierPosition === null }
     },
     async status() {
       const token = await savedToken()
