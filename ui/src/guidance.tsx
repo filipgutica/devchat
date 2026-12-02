@@ -36,7 +36,7 @@ type GuidanceViewProps = {
  */
 export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceViewProps) {
   const [read, setRead] = useState<{ asked: string | null; value: GuideRead }>()
-  const [error, setError] = useState<{ asked: string | null; message: string; unlisted: boolean }>()
+  const [error, setError] = useState<{ asked: string | null; message: string; unlisted: boolean; unreachable: boolean }>()
   /** What a refused write says on its record, by rid, until the next write on it. */
   const [notices, setNotices] = useState<Record<string, string>>({})
   /** The record being edited, its draft, and its `act` when the edit began: a save holds on that, not on a later poll's. */
@@ -56,9 +56,11 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
       setRead({ asked: channel, value })
       setError(undefined)
     } catch (failed) {
-      if (run !== latest.current || failed instanceof Unreachable) return
+      if (run !== latest.current) return
+      // The records already read stay shown under the alert.
       const unlisted = failed instanceof ReadError && failed.status === 400
-      setError({ asked: channel, unlisted, message: failed instanceof Error ? failed.message : String(failed) })
+      const unreachable = failed instanceof Unreachable
+      setError({ asked: channel, unlisted, unreachable, message: failed instanceof Error ? failed.message : String(failed) })
     }
   }, [channel])
 
@@ -74,7 +76,8 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
   }, [focusRid, read])
 
   const shown = read?.asked === channel ? read.value : undefined
-  const failed = error?.asked === channel ? error : undefined
+  // While the whole page is offline, its notice says so; a failure of this read alone shows here.
+  const failed = error?.asked === channel && !(offline && error.unreachable) ? error : undefined
   const name = guideChannelName(shown?.channel ?? channel ?? 'guide/global')
 
   async function act(record: GuideRecord, write: Write, done: string) {
@@ -105,7 +108,8 @@ export function GuidanceView({ channel, offline, refreshed, onSaved }: GuidanceV
     // holds on the record the user has now been shown.
     const now = outcome.record
     if (now) {
-      if (write.kind === 'guide-edit') setEditing((open) => (open?.rid === rid ? { ...open, act: now.labels.act ?? null } : open))
+      // Only the edited record's own act: a conflict on the replacement carries that record instead.
+      if (write.kind === 'guide-edit' && now.labels.rid === rid) setEditing((open) => (open?.rid === rid ? { ...open, act: now.labels.act ?? null } : open))
       await load()
     }
   }
@@ -221,7 +225,7 @@ function GuideItem({ record, offline, busy, notice, editing, onDraft, onEdit, on
       </p>
       {notice && <div className="alert warning" role="status"><Icon name="alert" /><p>{notice}</p></div>}
       {editing !== null ? (
-        <EditForm rid={rid} text={editing} disabled={disabled} onDraft={onDraft} onCancel={onCancel} onSave={onSave} />
+        <EditForm rid={rid} text={editing} disabled={disabled} saving={busy} onDraft={onDraft} onCancel={onCancel} onSave={onSave} />
       ) : (
         <div className="guide-actions">
           {isCurrent(record) && (
@@ -241,8 +245,10 @@ function GuideItem({ record, offline, busy, notice, editing, onDraft, onEdit, on
 }
 
 /** The edit field: the record's text, a count against the 400-character limit, Save, and Cancel. */
-function EditForm({ rid, text, disabled, onDraft, onCancel, onSave }: {
+function EditForm({ rid, text, disabled, saving, onDraft, onCancel, onSave }: {
   rid: string; text: string; disabled: boolean
+  /** While Save is in flight the field is read-only, so no keystroke lands in a draft the save then closes. */
+  saving: boolean
   onDraft: (text: string) => void; onCancel: () => void; onSave: (text: string) => Promise<void>
 }) {
   const field = useRef<HTMLTextAreaElement>(null)
@@ -271,7 +277,7 @@ function EditForm({ rid, text, disabled, onDraft, onCancel, onSave }: {
     <form className="guide-edit" onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel() }}>
       <div data-slot="field">
         <label data-slot="field-label" htmlFor={id}>Edit guidance</label>
-        <textarea ref={field} id={id} data-slot="textarea" value={text} onChange={(event) => onDraft(event.target.value)}
+        <textarea ref={field} id={id} data-slot="textarea" value={text} readOnly={saving} onChange={(event) => onDraft(event.target.value)}
           aria-describedby={`${id}-note ${id}-count`} aria-invalid={problem ? true : undefined} />
         <p data-slot="field-description" id={`${id}-note`}>Saving keeps this wording as replaced and adds yours as a new record.</p>
         {problem
