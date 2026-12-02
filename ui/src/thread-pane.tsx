@@ -5,6 +5,7 @@ import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, ty
 import { Composer, type Question } from './composer.tsx'
 import { byOf, channelName, replyCount } from './format.ts'
 import { Icon } from './icons.tsx'
+import { MessageMarkdown } from './markdown.tsx'
 import { MessageRow, MessageStream, type RowStatus } from './message.tsx'
 import { ThreadRefs } from './refs.tsx'
 
@@ -36,8 +37,8 @@ function replyStatus(reply: Message, root: Message): RowStatus | undefined {
   const kind = reply.labels.kind
   if (kind === 'done') return { kind: 'resolved' }
   if (kind === 'drop') return { kind: 'dropped' }
-  if (kind === 'ask' && root.labels.ask === 'open' && root.labels.turn === reply.labels.rid) {
-    return reply.labels.block === '1' ? { kind: 'blocked' } : { kind: 'asks' }
+  if (kind === 'ask' && reply.labels.block === '1' && root.labels.ask === 'open' && root.labels.turn === reply.labels.rid) {
+    return { kind: 'blocked' }
   }
   return undefined
 }
@@ -153,7 +154,7 @@ export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSav
         {/* On a phone the thread replaces the list, so Back takes the place of Close. */}
         <Button className="pane-back" data-variant="ghost" data-size="sm" onClick={onClose}>Back</Button>
         <h4 id={headingId} ref={heading} tabIndex={-1}>
-          Thread <span>{root ? `${channelName(labels.repo, repos)} · ${root.channel === 'work' ? 'Work item' : 'Todo'}` : ''}</span>
+          Thread <span>{root ? `${channelName(labels.repo, repos)} · ${root.channel === 'work' ? 'Work item' : root.channel === 'msg' ? 'Message' : 'Todo'}` : ''}</span>
         </h4>
         {root && <StateBadge labels={labels} />}
         {root && !resolved && (
@@ -187,7 +188,7 @@ export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSav
         {root && (
           <>
             <ol className="stream" aria-label="Thread root">
-              <MessageRow by={byOf(root)} at={root.createdAt}><p>{root.text}</p><ThreadRefs root={root} /></MessageRow>
+              <MessageRow by={byOf(root)} at={root.createdAt}><MessageMarkdown text={root.text} /><ThreadRefs root={root} /></MessageRow>
             </ol>
             <p className="reply-count">{replies.length === 0 ? 'No replies' : replyCount(replies.length)}</p>
             <MessageStream label="Replies" since={root.createdAt} items={replies.map((reply) => {
@@ -198,7 +199,7 @@ export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSav
                 row: (cont: boolean) => (
                   <MessageRow key={reply.id} by={byOf(reply)} at={reply.createdAt} cont={cont} status={status}>
                     {/* A resolution posted from a button has no body. */}
-                    {!resolution && <p>{reply.text}</p>}
+                    {!resolution && <MessageMarkdown text={reply.text} />}
                   </MessageRow>
                 ),
               }
@@ -206,7 +207,7 @@ export function ThreadPane({ rid, thread, readAt, repos, offline, onClose, onSav
           </>
         )}
       </div>
-      {thread?.root.channel === 'work' && (
+      {thread && (thread.root.channel === 'work' || thread.root.channel === 'msg') && (
         <Composer storeKey={`thread:${rid}`} {...composerWording(thread)} offline={offline} onSaved={() => onSaved('Saved to the board')}
           toDraft={(text, re) => ({ kind: 'answer', root: rid, text, ...(re ? { re } : {}) })} />
       )}

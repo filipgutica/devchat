@@ -1,7 +1,7 @@
-import { Input } from '@ui-sdk/react/input'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { read, readChannel, readThread, Unreachable, type NeedsYou, type Thread, type ThreadSummary } from './api.ts'
-import { authorName, byOf, channelName, clock } from './format.ts'
+import { authorName, byOf, clock } from './format.ts'
+import { AppNavigation } from './app-navigation.tsx'
 import { Icon, IconSprite } from './icons.tsx'
 import { stamp } from './composer-store.ts'
 import { AuthorsInView } from './message.tsx'
@@ -38,7 +38,6 @@ export function App() {
   const [readError, setReadError] = useState<string | null>(null)
   const [loadedAt, setLoadedAt] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState('')
-  const [query, setQuery] = useState(route.view.kind === 'search' ? route.view.q : '')
   const routeRef = useRef(route)
   routeRef.current = route
   const latest = useRef(0)
@@ -144,17 +143,9 @@ export function App() {
     return () => document.removeEventListener('click', onClick)
   }, [])
 
-  function onSearch(event: FormEvent) {
-    event.preventDefault()
-    const q = query.trim()
-    if (q) navigate({ view: { kind: 'search', q }, thread: null })
-  }
-
   const { view } = route
   const threads = list?.key === viewKey(view) ? list.threads ?? undefined : undefined
   const shared = { route, repos, navigate }
-  const channelRoute = (repo: string | null): Route => ({ view: { kind: 'channel', repo, tab: view.kind === 'channel' ? view.tab : 'todos', resolved: false }, thread: null })
-  const isChannel = (repo: string | null) => view.kind === 'channel' && view.repo === repo
   const waiting = needsYou?.open.length ?? 0
   const summaries = [...(needsYou?.open ?? []), ...(needsYou?.answered ?? []), ...(threads ?? [])]
   const posts = [...summaries.flatMap(({ message, last, turn }) => [message, last, turn]), ...(thread ? [thread.value?.root, ...(thread.value?.replies ?? [])] : [])]
@@ -176,26 +167,9 @@ export function App() {
             )}
             {readError && !offline && <div className="alert danger" role="alert"><Icon name="alert" /><p>{readError}</p></div>}
           </div>
-          <aside className="sidebar" aria-label="devchat">
-            <p className="app-name">devchat</p>
-            <form role="search" className="search" onSubmit={onSearch}>
-              <Icon name="search" />
-              <Input type="search" data-size="sm" aria-label="Search todos and work" placeholder="Search" value={query} onChange={(event) => setQuery(event.target.value)} />
-            </form>
-            <nav className="navlist" aria-label="Views">
-              <a href={routeHref({ view: { kind: 'needs-you' }, thread: null })} aria-current={view.kind === 'needs-you' ? 'page' : undefined}>
-                Needs you{waiting > 0 && <span className="count">{waiting}</span>}
-              </a>
-            </nav>
-            <nav className="navlist" aria-label="Channels">
-              <span className="group-label">Channels</span>
-              {[null, ...repos].map((repo) => (
-                <a key={repo ?? '#global'} href={routeHref(channelRoute(repo))} aria-current={isChannel(repo) ? 'page' : undefined}>{channelName(repo, repos)}</a>
-              ))}
-            </nav>
-          </aside>
+          <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} />
           <main id="main" tabIndex={-1}>
-            {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} />}
+            {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
             {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
             {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
             {view.kind === 'not-found' && <NotFoundView />}

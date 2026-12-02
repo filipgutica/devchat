@@ -1,12 +1,12 @@
-import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { AnswerActions, openQuestion, yesButtonId } from './answer-actions.tsx'
 import type { NeedsYou, Tab, ThreadSummary } from './api.ts'
 import { Composer } from './composer.tsx'
 import { channelName } from './format.ts'
 import { MessageStream } from './message.tsx'
 import { routeHref, type Route, type View } from './route.ts'
-import { byTime, threadItem, type RowMode } from './rows.tsx'
+import { byTime, ChannelRow, threadItem, type RowMode } from './rows.tsx'
 
 type Shared = {
   route: Route
@@ -15,10 +15,11 @@ type Shared = {
 }
 
 /** The rows of a list of threads, each linking to its thread in this view. */
-function ThreadList({ label, threads, mode, route, repos }: Shared & { label: string; threads: ThreadSummary[]; mode: RowMode }) {
+function ThreadList({ label, threads, mode, route, repos, actions }: Shared & { label: string; threads: ThreadSummary[]; mode: RowMode; actions?: (summary: ThreadSummary, href: string) => ReactNode }) {
   const items = threads.map((summary) => {
     const rid = summary.message.labels.rid ?? ''
-    return threadItem({ summary, mode, repos, href: routeHref({ view: route.view, thread: rid }), current: route.thread === rid })
+    const href = routeHref({ view: route.view, thread: rid })
+    return threadItem({ summary, mode, repos, href, current: route.thread === rid, actions: actions?.(summary, href) })
   }).sort(byTime)
   return <MessageStream label={label} items={items} />
 }
@@ -27,21 +28,56 @@ function ThreadList({ label, threads, mode, route, repos }: Shared & { label: st
  * Needs you (§12): open questions and blocked items, then the threads the user answered, which wait
  * for an agent. Release 1 has no coordinator, so the empty state is plain text.
  */
-export function NeedsYouView({ data, ...shared }: Shared & { data: NeedsYou | undefined }) {
+export function NeedsYouView({ data, offline, onSaved, ...shared }: Shared & {
+  data: NeedsYou | undefined
+  offline: boolean
+  onSaved: (announcement: string) => Promise<void>
+}) {
+  const answeredSummary = useRef<HTMLElement>(null)
+  const [focusAfterAnswer, setFocusAfterAnswer] = useState<{ question: string; next: string[] } | null>(null)
+  const questions = (data?.open ?? []).flatMap((summary) => openQuestion(summary) ?? [])
+    .sort((a, b) => a.at.localeCompare(b.at))
+  const answered = data?.answered.length ?? 0
+
+  useLayoutEffect(() => {
+    if (!focusAfterAnswer || questions.some(({ rid }) => rid === focusAfterAnswer.question)) return
+    const next = focusAfterAnswer.next.find((rid) => questions.some((question) => question.rid === rid))
+    const button = next ? document.getElementById(yesButtonId(next)) : null
+    const destination = button ?? answeredSummary.current
+    destination?.focus()
+    setFocusAfterAnswer(null)
+  }, [focusAfterAnswer, questions])
+
+  function actions(summary: ThreadSummary, href: string) {
+    const question = openQuestion(summary)
+    const root = summary.message.labels.rid
+    if (!question || !root) return null
+    const { rid, text } = question
+    return (
+      <AnswerActions key={rid} root={root} question={rid} text={text} href={href}
+        nameQuestion={questions.length > 1} offline={offline} onAnswered={() => {
+          const index = questions.findIndex((question) => question.rid === rid)
+          const next = questions.slice(index + 1).map(({ rid }) => rid)
+          setFocusAfterAnswer({ question: rid, next })
+          void onSaved('Answered')
+        }} />
+    )
+  }
+
   return (
     <>
-      <header className="toolbar"><h1>Needs you</h1></header>
+      <header className="toolbar view-heading"><h1>Needs you</h1></header>
       <div className="view-body">
         {!data && <p className="quiet">Loading…</p>}
         {data && data.open.length === 0 && (
           <p className="quiet">Nothing needs you. An agent's question or blocked work item shows here.</p>
         )}
-        {data && data.open.length > 0 && <ThreadList {...shared} label="Needs you" threads={data.open} mode="needs-you" />}
-        {data && data.answered.length > 0 && (
-          <section className="list-section" aria-labelledby="answered-heading">
-            <h2 id="answered-heading">You answered</h2>
+        {data && data.open.length > 0 && <ThreadList {...shared} label="Needs you" threads={data.open} mode="needs-you" actions={actions} />}
+        {data && answered > 0 && (
+          <details className="answered">
+            <summary ref={answeredSummary}>You answered {answered} · waiting for {answered === 1 ? 'the agent' : 'the agents'}</summary>
             <ThreadList {...shared} label="You answered" threads={data.answered} mode="answered" />
-          </section>
+          </details>
         )}
       </div>
     </>
@@ -67,15 +103,34 @@ export function ChannelView({ view, threads, offline, onSaved, ...shared }: Chan
   const storeKey = `channel:${view.repo ?? ''}:${view.tab}`
   const setView = (change: Partial<typeof view>) => navigate({ view: { ...view, ...change }, thread: route.thread })
 
-  // A conversation reads from the bottom: show the newest items, next to the composer.
+  // Show the newest items next to the composer when the list changes.
   useLayoutEffect(() => {
     if (body.current) body.current.scrollTop = body.current.scrollHeight
   }, [threads?.length, view.tab, view.resolved])
 
 
-  const list = (tab: Tab) => tab !== view.tab ? null : !threads ? <p className="quiet">Loading…</p>
-    : threads.length === 0 ? <p className="quiet">No {view.resolved ? 'resolved' : 'open'} {tab === 'todos' ? 'todos' : 'work items'} in {name}.</p>
-    : <ThreadList {...shared} label={`${view.resolved ? 'Resolved' : 'Open'} ${tab === 'todos' ? 'todos' : 'work items'} in ${name}`} threads={threads} mode={view.resolved ? 'resolved' : 'channel'} />
+  const list = (tab: Tab) => {
+    if (tab !== view.tab) return null
+    const itemName = tab === 'todos' ? 'todos' : 'work items'
+    const state = view.resolved ? 'resolved' : 'open'
+    const resolvedHref = routeHref({ view: { ...view, resolved: !view.resolved }, thread: route.thread })
+    return (
+      <>
+        {!threads ? <p className="quiet">Loading…</p> : threads.length === 0
+          ? <p className="quiet">No {state} {itemName} in {name}.</p>
+          : (
+            <ul className="rows" aria-label={`${view.resolved ? 'Resolved' : 'Open'} ${itemName} in ${name}`}>
+              {threads.slice().sort((a, b) => a.message.createdAt.localeCompare(b.message.createdAt)).map((summary) => {
+                const rid = summary.message.labels.rid ?? ''
+                return <ChannelRow key={summary.message.id} summary={summary}
+                  href={routeHref({ view, thread: rid })} current={route.thread === rid} />
+              })}
+            </ul>
+          )}
+        <p className="row-more"><a href={resolvedHref}>{view.resolved ? 'Show open' : 'Show resolved'}</a></p>
+      </>
+    )
+  }
 
   return (
     <Tabs className="view" value={view.tab} onValueChange={(tab) => tab && setView({ tab: tab === 'work' ? 'work' : 'todos' })}>
@@ -86,10 +141,6 @@ export function ChannelView({ view, threads, offline, onSaved, ...shared }: Chan
           <TabsTab value="todos">Todos</TabsTab>
           <TabsTab value="work">Work</TabsTab>
         </TabsList>
-        <label data-slot="label" data-size="sm" className="toolbar-end">
-          <Switch checked={view.resolved} onCheckedChange={(checked) => setView({ resolved: checked === true })}><SwitchThumb /></Switch>
-          Show resolved
-        </label>
       </header>
       <div className="view-body" ref={body}>
         <TabsPanel value="todos">{list('todos')}</TabsPanel>
@@ -109,7 +160,7 @@ export function ChannelView({ view, threads, offline, onSaved, ...shared }: Chan
 export function NotFoundView() {
   return (
     <>
-      <header className="toolbar"><h1>Not found</h1></header>
+      <header className="toolbar view-heading"><h1>Not found</h1></header>
       <div className="view-body">
         <p className="quiet">This link doesn't name a devchat view. <a href={routeHref({ view: { kind: 'needs-you' }, thread: null })}>Go to Needs you</a></p>
       </div>
@@ -121,7 +172,7 @@ export function NotFoundView() {
 export function SearchView({ q, threads, ...shared }: Shared & { q: string; threads: ThreadSummary[] | undefined }) {
   return (
     <>
-      <header className="toolbar"><h1>Search</h1></header>
+      <header className="toolbar view-heading"><h1>Search</h1></header>
       <div className="view-body">
         {!q && <p className="quiet">Type in the search field to find todos and work items, resolved ones included.</p>}
         {q && !threads && <p className="quiet">Searching…</p>}

@@ -1,9 +1,11 @@
+import type { ReactNode } from 'react'
 import type { Message, ThreadSummary } from './api.ts'
-import { byOf, channelName, replyCount, title, when } from './format.ts'
+import { authorName, byOf, channelName, replyCount, title, when } from './format.ts'
+import { MessageMarkdown } from './markdown.tsx'
 import { MessageRow, type RowStatus, type StreamItem } from './message.tsx'
 
 /** How a list shows a thread: which post stands for it, and what its links line says. */
-export type RowMode = 'needs-you' | 'answered' | 'channel' | 'resolved' | 'search'
+export type RowMode = 'needs-you' | 'answered' | 'search'
 
 type ThreadItemOptions = {
   summary: ThreadSummary
@@ -12,6 +14,7 @@ type ThreadItemOptions = {
   /** The link that opens this thread in the pane, in the current view. */
   href: string
   current: boolean
+  actions?: ReactNode
 }
 
 const resolution = (last: Message | null) => (last && (last.labels.kind === 'done' || last.labels.kind === 'drop') ? last : null)
@@ -23,7 +26,7 @@ function rootStatus({ message, last }: ThreadSummary): RowStatus | undefined {
     const by = resolution(last)?.labels.by
     return { kind: status === 'done' ? 'resolved' : 'dropped', ...(by ? { by } : {}) }
   }
-  if (ask === 'open') return status === 'blocked' ? { kind: 'blocked' } : { kind: 'asks' }
+  if (ask === 'open' && status === 'blocked') return { kind: 'blocked' }
   return undefined
 }
 
@@ -31,11 +34,11 @@ function rootStatus({ message, last }: ThreadSummary): RowStatus | undefined {
  * One thread as a message row in a list. In Needs you the row is the post `turn` names: the agent's
  * question, or under "You answered" the user's answer; elsewhere it is the root.
  */
-export function threadItem({ summary, mode, repos, href, current }: ThreadItemOptions): StreamItem {
+export function threadItem({ summary, mode, repos, href, current, actions }: ThreadItemOptions): StreamItem {
   const { message: root, last, replies } = summary
   const shown = mode === 'needs-you' || mode === 'answered' ? summary.turn ?? root : root
   const status = mode === 'answered' ? undefined : rootStatus(summary)
-  const resolvedBy = mode === 'resolved' || mode === 'search' ? resolution(last) : null
+  const resolvedBy = mode === 'search' ? resolution(last) : null
   const linkText = shown === root ? replyCount(replies) : title(root.text)
   return {
     key: root.id,
@@ -44,15 +47,16 @@ export function threadItem({ summary, mode, repos, href, current }: ThreadItemOp
     status,
     row: (cont) => (
       <MessageRow key={root.id} by={byOf(shown)} at={shown.createdAt} cont={cont} current={current} status={status}>
-        <p>{shown.text}</p>
+        <MessageMarkdown text={shown.text} />
         <p className="msg-links">
-          <a href={href}>{linkText}</a>
-          {(mode === 'needs-you' || mode === 'answered' || mode === 'search') && <span>{channelName(root.labels.repo, repos)}</span>}
+          {!actions && <a href={href}>{linkText}</a>}
+          <span>{channelName(root.labels.repo, repos)}</span>
           {root.labels.ask === 'answered' && !resolvedBy && <span>Waiting for the agent</span>}
           {resolvedBy && (
             <span>{resolvedBy.labels.kind === 'done' ? 'Resolved' : 'Dropped'} <time dateTime={resolvedBy.createdAt}>{when(resolvedBy.createdAt)}</time></span>
           )}
         </p>
+        {actions}
       </MessageRow>
     ),
   }
@@ -60,3 +64,21 @@ export function threadItem({ summary, mode, repos, href, current }: ThreadItemOp
 
 /** Oldest first, as a conversation reads. */
 export const byTime = (a: StreamItem, b: StreamItem) => a.at.localeCompare(b.at)
+
+/** A channel list item opens its thread; its full text stays in the link even when it truncates. */
+export function ChannelRow({ summary, href, current }: Pick<ThreadItemOptions, 'summary' | 'href' | 'current'>) {
+  const { message: root, last } = summary
+  const status = rootStatus(summary)
+  const resolvedBy = resolution(last)
+  const at = resolvedBy?.createdAt ?? root.createdAt
+  const label = status?.kind === 'blocked' ? 'Blocked on you'
+    : status ? `${status.kind === 'resolved' ? 'Resolved' : 'Dropped'}${status.by ? ` by ${authorName(status.by)}` : ''}`
+    : root.labels.ask === 'answered' ? 'Waiting for the agent' : ''
+  return (
+    <li aria-current={current ? 'true' : undefined}>
+      {root.channel === 'todos' && status?.kind !== 'resolved' && status?.kind !== 'dropped' && <span className="row-check" aria-hidden="true" />}
+      <a className="row-text" href={href}>{root.text}</a>
+      <span className="row-meta">{label && `${label} · `}<time dateTime={at}>{when(at)}</time></span>
+    </li>
+  )
+}
