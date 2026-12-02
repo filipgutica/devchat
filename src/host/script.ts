@@ -245,7 +245,7 @@ chmod -R u+rwX,go+rX,go-w,ug-s "$STAGE/app"
 exec 3>&1
 SETTINGS=$("\${AS_DEVCHAT[@]}" ${node} "$STAGE/app/node_modules/@filipgutica/devchat/dist/host/cli.js" \\
   settings-merge --config ${configFile} --update ${shq(JSON.stringify(settings))} 2>&3) \\
-  || fail 'could not merge the settings: the installed package and app.json are unchanged'
+  || fail 'could not merge the settings: the installed package and app.json are unchanged (earlier steps may have created the account or replaced Node); rerun with complete flags'
 exec 3>&-
 if [ -d ${appDir} ] && diff -rq --no-dereference "$STAGE/app" ${appDir} >/dev/null \\
   && [ -z "$(find ${appDir} \\( ! -user root -o ! -group root -o -perm /022 -o ! -type f ! -type d \\) -print -quit)" ]; then
