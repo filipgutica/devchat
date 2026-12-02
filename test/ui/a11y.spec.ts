@@ -3,8 +3,14 @@ import { expect, open, test } from './fixtures.ts'
 
 const screens = [
   { name: 'Needs you', hash: '#/needs-you', ready: 'You answered' },
-  { name: 'a channel', hash: '#/repo/example/devchat?tab=work', ready: 'devchat: build the web UI' },
-  { name: 'the thread pane', hash: '#/repo/example/devchat?tab=work&thread=seed-work-1', ready: 'Should the composer keep a draft' },
+  { name: 'answered disclosure', hash: '#/needs-you', ready: 'You answered' },
+  { name: 'Todos', hash: '#/repo/example/devchat', ready: 'Write the release notes' },
+  { name: 'Work', hash: '#/repo/example/devchat?tab=work', ready: 'devchat: build the web UI' },
+  { name: 'resolved Work', hash: '#/repo/example/devchat?tab=work&resolved=1', ready: 'Add a local seed' },
+  { name: 'the thread pane with Markdown', hash: '#/repo/example/devchat?tab=work&thread=seed-work-1', ready: 'Local board checks' },
+  { name: 'search results', hash: '#/search?q=backup', ready: 'match “backup”' },
+  { name: 'not found', hash: '#/repo/example', ready: 'This link doesn' },
+  { name: 'navigation drawer', hash: '#/needs-you', ready: 'You answered' },
 ]
 
 for (const colorScheme of ['light', 'dark'] as const) {
@@ -13,12 +19,23 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme })
     for (const screen of screens) {
       for (const width of [390, 1280]) {
+        if (screen.name === 'navigation drawer' && width > 800) continue
         await page.setViewportSize({ width, height: 844 })
         await open(page, host, screen.hash)
         await expect(page.getByText(screen.ready).first()).toBeVisible()
+        if (screen.name === 'answered disclosure') {
+          const collapsed = page.locator('.answered:not([open]) > summary')
+          if (await collapsed.isVisible()) await collapsed.click()
+          await expect(page.getByRole('list', { name: 'You answered' })).toBeVisible()
+        }
+        if (screen.name === 'navigation drawer') {
+          await page.getByRole('button', { name: 'Menu', exact: true }).click()
+          await expect(page.getByRole('dialog', { name: 'devchat' })).toBeVisible()
+        }
         const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']).analyze()
         expect(violations.map(({ id, nodes }) => `${screen.name} at ${width}px: ${id} ${nodes.map((node) => node.target.join(' ')).join(', ')}`)).toEqual([])
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${screen.name} at ${width}px`).toBe(true)
+        if (screen.name === 'navigation drawer') await page.keyboard.press('Escape')
       }
     }
   })
@@ -29,7 +46,7 @@ test('The keyboard reaches every control in order, each with a visible focus rin
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-1')
   await expect(page.getByText('Should the composer keep a draft').first()).toBeVisible()
   // desktop-claude and desktop-codex would both be "DC": each takes its last part's first two letters.
-  const avatar = (author: string) => page.locator('main li.msg', { has: page.locator('.author', { hasText: author }) }).locator('.avatar')
+  const avatar = (author: string) => page.locator('.thread-pane li.msg', { has: page.locator('.author', { hasText: author }) }).locator('.avatar').first()
   await expect(avatar('desktop-claude')).toHaveText('CL')
   await expect(avatar('desktop-codex')).toHaveText('CO')
   await page.locator('body').focus()
@@ -43,7 +60,9 @@ test('The keyboard reaches every control in order, each with a visible focus rin
       // Fields show focus by their accent edge and inset line (components.md); the composer draws it on
       // its box. Light fields have no shadow at rest, so a shadow there is the focus line.
       const field = element.matches('input, textarea') ? element.closest('.composer-box') ?? element : null
-      const ring = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0
+      // A stretched row link draws its ring on the row, so it outlines the whole target.
+      const outlined = element.matches('.row-text') && element.parentElement ? getComputedStyle(element.parentElement) : style
+      const ring = outlined.outlineStyle !== 'none' && parseFloat(outlined.outlineWidth) > 0
       const edge = field ? getComputedStyle(field).boxShadow.includes('inset') : false
       const label = 'labels' in element && element.labels instanceof NodeList ? element.labels[0] : element.closest('label')
       const name = element.getAttribute('aria-label') ?? label?.textContent?.trim() ?? element.textContent?.trim() ?? ''
@@ -53,8 +72,8 @@ test('The keyboard reaches every control in order, each with a visible focus rin
     expect(focused.visible, `${focused.name} shows focus`).toBe(true)
     reached.push(focused.name)
   }
-  for (const control of ['a:Skip to content', 'input:Search todos and work', 'a:Needs you2', 'a:#global', 'a:#devchat', 'tab:Work', 'switch:Show resolved',
-    'textarea:New work item in #devchat', 'button:Send', 'separator:Resize thread panel', 'button:Resolve', 'button:Close thread', 'textarea:Answer desktop-claude']) {
+  for (const control of ['a:Skip to content', 'input:Search todos and work', 'a:Needs you2', 'a:#global', 'a:#devchat', 'tab:Work', 'a:Show resolved',
+    'textarea:New work item in #devchat', 'button:Send', 'separator:Resize thread panel', 'button:Resolve', 'button:Close thread', 'textarea:Answer desktop-claude', 'region:Table', 'a:release notes']) {
     expect(reached.some((name) => name.startsWith(control)), `${control} in ${reached.join(' | ')}`).toBe(true)
   }
 })
