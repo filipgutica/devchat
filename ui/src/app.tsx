@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, WrongHost, type DeliveryRead, type Message, type NeedsYou, type T3State, type Thread, type ThreadSummary } from './api.ts'
+import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, WrongHost, type DeliveryRead, type Message, type NeedsYou, type T3Info, type Thread, type ThreadSummary } from './api.ts'
 import { DeliveriesInView, isUserMessage } from './delivery.tsx'
 import { authorName, byOf, clock } from './format.ts'
 import { AppNavigation } from './app-navigation.tsx'
@@ -8,6 +8,7 @@ import { useKeyboardInset } from './keyboard-inset.ts'
 import { stamp } from './composer-store.ts'
 import { AuthorsInView } from './message.tsx'
 import { parseRoute, routeHref, type Route, type View } from './route.ts'
+import { T3Notice } from './t3-notice.tsx'
 import { ThreadPane } from './thread-pane.tsx'
 import { ChannelView, NeedsYouView, NotFoundView, SearchView } from './views.tsx'
 
@@ -65,7 +66,8 @@ export function App() {
   const [route, setRoute] = useState(() => parseRoute(location.hash))
   const [needsYou, setNeedsYou] = useState<NeedsYou>()
   const [repos, setRepos] = useState<string[]>([])
-  const [t3, setT3] = useState<T3State>('off')
+  const [t3Info, setT3Info] = useState<T3Info>({ state: 'off' })
+  const t3 = t3Info.state
   const [deliveryRead, setDeliveryRead] = useState<DeliveryRead>({ deliveries: {}, resends: {} })
   const [list, setList] = useState<{ key: string; threads: ThreadSummary[] | null }>()
   /** The open thread as last read, and the stamp of that read's finish. */
@@ -114,7 +116,7 @@ export function App() {
       if (states) setDeliveryRead(states)
       setNeedsYou(needs)
       setRepos(channels.repos)
-      setT3(coordinator)
+      setT3Info(coordinator)
       setList({ key: viewKey(asked.view), threads })
       if (!rid) setThread(undefined)
       setOffline(false)
@@ -225,6 +227,7 @@ export function App() {
               </div>
             )}
             {readError && !offline && !refused && <div className="alert danger" role="alert"><Icon name="alert" /><p>{readError.message}</p></div>}
+            {!refused && <T3Notice info={t3Info} offline={offline} onConnected={onSaved} />}
           </div>
           {/* At an address the host does not take, nothing loads and nothing can be written: the page says only that. */}
           {refused ? (

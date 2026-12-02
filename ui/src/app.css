@@ -148,3 +148,7 @@ main:focus { outline: none; }
   /* Back and the title share the first row; the state badge and Resolve wrap below them. */
   .pane-head h4 { flex-basis: 0; }
 }
+/* The T3 connection's notice (§13): the steps, then the code field and Connect on one line, wrapping when narrow. */
+.t3-notice .t3-steps { margin-top: var(--space-1); font-size: var(--text-sm); }
+.t3-connect { flex-wrap: wrap; align-items: center; }
+.t3-connect > [data-slot="input"] { flex: 1 1 12rem; max-width: 20rem; }

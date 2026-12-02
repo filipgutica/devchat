@@ -32,7 +32,8 @@ const stateText: Record<Exclude<DeliveryState, 'waiting'>, string> = {
   undeliverable: 'Not delivered: thread is gone',
   unconfirmed: 'Thread is gone; delivery could not be confirmed',
   'given-up': 'Stopped: T3 refused this send',
-  'given-up-unconfirmed': 'Stopped: T3 refused this send; delivery could not be confirmed',
+  // Stopped while an earlier try was unresolved: a refused resend, or a check that kept failing.
+  'given-up-unconfirmed': 'Stopped trying; delivery could not be confirmed',
 }
 
 /**
@@ -57,7 +58,7 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
 
 /**
  * The delivery line in a message's links line, with Send again for a held delivery and Stop trying
- * for one T3 refuses; nothing for a post the bridge never forwards.
+ * for one T3 refuses or one whose check keeps failing; nothing for a post the bridge never forwards.
  */
 export function Delivery({ message }: { message: Message }) {
   const deliveries = useContext(DeliveriesInView)
@@ -68,7 +69,7 @@ export function Delivery({ message }: { message: Message }) {
     <>
       <span className="delivery">{message.labels.fwd && <Icon name="check" />}{text}</span>
       {rid && text === stateText.uncertain && <SendAgain delivery={rid} />}
-      {rid && text === stateText.refused && <StopTrying delivery={rid} />}
+      {rid && (text === stateText.refused || text === stateText.checking) && <StopTrying delivery={rid} />}
     </>
   )
 }
@@ -107,7 +108,8 @@ function SendAgain({ delivery }: { delivery: string }) {
 }
 
 /**
- * Stop trying for a delivery T3 refuses: it can't be undone, so it asks once more. The request is
+ * Stop trying for a delivery T3 refuses, or whose Send again waits on a check that keeps failing: it
+ * can't be undone, so it asks once more. The request is
  * retried as the same one while its answer is unknown; stopping is final, so a retry says so.
  */
 function StopTrying({ delivery }: { delivery: string }) {

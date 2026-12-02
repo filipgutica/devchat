@@ -8,6 +8,7 @@ import { board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
 import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
+import { approvalCode, T3ConnectError } from '../src/server/t3-mcp.ts'
 import { T3Error } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { createPush, type PushSend } from '../src/server/push.ts'
@@ -31,9 +32,11 @@ type UiHostOptions = {
   ingestEvery?: number
   /**
    * A coordinator over an in-memory T3 (no real T3): each pass runs the bridge after the writer, and
-   * `/devchat.json` reports its state. `not-connected` fails every T3 call. Off when unset.
+   * `/devchat.json` reports its state. `not-connected` fails every T3 call, and `mode-denied` every
+   * call as a thread above the token's level does; `expiring` is connected with a token that ends in 2
+   * days. An approval code in the UI connects it again. Off when unset.
    */
-  t3?: 'connected' | 'not-connected'
+  t3?: T3Seed
   /**
    * Push on (§14), over a sender that only records each push: nothing reaches a push service. Each
    * pass then runs push after the writer, and the Needs you view offers Turn on notifications. Off when unset.
@@ -42,6 +45,9 @@ type UiHostOptions = {
   /** Where the board keeps its data; inside the repository by default, so nothing lands in a system temp folder. */
   directory?: string
 }
+
+export type T3Seed = 'connected' | 'not-connected' | 'mode-denied' | 'expiring'
+const day = 24 * 60 * 60 * 1000
 
 /** A reply no browser accepts: two different lengths for one body. */
 const brokenReply = 'HTTP/1.1 201 Created\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n'
@@ -71,18 +77,49 @@ export async function startUiHost({
   const writer = createStateWriter({ settings: { allowlist, machines: {} }, stateFile: join(stateDir, 'app-state.json') })
   // The coordinator: one T3 thread a day, as S2.2 will start it with the brief.
   const fake = createT3Fake()
-  if (t3 === 'not-connected') fake.failAll('not-connected')
+  /** What every T3 call fails with, until the UI connects again. */
+  let failing = t3 === 'not-connected' || t3 === 'mode-denied' ? t3 : null
+  fake.failAll(failing)
+  /** A thread the seed starts itself, as an earlier day's coordinator thread: T3 takes it whatever the bridge meets. */
+  const seedThread = async (title: string, clientRequestId: string) => {
+    fake.failAll(null)
+    try {
+      return (await fake.port.launch({ title, projectId: 'dev', model: 'dev', message: 'dev', clientRequestId })).threadId
+    } finally {
+      fake.failAll(failing)
+    }
+  }
+  /** When the seed's token ends: in 2 days when `expiring`, else in 20. */
+  let expiresAt = new Date(Date.now() + (t3 === 'expiring' ? 2 : 20) * day).toISOString()
   const coordinator = new Map<string, string>()
   /** The seed's stand-in for an older coordinator thread, which the seed then deletes or has refuse every send. */
   let goneThread: string | undefined
   /** Threads that stay readable but refuse every send, as a T3 thread whose permissions changed. */
   const refusing = new Set<string>()
+  /** Threads where every send and read times out, so a check of an earlier send never finishes. */
+  const stalled = new Set<string>()
   const t3Port: typeof fake.port = {
     ...fake.port,
     async send(input) {
       if (refusing.has(input.threadId)) throw new T3Error('permission denied for this thread', { kind: 'definite' })
+      if (stalled.has(input.threadId)) throw new T3Error('the send timed out', { kind: 'uncertain' })
       return fake.port.send(input)
     },
+    async read(input) {
+      if (stalled.has(input.threadId)) throw new T3Error('the read timed out', { kind: 'uncertain' })
+      return fake.port.read(input)
+    },
+    async status() {
+      return { ...await fake.port.status(), expiresAt }
+    },
+  }
+  /** The UI's approval: any well-formed code connects the in-memory T3 again, with a 30-day token. */
+  const connect = async (code: string) => {
+    if (!approvalCode.safeParse(code).success) throw new T3ConnectError('code')
+    failing = null
+    fake.failAll(null)
+    expiresAt = new Date(Date.now() + 30 * day).toISOString()
+    return { expiresAt }
   }
   /** Each push the app sent, by the subscription's endpoint, with its text. */
   const pushes: { endpoint: string; text: string }[] = []
@@ -97,7 +134,7 @@ export async function startUiHost({
     stateFile: bridgeStateFile,
     async coordinatorThread(date) {
       if (goneThread) return goneThread
-      const thread = coordinator.get(date) ?? (await fake.port.launch({ title: `devchat coordinator ${date}`, projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: `coordinator@${date}` })).threadId
+      const thread = coordinator.get(date) ?? await seedThread(`devchat coordinator ${date}`, `coordinator@${date}`)
       coordinator.set(date, thread)
       return thread
     },
@@ -132,7 +169,10 @@ export async function startUiHost({
   }
   const app = createApp({
     version: 'dev', shell, writerStats: writer.stats, push, ...(bridge ? { t3Status: bridge.status } : {}),
-    ui: { settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake, ...(bridge ? { bridge } : {}), loopbackAliases },
+    ui: {
+      settings: { login, host, httpsPort: frontPort }, guard: guard ? guardReason : undefined, writer, onWrite: wake, loopbackAliases,
+      ...(bridge ? { bridge, t3: { status: bridge.status, access: 'auto' as const, connect } } : {}),
+    },
   })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
@@ -205,7 +245,8 @@ export async function startUiHost({
      * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
      * one whose coordinator thread is gone, one T3 took whose thread then went before the bridge
      * could confirm it, one T3 refuses (paused, with Stop trying), one the user stopped trying, one
-     * whose send timed out (Delivery uncertain, with Send again), and the rest
+     * whose send timed out (Delivery uncertain, with Send again), one sent again whose check of the
+     * earlier send keeps timing out (checking, with Stop trying), and the rest
      * sent to the coordinator, one with its reply and one an answer in a work thread.
      */
     async seed() {
@@ -273,13 +314,16 @@ export async function startUiHost({
           text: 'Can someone pick up the sync timer todo? Ideally:\n- run every **5 minutes**\n- keep the outbox order' })
         await this.submit({ v: 1, by: 'coordinator', rid: 'seed-coord-1', kind: 'note', root: order, text: 'Started a thread in example/devchat on laptop. I’ll post here when it opens a PR.' })
         await pass()
+      }
+      // The delivery states need a bridge that reaches T3: with every call failing, messages only wait.
+      if (bridge && failing === null) {
         // A message for a coordinator thread that is deleted before the send: not delivered.
-        goneThread = (await fake.port.launch({ title: 'devchat coordinator, deleted', projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: 'coordinator@gone' })).threadId
+        goneThread = await seedThread('devchat coordinator, deleted', 'coordinator@gone')
         fake.removeThread(goneThread)
         await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000006', text: 'Check the disk usage on laptop.' })
         await pass()
         // A message T3 took, whose answer was lost, and whose thread went before a read confirmed it.
-        goneThread = (await fake.port.launch({ title: 'devchat coordinator, deleted later', projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: 'coordinator@unconfirmed' })).threadId
+        goneThread = await seedThread('devchat coordinator, deleted later', 'coordinator@unconfirmed')
         fake.failNext({ kind: 'lost' })
         await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000008', text: 'Restart the backup job on laptop.' })
         await pass()
@@ -292,13 +336,21 @@ export async function startUiHost({
         await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000007', text: 'Pause the nightly import until Monday.' })
         await pass()
         // Two messages for a thread that refuses every send: one stays paused, the user stopped trying the other.
-        goneThread = (await fake.port.launch({ title: 'devchat coordinator, refusing', projectId: 'dev', model: 'dev', message: 'dev', clientRequestId: 'coordinator@refusing' })).threadId
+        goneThread = await seedThread('devchat coordinator, refusing', 'coordinator@refusing')
         refusing.add(goneThread)
         await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000009', text: 'Rotate the deploy key on laptop.' })
         await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000010', text: 'Archive the old exports.' })
         await pass()
         goneThread = undefined
         await bridge.stop('ui-00000000-0000-4000-8000-000000000010', 'ui-00000000-0000-4000-8000-000000000011')
+        // A send that timed out, sent again by the user, whose thread's reads time out too: checking.
+        goneThread = await seedThread('devchat coordinator, stalled', 'coordinator@stalled')
+        stalled.add(goneThread)
+        await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000012', text: 'Renew the staging certificate.' })
+        await pass()
+        goneThread = undefined
+        await bridge.resend('ui-00000000-0000-4000-8000-000000000012', 'ui-00000000-0000-4000-8000-000000000013')
+        await pass()
       }
     },
     /** Lets the next UI write reach the app, and drops its answer. */
