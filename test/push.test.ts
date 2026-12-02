@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createECDH } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -592,6 +592,18 @@ test('A push.json that does not parse stops the app instead of making new keys, 
     })
   }
   assert.equal(await readFile(host.file, 'utf8'), stored.replace('"privateKey"', '"secretKey"'))
+})
+
+test('A push.json that others can read, or that is a symlink, stops the app with fixed text', async (t) => {
+  const host = await startHost(t)
+  await (await host.push()).subscribe(subscription(1))
+  const message = `${host.file} must be a regular file of mode 600, not a link: fix or remove it`
+  await chmod(host.file, 0o644)
+  await assert.rejects(host.push(), { message })
+  await chmod(host.file, 0o600)
+  await rename(host.file, `${host.file}.real`)
+  await symlink(`${host.file}.real`, host.file)
+  await assert.rejects(host.push(), { message })
 })
 
 test('A subscription in push.json that devchat no longer accepts is dropped with one log line, and the others still get pushes', async (t) => {

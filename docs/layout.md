@@ -255,7 +255,7 @@ The app's bridge forwards the user's messages to the coordinator. It runs after 
 
 ### Push
 
-With `push.enabled` in the host's settings, the app keeps `push.json` in its state directory, mode 600: a VAPID key pair, made on its first start with push on, and at most 20 subscriptions. The app writes it as a new file and renames it into place. It is host state, not part of the board contract:
+With `push.enabled` in the host's settings, the app keeps `push.json` in its state directory, mode 600: a VAPID key pair, made on its first start with push on, and at most 20 subscriptions. The app writes it as a new file and renames it into place. It reads it only as a regular file, not a symbolic link, that no one but its owner can read or write; any other `push.json` stops the app with fixed text. It is host state, not part of the board contract:
 
 ```json
 {

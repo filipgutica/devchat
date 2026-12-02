@@ -1,6 +1,7 @@
 import { board, BoardError, type Board } from '@vercel/board'
 import { createECDH } from 'node:crypto'
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, rename, rm, writeFile } from 'node:fs/promises'
 import { Agent, request } from 'node:https'
 import webPush from 'web-push'
 import { z } from 'zod'
@@ -142,12 +143,27 @@ const failure = (outcome: number | unknown) => typeof outcome === 'number' ? `st
   : outcome instanceof Error && 'code' in outcome && typeof outcome.code === 'string' ? outcome.code
     : outcome instanceof Error && outcome.name === 'TimeoutError' ? 'no answer in time' : 'no answer'
 
+/**
+ * `push.json`, or null when there is none. It holds the VAPID private key, so it must be a regular
+ * file only its owner can read or write; O_NOFOLLOW refuses a symlink, as `readShellFile` does. A
+ * refusal stops the app with fixed text.
+ */
 async function readStore(file: string): Promise<Store | null> {
   let text: string
+  const refused = new Error(`${file} must be a regular file of mode 600, not a link: fix or remove it`)
   try {
-    text = await readFile(file, 'utf8')
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      const stats = await handle.stat()
+      if (!stats.isFile() || (stats.mode & 0o077) !== 0) throw refused
+      text = await handle.readFile('utf8')
+    } finally {
+      await handle.close()
+    }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return null
+    if (code === 'ELOOP') throw refused
     throw error
   }
   // A file that does not parse stops the app: new keys would orphan every subscription. The error
