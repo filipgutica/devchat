@@ -11,27 +11,34 @@ import { channelPages, findOwn, readWholeThread, setLabelsUnlessDeleted, withDig
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
 const messageChannels = [channels.work, channels.msg] as const
 
+/** One send of a delivery: the time just before it, and the attempt key its envelope carries. */
+const trySchema = z.object({ at: z.iso.datetime(), key: attemptKey })
+type Try = z.infer<typeof trySchema>
+
 /**
  * The bridge's own state, beside the writer's: the `epoch` it ran under; a Board read cursor per
  * message channel up to which every post is settled or `pending`; the messages a definite failure
- * left to retry, in log order, with the Board ID of their root (`pending`); and each delivery it
- * sent without knowing T3's answer (`attempts`, by delivery ID, with the time just before the send
- * and the attempt key the envelope carries).
+ * left to retry, in log order, with the Board ID of their root (`pending`); and each delivery not
+ * settled after a send (`attempts`, by delivery ID), with every try whose fate T3 has not shown.
  */
 const bridgeStateSchema = z.object({
   epoch: z.string().nullable(),
   cursor: z.record(z.string(), z.string()),
   pending: z.array(z.object({ rid: z.string(), root: z.string() })).default([]),
   attempts: z.record(z.string(), z.object({
-    at: z.iso.datetime(),
-    key: attemptKey,
-    /** A run found the send's fate unknown: the bridge never sends it again on its own. */
+    /** The tries T3 may have taken, oldest first. Only a definite failure removes one. */
+    tries: z.array(trySchema),
+    /** A run found a send's fate unknown: the bridge never sends it again on its own. */
     held: z.literal(true).optional(),
-    /** The user asked to send it again (UI route, `resend`): the next run makes a new attempt. */
+    /** The user asked to send it again (UI route, `resend`): the next run sends a new try. */
     resend: z.literal(true).optional(),
   })),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
+type Attempt = BridgeState['attempts'][string]
+
+/** What one message came to in a run: `held` and `retry` keep the later messages of its thread waiting. */
+type Outcome = 'settled' | 'retry' | 'held'
 
 async function readBridgeState(file: string): Promise<BridgeState | null> {
   try {
@@ -113,19 +120,36 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   let status: T3Status = { state: 'not-connected' }
 
   /**
-   * Whether the record's `to` thread holds the envelope of this attempt: a message created at or
-   * after the attempt whose last line carries its key, reading back a page at a time to the
-   * attempt's time. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
+   * Whether the record's `to` thread holds the envelope of any of these tries: a message created at
+   * or after a try whose last line carries that try's key, reading back a page at a time to the
+   * oldest try. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
    */
-  async function sentSince(threadId: string, { at, key }: { at: string; key: string }) {
-    const since = Date.parse(at)
-    const line = attemptLine(key)
+  async function sentSince(threadId: string, tries: Try[]) {
+    const since = new Map(tries.map(({ at, key }) => [attemptLine(key), Date.parse(at)]))
+    const oldestTry = Math.min(...since.values())
+    const shows = ({ text, createdAt }: { text: string; createdAt: string }) => {
+      const at = since.get(text.split('\n').at(-1) ?? '')
+      return at !== undefined && Date.parse(createdAt) >= at
+    }
     for (let beforePosition: number | undefined; ;) {
       const { messages } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
-      if (messages.some(({ text, createdAt }) => Date.parse(createdAt) >= since && text.split('\n').at(-1) === line)) return true
+      if (messages.some(shows)) return true
       const oldest = messages[0]
-      if (!oldest || Date.parse(oldest.createdAt) < since) return false
+      if (!oldest || Date.parse(oldest.createdAt) < oldestTry) return false
       beforePosition = oldest.position
+    }
+  }
+
+  /**
+   * Whether T3 shows one of the tries: `found`, `absent`, `gone` when a read confirms the thread
+   * does not exist, or `unknown` when the read failed otherwise. A lost connection throws.
+   */
+  async function reconcile(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'gone' | 'unknown'> {
+    try {
+      return await sentSince(threadId, tries) ? 'found' : 'absent'
+    } catch (error) {
+      if (!(error instanceof T3Error) || error.state) throw error
+      return error.kind === 'definite' && await threadMissing(threadId) ? 'gone' : 'unknown'
     }
   }
 
@@ -175,31 +199,42 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
   }
 
   /**
-   * Forwards one post if it is a message not yet forwarded. `settled`: forwarded, not a message, or
-   * never deliverable. `retry`: a definite failure that a later run retries; later messages of its
-   * thread wait for it. A connection failure throws, so the run stops before the message.
+   * The message as its thread shows it now, if it can be delivered: the page a run read may predate
+   * a deletion. A message that is gone, whose root is gone, or whose bound question is no live
+   * question in its thread cannot pass `verify`.
    */
-  async function deliver(port: BoardPort, state: BridgeState, message: MessageView): Promise<'settled' | 'retry'> {
-    if (!isCandidate(message)) return 'settled'
-    const id = message.labels.rid ?? ''
-    // The thread as it is now: the page above may predate a deletion. A message that is gone, whose
-    // root is gone, or whose bound question is no live question in its thread cannot pass `verify`.
+  async function liveMessage(port: BoardPort, message: MessageView) {
+    if (!isCandidate(message)) return null
     const { root, replies } = await readWholeThread(port, message.re ?? message.id)
     const shown = message.re === null ? root : replies.find((reply) => reply.id === message.id)
     const asked = shown?.labels.re === undefined
       || replies.some((reply) => !reply.deleted && reply.labels.rid === shown.labels.re && reply.labels.kind === 'ask')
-    if (root.deleted || !shown || shown.deleted || shown.labels.fwd !== undefined || !asked) return 'settled'
-    const record = await recordFor(port, id, shown, root)
+    if (root.deleted || !shown || shown.deleted || shown.labels.fwd !== undefined || !asked) return null
+    return { shown, root, replies }
+  }
+
+  /**
+   * Forwards one post if it is a message not yet forwarded. `settled`: forwarded, not a message, or
+   * never deliverable. `held`: T3 may have a try, so the bridge sends nothing more on its own.
+   * `retry`: a definite failure that a later run retries. A connection failure throws, so the run
+   * stops before the message.
+   */
+  async function deliver(port: BoardPort, state: BridgeState, message: MessageView): Promise<Outcome> {
+    const live = await liveMessage(port, message)
+    if (!live) return 'settled'
+    const id = message.labels.rid ?? ''
+    const record = await recordFor(port, id, live.shown, live.root)
     if (!record) {
       console.error(`devchat: bridge: out:${id} is not a record the app can use; message ${id} is not forwarded`)
       return 'settled'
     }
     if (record.undeliverable) return 'settled'
     const { to } = record
+    const save = () => writeBridgeState(stateFile, state)
     const mark = async () => {
       await setLabelsUnlessDeleted(port, message.id, { set: { fwd: to } })
       delete state.attempts[id]
-      await writeBridgeState(stateFile, state)
+      await save()
       return 'settled' as const
     }
     // The record keeps its `to` and is never written again: only a read that confirms the thread is
@@ -207,57 +242,64 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     const gone = async () => {
       await port.setLabels(record.id, { set: { undeliverable: 'to-missing' } })
       delete state.attempts[id]
-      await writeBridgeState(stateFile, state)
+      await save()
       console.error(`devchat: bridge: the coordinator thread of out:${id} is gone; it is not delivered`)
       return 'settled' as const
     }
-    /** What a T3 failure other than a lost connection means for this message. */
-    const failed = async (error: unknown) => {
-      if (!(error instanceof T3Error) || error.state) throw error
-      if (error.kind === 'definite' && await threadMissing(to)) return gone()
-      console.error(`devchat: bridge: T3 ${error.kind === 'definite' ? 'refused' : 'did not answer'} out:${id}; retrying next run: ${error.message}`)
-      return 'retry' as const
-    }
-    const hold = async () => {
-      const attempt = state.attempts[id]
-      if (attempt && !attempt.held) {
-        attempt.held = true
-        await writeBridgeState(stateFile, state)
-        console.error(`devchat: bridge: out:${id} may have reached T3; it is held until T3 shows it or the user sends it again`)
-      }
-      return 'settled' as const
+    const hold = async (attempt: Attempt) => {
+      if (!attempt.held) console.error(`devchat: bridge: out:${id} may have reached T3; it is held until T3 shows it or the user sends it again`)
+      attempt.held = true
+      await save()
+      return 'held' as const
     }
 
-    // An earlier attempt whose fate is unknown: a lost answer, or a run that died after recording it.
-    // Only its key in the `to` thread marks it; otherwise it is held and never sent again on its
-    // own, since T3 may still show it later. Each run reads again; the user may send it again.
-    // A resend reads for the earlier key first too, so a send T3 shows by now is marked, not sent twice.
+    // Tries whose fate is unknown: a lost answer, or a run that died after recording one. Only a
+    // try's key in the `to` thread marks the delivery; otherwise it is held and never sent again on
+    // its own, since T3 may still show a try later. Each run reads again, before any send.
     const attempt = state.attempts[id]
-    if (attempt) {
-      let found: boolean
-      try {
-        found = await sentSince(to, attempt)
-      } catch (error) {
-        if (error instanceof T3Error && error.kind === 'definite' && !error.state && await threadMissing(to)) return gone()
-        if (!(error instanceof T3Error) || error.state) throw error
-        return hold()
-      }
-      if (found) return mark()
-      if (!attempt.resend) return hold()
+    if (attempt && attempt.tries.length > 0) {
+      const check = await reconcile(to, attempt.tries)
+      if (check === 'found') return mark()
+      if (check === 'gone') return gone()
+      if (check === 'unknown' || !attempt.resend) return hold(attempt)
     }
-    const key = randomBytes(16).toString('hex')
-    state.attempts[id] = { at: now().toISOString(), key }
+    return sendTry({ id, to, live, state, attempt: attempt ?? { tries: [] }, mark, gone, hold })
+  }
+
+  /**
+   * Sends one new try, recorded before the send. A lost answer holds the delivery. A definite
+   * failure removes only this try: with earlier tries still unresolved, or a resend the user asked
+   * for, the delivery stays held and the request stays queued; otherwise it is retried next run.
+   */
+  async function sendTry({ id, to, live, state, attempt, mark, gone, hold }: {
+    id: string; to: string; live: NonNullable<Awaited<ReturnType<typeof liveMessage>>>; state: BridgeState; attempt: Attempt
+    mark: () => Promise<Outcome>; gone: () => Promise<Outcome>; hold: (attempt: Attempt) => Promise<Outcome>
+  }): Promise<Outcome> {
+    const resent = attempt.resend === true
+    const sent: Try = { at: now().toISOString(), key: randomBytes(16).toString('hex') }
+    attempt.tries.push(sent)
+    delete attempt.resend
+    state.attempts[id] = attempt
     await writeBridgeState(stateFile, state)
     try {
-      await t3.send({ threadId: to, message: envelope({ id, key, message: shown, root, replies }), clientRequestId: id })
+      await t3.send({ threadId: to, message: envelope({ id, key: sent.key, message: live.shown, root: live.root, replies: live.replies }), clientRequestId: id })
     } catch (error) {
-      // A definite failure sent nothing; a lost answer is held, and later runs only read for it.
-      if (error instanceof T3Error && error.kind === 'uncertain') return hold()
-      if (error instanceof T3Error && error.kind === 'definite') {
-        delete state.attempts[id]
-        await writeBridgeState(stateFile, state)
+      if (!(error instanceof T3Error)) throw error
+      if (error.kind === 'uncertain') {
+        await hold(attempt)
+        if (error.state) throw error
+        return 'held'
       }
-      return failed(error)
+      // T3 certainly did not take this try: only it goes, also when the connection is lost.
+      attempt.tries = attempt.tries.filter((one) => one !== sent)
+      if (resent) attempt.resend = true
+      const unresolved = resent || attempt.tries.length > 0
+      if (!unresolved) delete state.attempts[id]
+      await writeBridgeState(stateFile, state)
+      if (error.state) throw error
+      if (await threadMissing(to)) return gone()
+      console.error(`devchat: bridge: T3 refused out:${id}; retrying next run: ${error.message}`)
+      return unresolved ? hold(attempt) : 'retry'
     }
     // A send that went through proves the connection; the status check's `expiresAt` still holds.
     if (status.state !== 'connected') status = { state: 'connected' }

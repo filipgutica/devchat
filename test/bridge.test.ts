@@ -523,3 +523,47 @@ test('A message whose first try failed before its record was written reads as wa
   await bridge.run()
   assert.equal((await host.posted(ui(1))).labels.fwd, await host.coordinatorThread('2026-12-02'))
 })
+
+test('A resend keeps every unresolved try: the original shown late is marked, and a definite failure of the resend keeps the original try', async (t) => {
+  /** Sends T3 has not shown yet, and how the next send fails. */
+  const late: string[] = []
+  let fail: 'lose' | 'refuse' | null = null
+  const host = await startHost(t, {
+    wrap: (port) => ({
+      ...port,
+      async send(input) {
+        if (fail === 'refuse') throw new T3Error('T3 refused the call', { kind: 'definite' })
+        if (fail !== 'lose') return port.send(input)
+        late.push(input.message)
+        throw new T3Error('timed out', { kind: 'uncertain' })
+      },
+    }),
+  })
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Both sends time out.' })
+  fail = 'lose'
+  await host.bridge().run()
+  assert.equal(await host.bridge().resend(ui(1)), 'resend')
+  await host.bridge().run()
+  assert.equal(late.length, 2, 'the original and the resend both timed out')
+  // T3 shows the original at last: its key still marks the delivery.
+  fail = null
+  host.fake.post(to, 'user', late[0] ?? '')
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(1))).labels.fwd, to)
+  assert.equal(host.fake.accepted.send, 0)
+
+  await host.write({ kind: 'msg', rid: ui(2), text: 'The resend is refused.' })
+  fail = 'lose'
+  await host.bridge().run()
+  assert.equal(await host.bridge().resend(ui(2)), 'resend')
+  fail = 'refuse'
+  await host.bridge().run()
+  // The refused resend sent nothing; the original try is still unresolved, so nothing is sent on its own.
+  fail = null
+  host.fake.post(to, 'user', late[2] ?? '')
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(2))).labels.fwd, to)
+  assert.equal(host.fake.accepted.send, 0, 'no second copy')
+})
