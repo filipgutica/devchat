@@ -815,7 +815,7 @@ const p256dh = (n: number) => {
 const subscription = (n: number, endpoint = `https://fcm.googleapis.com/fcm/send/device-${n}`) => ({
   endpoint,
   expirationTime: null,
-  keys: { p256dh: p256dh(n), auth: `a${String(n).padStart(21, 's')}` },
+  keys: { p256dh: p256dh(n), auth: Buffer.alloc(16, n).toString('base64url') },
 })
 
 test('Push subscriptions go through the write checks: each refusal stores nothing, and a 21st endpoint is refused', async (t) => {
@@ -850,6 +850,8 @@ test('Push subscriptions go through the write checks: each refusal stores nothin
     ['a key off the curve', subscribe({ ...one, keys: { ...one.keys, p256dh: `B${'k'.repeat(86)}` } }), 400],
     ['a compressed-point prefix', subscribe({ ...one, keys: { ...one.keys, p256dh: `A${one.keys.p256dh.slice(1)}` } }), 400],
     ['a padded secret', subscribe({ ...one, keys: { ...one.keys, auth: `${one.keys.auth}==` } }), 400],
+    // The last character carries 4 unused bits; any but zero spells the same 16 bytes another way.
+    ['a secret spelled another way', subscribe({ ...one, keys: { ...one.keys, auth: `${one.keys.auth.slice(0, 21)}${String.fromCharCode(one.keys.auth.charCodeAt(21) + 1)}` } }), 400],
     ['another field', subscribe({ ...one, extra: 1 }), 400],
     ['GET', host.call(path), 405],
     ['a DELETE from another origin', host.call(path, { method: 'DELETE', headers: { Origin: 'https://evil.example.test' }, body: { endpoint: one.endpoint } }), 403],

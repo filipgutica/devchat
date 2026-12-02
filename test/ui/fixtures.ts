@@ -71,7 +71,7 @@ export async function fakePushService(page: Page, host: UiHost, { permission = '
     const subscription = (key: number[]) => ({
       endpoint: 'https://fcm.googleapis.com/fcm/send/test-device',
       options: { applicationServerKey: new Uint8Array(key).buffer, userVisibleOnly: true },
-      toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', expirationTime: null, keys: { p256dh: 'BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM', auth: 's'.repeat(22) } }),
+      toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', expirationTime: null, keys: { p256dh: 'BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM', auth: `${'s'.repeat(21)}g` } }),
       unsubscribe: async () => {
         localStorage.removeItem(stored)
         return true

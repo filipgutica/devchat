@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createECDH } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
@@ -29,7 +29,7 @@ const p256dh = (n: number) => {
 const subscription = (n: number): PushSubscription => ({
   endpoint: `https://fcm.googleapis.com/fcm/send/device-${n}`,
   expirationTime: null,
-  keys: { p256dh: p256dh(n), auth: `a${String(n).padStart(21, 's')}` },
+  keys: { p256dh: p256dh(n), auth: Buffer.alloc(16, n).toString('base64url') },
 })
 
 type Sent = { endpoint: string; text: string }
@@ -598,12 +598,22 @@ test('A push.json that others can read, or that is a symlink, stops the app with
   const host = await startHost(t)
   await (await host.push()).subscribe(subscription(1))
   const message = `${host.file} must be a regular file of mode 600, not a link: fix or remove it`
-  await chmod(host.file, 0o644)
-  await assert.rejects(host.push(), { message })
+  for (const mode of [0o644, 0o400, 0o700]) {
+    await chmod(host.file, mode)
+    await assert.rejects(host.push(), { message }, mode.toString(8))
+  }
   await chmod(host.file, 0o600)
   await rename(host.file, `${host.file}.real`)
   await symlink(`${host.file}.real`, host.file)
   await assert.rejects(host.push(), { message })
+})
+
+test('A named pipe at push.json stops the app with fixed text instead of waiting for a writer', async (t) => {
+  const host = await startHost(t)
+  await (await host.push()).subscribe(subscription(1))
+  await rm(host.file)
+  execFileSync('mkfifo', ['-m', '600', host.file])
+  await assert.rejects(host.push(), { message: `${host.file} must be a regular file of mode 600, not a link: fix or remove it` })
 })
 
 test('A subscription in push.json that devchat no longer accepts is dropped with one log line, and the others still get pushes', async (t) => {

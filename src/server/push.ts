@@ -47,8 +47,13 @@ function pushEndpoint(raw: string) {
 }
 
 const endpoint = z.string().transform((raw, context) => pushEndpoint(raw) ?? (context.addIssue({ code: 'custom', message: 'not a push service endpoint devchat accepts' }), z.NEVER))
-/** Unpadded base64url of exactly `bytes` bytes, as a browser sends it. */
-const base64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`), `${bytes} bytes of base64url`)
+/**
+ * Unpadded base64url of exactly `bytes` bytes, in its one canonical spelling, as a browser sends it:
+ * another spelling of the same bytes would count as another key wherever keys are compared.
+ */
+const base64url = (bytes: number) => z.string()
+  .regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`), `${bytes} bytes of base64url`)
+  .refine((key) => Buffer.from(key, 'base64url').toString('base64url') === key, 'canonical base64url')
 
 /** An ECDH key pair to try points against: one not on P-256 fails every send's encryption. */
 const curve = createECDH('prime256v1')
@@ -152,10 +157,11 @@ async function readStore(file: string): Promise<Store | null> {
   let text: string
   const refused = new Error(`${file} must be a regular file of mode 600, not a link: fix or remove it`)
   try {
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+    // O_NONBLOCK: opening a named pipe with no writer would otherwise wait forever, before the type check.
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const stats = await handle.stat()
-      if (!stats.isFile() || (stats.mode & 0o077) !== 0) throw refused
+      if (!stats.isFile() || (stats.mode & 0o7777) !== 0o600) throw refused
       text = await handle.readFile('utf8')
     } finally {
       await handle.close()
