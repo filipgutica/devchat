@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { isGithubOwner } from '../shared/github.ts'
 import { labelValue } from '../shared/layout.ts'
 
 /** Fixed host layout: §5 and §8 of the spec. Nothing here comes from the user's home. */
@@ -42,6 +43,11 @@ const port = z.number().int().min(1).max(65_535)
  * `<owner>/<repo>` with its owner here, ignoring case. Empty refuses every repo.
  */
 const allowlist = z.array(z.string().regex(/^[A-Za-z0-9-]{1,39}$/, 'a GitHub owner such as octocat'))
+/**
+ * The owners install takes: only names GitHub gives, so no `a--b` that every repo check would then
+ * refuse. `app.json` keeps the looser rule above, so an earlier install's list still loads.
+ */
+const installAllowlist = z.array(z.string().refine(isGithubOwner, 'a GitHub owner such as octocat: letters, digits, and single inner hyphens'))
 /** Machine name to T3 environment ID: the app sets a work item's `env` label from it (§2). */
 const machines = z.record(labelValue, labelValue)
 
@@ -75,7 +81,7 @@ export const installSettingsSchema = z.object({
   httpsPort: port,
   boardPort: port,
   appPort: port,
-  allowlist: allowlist.optional(),
+  allowlist: installAllowlist.optional(),
   machines: machines.optional(),
   // A field each flag sets; install merges it into the installed block (`mergeSettings`).
   push: push.optional(),
