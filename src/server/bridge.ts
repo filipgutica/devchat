@@ -484,13 +484,21 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     for (const id of unrecorded) if (pending.has(id)) found[id] = 'waiting'
     if (left.size === 0 || status.state !== 'connected') return
     for (const channel of messageChannels) {
-      let seen = 0
-      scan: for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
-        for (const message of page.messages) {
-          if (left.size === 0 || ++seen > scanLimit) break scan
-          const id = message.labels.rid ?? ''
-          if (isCandidate(message) && left.delete(id)) found[id] = 'waiting'
-        }
+      for await (const message of pastCursor(port, channel, state.cursor[channel] ?? '0')) {
+        const id = message.labels.rid ?? ''
+        if (isCandidate(message) && left.delete(id)) found[id] = 'waiting'
+        if (left.size === 0) return
+      }
+    }
+  }
+
+  /** The first `scanLimit` posts of a channel after `cursor`, oldest first. */
+  async function* pastCursor(port: BoardPort, channel: string, cursor: string) {
+    let seen = 0
+    for await (const page of channelPages(port, channel, cursor)) {
+      for (const message of page.messages) {
+        if (++seen > scanLimit) return
+        yield message
       }
     }
   }
