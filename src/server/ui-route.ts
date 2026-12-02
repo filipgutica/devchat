@@ -22,7 +22,8 @@ export type UiRouteOptions = {
    * beside `127.0.0.1`, which the route takes at the same port, each with its own origin. A request
    * with any other `Host` is told these addresses, so the page can say which to open: loopback names
    * are no secret. The host app never sets it: there the one `Host` is the tailnet name, which a
-   * refusal must not tell a DNS-rebinding page.
+   * refusal must not tell a DNS-rebinding page. The route throws if it is set beside a host that is
+   * not loopback.
    */
   loopbackAliases?: readonly string[]
 }
@@ -194,6 +195,9 @@ async function readWrite(request: IncomingMessage, guard: Guard): Promise<{ writ
  * an attacker), and the client CLI holds no code that calls this route.
  */
 export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, loopbackAliases = [] }: UiRouteOptions) {
+  if (loopbackAliases.length > 0 && !['127.0.0.1', 'localhost'].includes(settings.host.toLowerCase())) {
+    throw new Error(`loopbackAliases need a loopback host, 127.0.0.1 or localhost, not ${settings.host}`)
+  }
   const port = settings.httpsPort === 443 ? '' : `:${settings.httpsPort}`
   /** The `Host` values the route takes: the one host, and in the dev host its loopback aliases too. */
   const authorities = [settings.host, ...loopbackAliases].map((name) => `${name.toLowerCase()}${port}`)

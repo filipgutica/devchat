@@ -143,6 +143,11 @@ export async function startUiHost({
   async function forward(req: IncomingMessage, res: ServerResponse) {
     // Unreachable: the connection drops, as it does when the host is down.
     if (!reachable) return void req.socket.destroy()
+    // Node keeps only the first of several Host lines, so forwarding would hide the others from the
+    // app's one-Host check: refuse here, before any Origin or Sec-Fetch-Site rewrite.
+    if (req.headersDistinct.host?.length !== 1) {
+      return void res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'wrong host' }))
+    }
     const isWrite = req.method === 'POST' && req.url === '/api/ui/posts'
     const chunks: Buffer[] = []
     for await (const chunk of req as AsyncIterable<Buffer>) chunks.push(chunk)

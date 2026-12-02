@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { request, type IncomingHttpHeaders } from 'node:http'
+import { connect } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -102,7 +103,7 @@ async function startHost(t: TestContext, {
   }
   /** The app's post for `rid` without its `digest`, which tests check on their own. */
   const posted = async (rid: string) => withoutDigest(await owner.posted(`app:${rid}`))
-  return { owner, writer, call, write, submit, messages, posted }
+  return { owner, writer, call, write, submit, messages, posted, port }
 }
 
 const agent = { v: 1, by: 'laptop-claude' } as const
@@ -176,6 +177,32 @@ test('The dev host takes 127.0.0.1 and localhost at its port, each with its own 
     assert.deepEqual(refused.json(), { error: 'wrong host', hosts: ['127.0.0.1:5180', 'localhost:5180'] }, name)
   }
   assert.equal((await host.messages('todos')).length, 2)
+})
+
+/** A raw HTTP/1.0 request with no `Host` line, which `node:http` cannot send; resolves to the status line and body. */
+function withoutHost(port: number, path: string) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1', () => socket.end(`GET ${path} HTTP/1.0\r\nTailscale-User-Login: user@example.com\r\n\r\n`))
+    let text = ''
+    socket.setEncoding('utf8').on('data', (chunk: string) => { text += chunk }).on('error', reject)
+      .on('end', () => resolve({ status: Number(text.split(' ')[1]), body: text.slice(text.indexOf('\r\n\r\n') + 4) }))
+  })
+}
+
+test('The route refuses a Host with a trailing dot, and a request with no Host, as a wrong host', async (t) => {
+  for (const [route, name] of [[await startHost(t), 'devchat.example.test.:8443'], [await startHost(t, { host: '127.0.0.1', httpsPort: 5180, loopbackAliases: ['localhost'] }), 'localhost.:5180']] as const) {
+    const refused = await route.call('/api/ui/needs-you', { headers: { Host: name } })
+    assert.equal(refused.status, 403, name)
+    assert.equal(refused.json<{ error: string }>().error, 'wrong host', name)
+    const bare = await withoutHost(route.port, '/api/ui/needs-you')
+    assert.equal(bare.status, 403, `no Host, beside ${name}`)
+    assert.equal((JSON.parse(bare.body) as { error: string }).error, 'wrong host')
+  }
+})
+
+test('The route will not take loopback aliases beside a host that is not loopback', async (t) => {
+  await assert.rejects(startHost(t, { loopbackAliases: ['localhost'] }), /loopback/)
+  await assert.rejects(startHost(t, { host: 'laptop.example.ts.net', httpsPort: 5180, loopbackAliases: ['localhost'] }), /loopback/)
 })
 
 test('A production route refuses localhost and does not say its own name when it refuses a Host', async (t) => {
