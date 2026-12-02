@@ -1290,9 +1290,6 @@ test('A retry of an edit that landed is stale once its replacement moved; while 
   await host.postRecord(channel, 'Run the full test suite before you open a pull request.', edit!.edited.labels)
   const body = { kind: 'guide-edit', rid: uiRid(), channel, target: edit!.edited.labels.rid, act: edit!.request.act, text: edit!.text }
   assert.equal((await host.write(body)).status, 201)
-  // The receipt names the replacement and the act this edit gave it.
-  const receipt = await host.owner.posted(`app:${body.rid}`)
-  assert.deepEqual([receipt.text, receipt.labels], [`Edited to ${b} at act 1.`, { kind: 'guide-edit' }])
   assert.equal((await host.write(body)).status, 200)
   // A retire, then an undo, leave B active at act 3: this edit's B at act 1 is no longer what the board shows.
   assert.equal((await host.write({ kind: 'guide-retire', channel, target: b, act: '1' })).status, 201)
@@ -1300,6 +1297,9 @@ test('A retry of an edit that landed is stale once its replacement moved; while 
   const retry = await host.write(body)
   assert.equal(retry.status, 409, JSON.stringify(retry.json()))
   assert.equal(retry.json<GuideWriteBody>().refused, 'stale')
+  // The receipt names the replacement and the act this edit gave it.
+  const receipt = await host.owner.posted(`app:${body.rid}`)
+  assert.deepEqual([receipt.text, receipt.labels], [`Edited to ${b} at act 1.`, { kind: 'guide-edit' }])
 })
 
 test('A retry of an edit that stopped after its receipt writes the edit, once', async (t) => {
