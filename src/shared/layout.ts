@@ -97,7 +97,9 @@ export const labelValue = z.string().min(1).max(256)
 // lone surrogate: anything else it refuses after the intent was accepted.
 /** Whether Board 0.56.1 stores `value` in a text or label: no NUL and no lone surrogate. */
 export const isStorable = (value: string) => !value.includes('\0') && !loneSurrogate.test(value)
-const text = z.string().max(10_000)
+/** The most characters Board 0.56.1 stores in a message text. */
+export const boardTextLimit = 10_000
+const text = z.string().max(boardTextLimit)
   .refine((value) => value.trim().length > 0, 'Post text is required')
   .refine(isStorable, 'Post text has no NUL and no lone surrogates')
 const base = {

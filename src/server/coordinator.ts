@@ -2,9 +2,10 @@ import { board, type Board, type MessageView } from '@vercel/board'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import type { Settings } from '../host/settings.ts'
-import { channels } from '../shared/layout.ts'
+import { deliveryText } from '../shared/delivery.ts'
+import { boardTextLimit, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
-import { brief, type BriefItem } from './brief.ts'
+import { brief, summaryState, type BriefItem } from './brief.ts'
 import type { T3Port } from './t3-port.ts'
 import { isAllowlisted } from './writer.ts'
 
@@ -82,9 +83,12 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     }
   }
 
-  /** What waits on the user and the open work quiet for 3 days, from root labels alone. */
+  /**
+   * What waits on the user, each with its root's text for the summary record only, and the open work
+   * quiet for 3 days, from root labels alone.
+   */
   async function todaysItems(port: BoardPort) {
-    const waiting = new Map<string, BriefItem>()
+    const waiting = new Map<string, { item: BriefItem; text: string }>()
     for (const channel of waitingChannels) {
       for (const label of ['ask=open', 'status=blocked']) {
         for (const thread of await allThreads(port, { channel, label: [label] })) {
@@ -92,7 +96,7 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
           // An answer the user gave since moves a blocked item off the user's list, as in Needs you.
           if (ask === 'answered' || waiting.has(thread.message.id)) continue
           const shown = item(thread, status === 'blocked' ? 'blocked' : 'question open')
-          if (shown) waiting.set(thread.message.id, shown)
+          if (shown) waiting.set(thread.message.id, { item: shown, text: thread.message.text })
         }
       }
     }
@@ -106,7 +110,7 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     }
     // The longest wait first, so a capped list keeps the oldest items.
     const byAge = (a: BriefItem, b: BriefItem) => b.days - a.days || a.rid.localeCompare(b.rid)
-    return { waiting: [...waiting.values()].sort(byAge), quiet: quiet.sort(byAge) }
+    return { waiting: [...waiting.values()].sort((a, b) => byAge(a.item, b.item)), quiet: quiet.sort(byAge) }
   }
 
   return {
@@ -119,11 +123,20 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
         title: `devchat coordinator ${date}`,
         projectId,
         model,
-        message: brief({ date, allowlist, machines, waiting, quiet }),
+        message: brief({ date, allowlist, machines, waiting: waiting.map(({ item }) => item), quiet }),
         clientRequestId: `devchat-coordinator@${date}`,
       })
       await writeState(stateFile, { date, threadId })
       return threadId
+    },
+    /**
+     * The board state the morning summary record for `date` carries, read now: the bridge's
+     * `summary.state`. It fits beside the record's first line in Board's text limit.
+     */
+    async summaryState(date: string) {
+      const { waiting, quiet } = await todaysItems(createBoardPort(openBoard()))
+      const limit = boardTextLimit - deliveryText(`summary@${date}`, 'summary').length - 1
+      return summaryState({ waiting, quiet: quiet.length, limit })
     },
   }
 }

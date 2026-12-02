@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import type { MessageView } from '@vercel/board'
+import { dataLine } from '../src/shared/delivery.ts'
 
 export type Request = (path: string) => Promise<{ status?: number | undefined; body: string }>
 
@@ -36,7 +37,11 @@ export async function referenceVerify(request: Request, { delivery, thread, outb
   if (outbox === 'queued' || outbox === 'sent') return fail('ack-pending')
   if (claimed && !resume) return fail('claimed')
   const { kind, nonce } = record.labels
-  if (kind === 'summary') return { exit: 0, prints: { delivery, kind, nonce: nonce ?? '', line: record.text } }
+  if (kind === 'summary') {
+    // The one call it allows, then the data line, then the board state the record carries below its first line.
+    const [line = '', ...state] = record.text.split('\n')
+    return { exit: 0, prints: { delivery, kind, nonce: nonce ?? '', line, data: dataLine, state: state.join('\n') } }
+  }
 
   const root = [...await roots('work', record.labels.root ?? ''), ...await roots('msg', record.labels.root ?? '')][0]
   if (!root) return fail('src')
