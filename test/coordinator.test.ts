@@ -197,11 +197,12 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
   const asksForThread = (text: string) => /\bnew thread\b/i.test(text)
   /**
    * Starts a thread whose assignment is the user's text alone; the question goes under the context
-   * line. A failed launch, a timeout included, throws: the turn stops with no second try and no ack.
+   * line. False when no one T3 project matches the repo, so it starts none. A failed launch, a
+   * timeout included, throws: the turn stops with no second try and no ack.
    */
   const launch = async (id: string, { repo, user = '', ask }: Printed) => {
     const projectId = projectOf(repo)
-    if (projectId === undefined) return
+    if (projectId === undefined) return false
     acts.push(`launch ${repo}`)
     const message = [
       key(id),
@@ -209,6 +210,7 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
       ...(ask === undefined ? [] : [contextLine, `- The question the user answered: ${JSON.stringify(ask)}`]),
     ].join('\n')
     await host.fake.port.launch({ title: `${key(id)} ${repo}`, projectId, model: 'model-1', message, clientRequestId: `devchat-launch-${id}` })
+    return true
   }
   /** Whether the send went through; false when T3 answers the thread does not exist. Any other failure throws, as a launch's does. */
   const send = async (threadId: string, id: string, user: string) => {
@@ -222,9 +224,9 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
     }
   }
   /** `devchat msg reply` in a message thread. */
-  const reply = async (id: string, root: string) => {
+  const reply = async (id: string, root: string, text = 'Noted.') => {
     acts.push(`reply ${root}`)
-    await host.submit({ v: 1, rid: forRid(id, 'note'), kind: 'note', root, text: 'Noted.', by: 'coordinator' })
+    await host.submit({ v: 1, rid: forRid(id, 'note'), kind: 'note', root, text, by: 'coordinator' })
   }
 
   /**
@@ -265,8 +267,9 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
       // The summary comes from the state verify printed below its data line, at most 2 KB.
       await host.submit({ v: 1, rid: forRid(id, 'msg'), kind: 'msg', channel: 'msg', text: (printed.state ?? '').slice(0, 2000), by: 'coordinator', summary: 1 })
     } else if (kind === 'order') {
-      if (mayLaunch) await launch(id, printed)
-      else {
+      if (mayLaunch) {
+        if (!await launch(id, printed)) await reply(id, root, 'No thread was started: no T3 project matches the repo.')
+      } else {
         acts.push(`queue ${root}`)
         await host.submit({ v: 1, rid: forRid(id, 'queue'), kind: 'queue', root, text: '', by: 'coordinator' })
       }
@@ -594,6 +597,22 @@ test('Scripted: a turn acts only after a sync that counts, within 3 runs; an ans
   assert.deepEqual(await turn(['locked', 'locked', 'locked']), [], 'nor three syncs another one holds the lock for')
   assert.equal((await host.labels(`out:${ui(1)}`)).done, undefined, 'the delivery stays open, for the summary to list')
   assert.deepEqual(await turn(['stopped', 'locked', 'ok']), [`ack ${ui(1)}`], 'the third run counts: the reply waits for the work item\'s agent')
+  assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
+})
+
+test('Scripted: an order that asks for a thread in a repo no T3 project matches gets a reply that no thread was started, then the ack', async (t) => {
+  const host = await startHost(t)
+  await firstEnable(host)
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Start a new thread to rerun the import.', repo: 'example/unlisted' })
+  await host.bridge().run()
+  const [coordinator] = host.coordinatorThreads()
+  assert.ok(coordinator)
+  const ref = referenceCoordinator(host)
+  await ref.handleAll(coordinator.threadId)
+
+  assert.deepEqual(ref.acts, [`reply ${ui(1)}`, `ack ${ui(1)}`])
+  assert.deepEqual(host.coordinatorLaunches(), [])
+  assert.equal((await host.owner.posted(`app:${forRid(ui(1), 'note')}`)).text, 'No thread was started: no T3 project matches the repo.')
   assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
 })
 
