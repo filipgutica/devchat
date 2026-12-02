@@ -606,9 +606,11 @@ test('No error, log, or answer holds the token or the code, also when T3 quotes 
 test('Every request goes straight to T3, even with an environment proxy that Node would use', { timeout: 20_000 }, async (t) => {
   const stub = await startStub(t)
   const proxied: string[] = []
+  // The proxy answers every request, tunnel or not, with a 502: a fetch whose tunnel is dropped
+  // instead retries without end on Node 24, so the child would never exit.
   const proxy = createNetServer((socket) => socket.once('data', (data) => {
     proxied.push(data.toString('latin1').split('\r\n', 1)[0] ?? '')
-    socket.destroy()
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
   }))
   proxy.listen(0, '127.0.0.1')
   await once(proxy, 'listening')
@@ -616,7 +618,11 @@ test('Every request goes straight to T3, even with an environment proxy that Nod
   const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
   const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-proxy-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const child = spawn(process.execPath, ['--input-type=module', '-e', proxyChild, new URL('../src/server/t3-mcp.ts', import.meta.url).href, stub.origin, join(dir, 't3.json')], {
+  // The control request goes to an address of its own, the proxy's (fetch refuses ports such as 9):
+  // Node 24 tunnels it with CONNECT, whose line names only the host and port, so the proxy's log
+  // must tell it from T3 by those.
+  const control = proxyUrl
+  const child = spawn(process.execPath, ['--input-type=module', '-e', proxyChild, new URL('../src/server/t3-mcp.ts', import.meta.url).href, stub.origin, join(dir, 't3.json'), control], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, NO_PROXY: '', no_proxy: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -626,10 +632,10 @@ test('Every request goes straight to T3, even with an environment proxy that Nod
   const [code] = await once(child, 'close') as [number]
   assert.equal(code, 0, output)
   // Only the child's own control request, over Node's global fetch, went through the proxy.
-  assert.deepEqual(proxied.filter((line) => !line.includes('/control')), [], 'a request to T3 went through the proxy')
-  if (honorsEnvProxy) assert.equal(proxied.length, 1, 'the environment proxy was in force')
+  assert.deepEqual(proxied.filter((line) => line.includes(new URL(stub.origin).host)), [], 'a request to T3 went through the proxy')
+  if (honorsEnvProxy) assert.deepEqual(proxied.map((line) => line.includes(new URL(control).host)), [true], `the environment proxy was in force: ${proxied.join('; ')}`)
   assert.deepEqual(JSON.parse(output).outcome, { connected: true, state: 'connected' })
-  assert.deepEqual(stub.log.filter(({ path }) => path !== '/control').map(({ path, method }) => method ?? path), ['/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token', 'initialize', 'notifications/initialized', 'ping'])
+  assert.deepEqual(stub.log.map(({ path, method }) => method ?? path), ['/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token', 'initialize', 'notifications/initialized', 'ping'])
 })
 
 /** Whether this Node routes `fetch` and its global agent through `HTTP_PROXY` under `NODE_USE_ENV_PROXY`: from 22.21 and 24.5. */
@@ -641,12 +647,12 @@ const honorsEnvProxy = (() => {
 /** The child of the test above: connect and a status check against the stub, then a control request over the global fetch. */
 const proxyChild = `
 const { createT3Mcp } = await import(process.argv[1])
-const [origin, tokenFile] = process.argv.slice(2)
+const [origin, tokenFile, control] = process.argv.slice(2)
 const client = createT3Mcp({ origin, access: 'auto', tokenFile, version: '0', timeout: 5000 })
 const connected = await client.connect('AUTO-FIRST0000001').then(() => true, (error) => error.message)
 const { state } = await client.status().catch((error) => ({ state: error.message }))
-const control = await fetch(origin + '/control', { method: 'POST', signal: AbortSignal.timeout(5000) }).then((response) => response.status, (error) => error.name)
-console.log(JSON.stringify({ outcome: { connected, state }, control }))
+const controlled = await fetch(control + '/control', { method: 'POST', signal: AbortSignal.timeout(5000) }).then((response) => response.status, (error) => error.name)
+console.log(JSON.stringify({ outcome: { connected, state }, control: controlled }))
 `
 
 test('An event stream may end its lines with CR alone, or split a CRLF across writes', async (t) => {
