@@ -7,6 +7,8 @@ export { startBoardServer } from './board-server.ts'
 export { createStateWriter, type StateWriter } from '../server/writer.ts'
 export { foldState, isStateLabel, stateChange } from '../server/fold.ts'
 export { deliveryRecord, deliveryLabelsSchema, envelopeLine, type DeliveryInput } from '../shared/delivery.ts'
+// A T3 connection in memory, for the bridge's tests and the `pnpm dev` seed.
+export { createT3Fake, type T3Fake } from './t3-fake.ts'
 
 export function createMemoryBoard() {
   const backend = local({ memory: true })

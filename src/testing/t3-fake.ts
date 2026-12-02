@@ -1,0 +1,106 @@
+import { T3Error, type T3Message, type T3Port, type T3Status } from '../server/t3-port.ts'
+
+type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' }
+
+/**
+ * An in-memory `T3Port` for tests and the `pnpm dev` seed. Like T3 (P4 Q4), a send or launch with a
+ * `clientRequestId` already seen replays only within one token session: `changeNamespace()` stands
+ * for a re-approval, after which the same ID makes a new message. It counts every call, and
+ * separately the actions T3 performed (`accepted`), so a test can tell a resend from a lost answer.
+ */
+export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageSize?: number; now?: () => Date } = {}) {
+  const threads = new Map<string, T3Message[]>()
+  const requests = new Map<string, string>()
+  const calls = { launch: 0, send: 0, read: 0, status: 0 }
+  const accepted = { launch: 0, send: 0 }
+  let namespace = 1
+  let position = 0
+  const next: Failure[] = []
+  let always: T3Status['state'] | null = null
+
+  /** The failure this call meets, if any: every call's under `failAll`, else the next queued one. */
+  function failure(): Failure | null {
+    if (always) return { kind: 'definite', state: always }
+    return next.shift() ?? null
+  }
+  const thrown = (failed: Failure) => (failed.kind === 'lost'
+    ? new T3Error('the answer was lost', { kind: 'uncertain' })
+    : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) }))
+
+  function add(threadId: string, role: T3Message['role'], text: string) {
+    const list = threads.get(threadId)
+    if (!list) throw new T3Error(`no thread ${threadId}`, { kind: 'definite' })
+    position += 1
+    const message = { id: `m${position}`, position, role, text, createdAt: now().toISOString() }
+    list.push(message)
+    return message
+  }
+
+  /** Runs `act` once per `clientRequestId` in this session, as T3 does. */
+  function once(clientRequestId: string, act: () => string) {
+    const key = `${namespace}:${clientRequestId}`
+    const done = requests.get(key)
+    if (done !== undefined) return done
+    const id = act()
+    requests.set(key, id)
+    return id
+  }
+
+  const port: T3Port = {
+    async launch({ title, message, clientRequestId }) {
+      calls.launch += 1
+      const failed = failure()
+      if (failed?.kind === 'definite') throw thrown(failed)
+      const threadId = once(clientRequestId, () => {
+        accepted.launch += 1
+        const id = `thread-${threads.size + 1}`
+        threads.set(id, [])
+        add(id, 'user', `${title}\n${message}`)
+        return id
+      })
+      if (failed) throw thrown(failed)
+      return { threadId }
+    },
+    async send({ threadId, message, clientRequestId }) {
+      calls.send += 1
+      const failed = failure()
+      if (failed?.kind === 'definite') throw thrown(failed)
+      const messageId = once(clientRequestId, () => {
+        accepted.send += 1
+        return add(threadId, 'user', message).id
+      })
+      if (failed) throw thrown(failed)
+      return { messageId }
+    },
+    async read({ threadId, limit, beforePosition }) {
+      calls.read += 1
+      const failed = failure()
+      if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
+      const list = (threads.get(threadId) ?? []).filter((message) => beforePosition === undefined || message.position < beforePosition)
+      return { messages: list.slice(-Math.min(limit, pageSize)) }
+    },
+    async status() {
+      calls.status += 1
+      if (always) throw new T3Error('T3 refused the call', { kind: 'definite', state: always })
+      return { state: 'connected' }
+    },
+  }
+
+  return {
+    port,
+    calls,
+    accepted,
+    /** Every message of a thread, oldest first. */
+    messages: (threadId: string) => [...(threads.get(threadId) ?? [])],
+    /** A message from the thread's agent, or another sender, in a thread. */
+    post: (threadId: string, role: T3Message['role'], text: string) => add(threadId, role, text),
+    /** The next calls fail in this order: `definite` acts not at all, `lost` acts and then throws. */
+    failNext: (...failures: Failure[]) => { next.push(...failures) },
+    /** Every call fails with this state until `failAll(null)`. */
+    failAll: (state: T3Status['state'] | null) => { always = state },
+    /** A new token session: `clientRequestId`s seen before no longer dedupe. */
+    changeNamespace: () => { namespace += 1 },
+  }
+}
+
+export type T3Fake = ReturnType<typeof createT3Fake>

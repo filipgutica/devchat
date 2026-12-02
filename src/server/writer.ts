@@ -50,7 +50,7 @@ export async function findOwn(port: BoardPort, id: string) {
 }
 
 /** Every page of a channel's messages after `after` (Board's `'0'` is the start), oldest first. */
-async function* channelPages(port: BoardPort, channel: string, after: string) {
+export async function* channelPages(port: BoardPort, channel: string, after: string) {
   for (let page = await port.readChannel(channel, { after }); page.messages.length > 0;
     page = await port.readChannel(channel, { after: page.cursor })) {
     yield page
@@ -70,7 +70,7 @@ export async function readWholeThread(port: BoardPort, rootId: string) {
 }
 
 /** A label write that skips a post deleted on the board: it keeps no labels, so none are left to write. */
-async function setLabelsUnlessDeleted(port: BoardPort, id: string, change: Parameters<BoardPort['setLabels']>[1]) {
+export async function setLabelsUnlessDeleted(port: BoardPort, id: string, change: Parameters<BoardPort['setLabels']>[1]) {
   try {
     await port.setLabels(id, change)
   } catch (error) {
@@ -138,7 +138,7 @@ type PlannedPost = { channel: string; parent: string | null; text: string; label
  * hex. Board rewrites a known `@handle` in the text it stores, so a replay compares this label, not
  * the stored text. Only the app's canonical write sets it: no intent or UI write carries labels.
  */
-const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => ({
+export const withDigest = <T extends { text: string; labels: Labels }>(post: T): T => ({
   ...post,
   labels: { ...post.labels, digest: createHash('sha256').update(post.text).digest('hex') },
 })

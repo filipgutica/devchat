@@ -5,11 +5,10 @@ import { createServer, type ServerResponse } from 'node:http'
 import { extname, join, relative, sep } from 'node:path'
 import { boardMarker } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
+import type { T3State, T3Status } from './t3-port.ts'
 import { createUiRoute, type UiRouteOptions } from './ui-route.ts'
 
 type WriterStats = { inboxSchedulesCanceled: number }
-/** Whether the app's T3 token works (§13): `off` while no T3 connection is configured. */
-export type T3State = 'off' | 'connected' | 'not-connected' | 'mode-denied'
 export type AppInfo = {
   app: 'devchat'
   version: string
@@ -21,15 +20,15 @@ export type AppInfo = {
   push: { enabled: boolean }
 } & Partial<WriterStats>
 
-/** The release 2 contract: messages, queue, ack, and reactions. The bridge and push are not built yet, so both read off. */
-const release = { contract: 2, t3: { state: 'off' }, push: { enabled: false } } as const satisfies Pick<AppInfo, 'contract' | 't3' | 'push'>
+/** The release 2 contract: messages, queue, ack, and reactions. Push is not built yet, so it reads off. */
+const release = { contract: 2, push: { enabled: false } } as const satisfies Pick<AppInfo, 'contract' | 'push'>
 
 /**
  * The board client caches its owner token until it expires and never reads the file again, while
  * each board restart mints a new one. So every request opens a fresh handle, which reads the
  * current token from `vb serve`'s file.
  */
-async function describe(openBoard: () => Board, version: string): Promise<Omit<AppInfo, keyof WriterStats>> {
+async function describe(openBoard: () => Board, version: string): Promise<Omit<AppInfo, keyof WriterStats | 't3'>> {
   try {
     const marker = await createBoardPort(openBoard()).getPost(boardMarker.id)
     const epoch = Number(marker.labels.epoch)
@@ -131,6 +130,8 @@ type AppOptions = {
   openBoard?: () => Board
   /** The state writer's counts: `inboxSchedulesCanceled`, which `doctor` reports (§2). */
   writerStats?: () => WriterStats
+  /** The bridge's T3 connection (§13); without a bridge `/devchat.json` says `off`. */
+  t3Status?: () => T3Status
   /** Serves the UI route under `/api/ui/` (§12). */
   ui?: Omit<UiRouteOptions, 'openBoard'>
   /** The built web UI's directory, which the app serves at `/` (§12). */
@@ -141,7 +142,7 @@ type AppOptions = {
  * The app's HTTP server: `/devchat.json`, with `ui` the UI route, and with `shell` the web UI's
  * files. It never sends a token.
  */
-export function createApp({ version, openBoard = () => board(), writerStats, ui, shell }: AppOptions) {
+export function createApp({ version, openBoard = () => board(), writerStats, t3Status, ui, shell }: AppOptions) {
   const uiRoute = ui && createUiRoute({ ...ui, openBoard })
   const shellFiles: Shell = shell === undefined ? { root: '', files: new Map() } : listShell(shell)
   return createServer((request, response) => {
@@ -164,7 +165,7 @@ export function createApp({ version, openBoard = () => board(), writerStats, ui,
     }
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     describe(openBoard, version).then((info) => {
-      const body: AppInfo = { ...info, ...writerStats?.() }
+      const body: AppInfo = { ...info, t3: t3Status?.() ?? { state: 'off' }, ...writerStats?.() }
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
     }, (error: unknown) => {
       console.error('devchat: /devchat.json failed:', error)
