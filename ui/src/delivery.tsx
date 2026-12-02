@@ -1,5 +1,5 @@
 import { Button } from '@ui-sdk/react/button'
-import { createContext, useContext, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { newRid, sendWrite, type DeliveryState, type Message, type T3State } from './api.ts'
 import { Icon } from './icons.tsx'
 
@@ -53,6 +53,10 @@ export function Delivery({ message }: { message: Message }) {
   /** A Send again request whose answer was lost: a new click sends it again, never a new one. */
   const unsettled = useRef<string | null>(null)
   const text = deliveryText(message, deliveries)
+  // Once the line moves on, the bridge took that request: a later held spell needs a new one.
+  useEffect(() => {
+    if (text !== 'Delivery uncertain') unsettled.current = null
+  }, [text])
   if (!text) return null
   const rid = message.labels.rid
   async function sendAgain() {

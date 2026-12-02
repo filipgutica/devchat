@@ -1,6 +1,8 @@
 import { T3Error, type T3Message, type T3Port, type T3Status } from '../server/t3-port.ts'
 
 type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' }
+/** `ok` lets one call through, so a failure queued after it lands on a later call. */
+type Queued = Failure | { kind: 'ok' }
 
 /**
  * An in-memory `T3Port` for tests and the `pnpm dev` seed. Like T3 (P4 Q4), a send or launch with a
@@ -15,13 +17,14 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
   const accepted = { launch: 0, send: 0 }
   let namespace = 1
   let position = 0
-  const next: Failure[] = []
+  const next: Queued[] = []
   let always: T3Status['state'] | null = null
 
   /** The failure this call meets, if any: every call's under `failAll`, else the next queued one. */
   function failure(): Failure | null {
     if (always) return { kind: 'definite', state: always }
-    return next.shift() ?? null
+    const queued = next.shift()
+    return !queued || queued.kind === 'ok' ? null : queued
   }
   const missing = (threadId: string) => new T3Error(`no thread ${threadId}`, { kind: 'definite', reason: 'thread-missing' })
   const thrown = (failed: Failure) => (failed.kind === 'lost' || failed.kind === 'timeout'
@@ -102,7 +105,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
      * The next calls fail in this order: `definite` acts not at all; `lost` acts and then throws an
      * uncertain error; `timeout` throws an uncertain error and acts not at all, as when T3 never got it.
      */
-    failNext: (...failures: Failure[]) => { next.push(...failures) },
+    failNext: (...failures: Queued[]) => { next.push(...failures) },
     /** Every call fails with this state until `failAll(null)`. */
     failAll: (state: T3Status['state'] | null) => { always = state },
     /** Deletes a thread: a send to it or a read of it fails as `thread-missing`. */
