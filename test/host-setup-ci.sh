@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The host-setup CI job: install --no-expose, verify from the runner's own account, then a rerun,
-# a board restart, an export, and uninstall. It changes system services: CI runners only.
+# the migrate writes in sys, a board restart, an export, and uninstall. It changes system services: CI runners only.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo 'host-setup-ci.sh installs system services: run it only in GitHub Actions' >&2; exit 1; }
 
@@ -96,6 +96,53 @@ grep -q 'Done: 0 change(s).' <<<"$kept"
 "$bin" install --no-expose "${settings[@]}" --t3-origin '' --push off --summary-time 07:30
 [ "$(blocks)" = '[{"enabled":false},null,{"projectId":"project-1","model":"model-1","summaryTime":"07:30"}]' ] || die "--t3-origin '' wrote $(blocks)"
 [ "$(sudo sha256sum "$backup")" = "$saved" ] || die 'a later install replaced the saved settings'
+
+section 'migrate: an interrupted apply resumes under its claim, and a rerun posts nothing new'
+plan_a=$(printf 'a%.0s' {1..64}); plan_b=$(printf 'b%.0s' {1..64}); plan_c=$(printf 'c%.0s' {1..64})
+source_ids() { for n in "$@"; do printf 'guidance:v1:%064x\n' "$n"; done; }
+source_ids 1 2 > "$RUNNER_TEMP/sources-half"
+source_ids 1 2 3 4 > "$RUNNER_TEMP/sources-all"
+source_ids 5 6 > "$RUNNER_TEMP/sources-other"
+# The board marker's migrating label and the source list's reply count, as the service account reads them.
+sys_state() { vb --json read sys | node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
+  const { threads } = JSON.parse(t)
+  const marker = threads.find(({ message }) => message.labels.epoch !== undefined)
+  const list = threads.find(({ message }) => message.text === "devchat migration source list")
+  console.log(`migrating=${marker.message.labels.migrating ?? "unset"} sources=${list ? list.replies : 0}`)
+})'; }
+"$bin" migrate claim --plan "$plan_a"
+"$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-half"
+[ "$(sys_state)" = "migrating=$plan_a sources=2" ] || die "after a half apply: $(sys_state)"
+# The apply stops here, as if interrupted. Its rerun claims again and posts the whole list.
+out=$("$bin" migrate claim --plan "$plan_a")
+grep -q "unchanged: migrating=$plan_a" <<<"$out" || die "a second claim with the same plan did not resume: $out"
+out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
+grep -q 'applied: 2 source ID(s) added' <<<"$out" || die "the resumed apply did not add the missing sources: $out"
+rerun=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
+grep -q 'Done: 0 change(s).' <<<"$rerun" || die "a rerun of sources changed something: $rerun"
+[ "$(sys_state)" = "migrating=$plan_a sources=4" ] || die "after the rerun: $(sys_state)"
+"$bin" migrate release --plan "$plan_a"
+[ "$(sys_state)" = "migrating=unset sources=4" ] || die "after release: $(sys_state)"
+
+section 'migrate: two late bundles claim at once, and exactly one holds the board'
+"$bin" migrate claim --plan "$plan_b" > "$RUNNER_TEMP/claim-b" 2>&1 & pid_b=$!
+"$bin" migrate claim --plan "$plan_c" > "$RUNNER_TEMP/claim-c" 2>&1 & pid_c=$!
+rc_b=0; wait "$pid_b" || rc_b=$?
+rc_c=0; wait "$pid_c" || rc_c=$?
+if [ "$rc_b" = 0 ] && [ "$rc_c" != 0 ]; then winner=$plan_b; loser=$plan_c; loser_log=$RUNNER_TEMP/claim-c
+elif [ "$rc_c" = 0 ] && [ "$rc_b" != 0 ]; then winner=$plan_c; loser=$plan_b; loser_log=$RUNNER_TEMP/claim-b
+else cat "$RUNNER_TEMP/claim-b" "$RUNNER_TEMP/claim-c"; die "two claims at once exited $rc_b and $rc_c: exactly one must hold the board"; fi
+grep -q "another plan holds the board: migrating=$winner" "$loser_log" || die "the losing claim did not name the holder: $(cat "$loser_log")"
+[ "$(sys_state)" = "migrating=$winner sources=4" ] || die "after two claims: $(sys_state)"
+
+section 'migrate: a different plan cannot post sources or release; it claims once the holder releases'
+if "$bin" migrate sources --plan "$loser" --file "$RUNNER_TEMP/sources-other"; then die 'sources ran under another plan'; fi
+if "$bin" migrate release --plan "$loser"; then die 'release let go of another plan'; fi
+[ "$(sys_state)" = "migrating=$winner sources=4" ] || die "a refused plan changed sys: $(sys_state)"
+"$bin" migrate release --plan "$winner"
+"$bin" migrate claim --plan "$loser"
+"$bin" migrate release --plan "$loser"
+[ "$(sys_state)" = "migrating=unset sources=4" ] || die "at the end: $(sys_state)"
 
 section 'a board restart mints a new owner token, and the app keeps working'
 app_pid=$(main_pid devchat-app.service)
