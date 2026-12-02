@@ -1497,7 +1497,10 @@ test.describe('delivery lines with a coordinator', () => {
   })
 
   test('A lost Send again that the bridge sent and lost again between two polls is not replayed: the next click is a new request', async ({ page, host }) => {
-    await page.clock.install()
+    // A paused clock: only the test's runFor polls, so no poll lands between the click and the bridge pass.
+    const now = Date.now()
+    await page.clock.install({ time: now - 60_000 })
+    await page.clock.pauseAt(now)
     await host.pass()
     await open(page, host, '#/global?tab=messages')
     await composer(page, 'Message #global').fill('Starts the thread.')
@@ -1510,8 +1513,6 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.runFor(15_000)
     const row = rows(page, 'Open messages in #global').filter({ hasText: 'Lost in flight.' })
     await expect(row.locator('.delivery')).toHaveText('Delivery uncertain')
-    // Only the test's runFor polls from here, so no poll lands between the click and the bridge pass.
-    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1))
     const requests: string[] = []
     page.on('request', (request) => {
       const body = request.postDataJSON() as { kind?: string; rid?: string } | null
