@@ -88,19 +88,22 @@ const isLabelConflict = isBoardError('label_conflict')
 const isDuplicateId = isBoardError('duplicate_id')
 
 /**
- * Posts under the stable client ID `id`. When another post of this account already holds the ID
- * (Board's 409 `duplicate_id`), that post is used only if `expected` accepts it, as `what`: one an
- * earlier writer posted. Any other post is never adopted, and the write is refused, naming the ID.
+ * Posts under the stable client ID `id`, and returns the post only if `expected` accepts it as
+ * `what`. Board replays a post under an ID this account already holds when its channel and text
+ * match, whatever its labels, and answers 409 `duplicate_id` otherwise; either way the post that
+ * holds the ID is checked. One an earlier writer posted is used; any other post is never adopted,
+ * and the write is refused, naming the ID.
  */
 async function postOnce(handle: Board, id: string, what: string, write: () => Promise<MessageView>, expected: (message: MessageView) => boolean) {
+  let held: MessageView
   try {
-    return await write()
+    held = await write()
   } catch (error) {
     if (!isDuplicateId(error)) throw error
-    const held = await handle.posted(id)
-    if (expected(held)) return held
-    throw new Error(`client ID ${id} is held by another post, not ${what}: remove that post, then run migrate again`)
+    held = await handle.posted(id)
   }
+  if (expected(held)) return held
+  throw new Error(`client ID ${id} is held by another post, not ${what}: remove that post, then run migrate again`)
 }
 
 const isSysRoot = (message: MessageView, labels: Record<string, string>) => message.channel === channels.sys && message.re === null

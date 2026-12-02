@@ -401,6 +401,23 @@ test('a post that holds a migrate client ID elsewhere is never adopted: the writ
       new RegExp(`client ID migration-receipt:${planA} is held by another post, not plan ${planA}'s receipt in sys`))
     assert.deepEqual(await kinds(owner), [], 'nothing posted')
   })
+  // Board replays a post under a held ID when its channel and text match, whatever its labels: the
+  // replayed post is checked the same way, so a stray with the same text is never adopted either.
+  await t.test('the source list ID, held by a sys post with the same text and other labels', async (t) => {
+    const owner = await migrateBoard(t)
+    await claimMigration(owner, planA, silent)
+    const stray = await owner.post('sys', { id: `migration-sources:${planA}`, text: 'devchat migration source list', labels: { kind: 'note' } })
+    await assert.rejects(postSources(owner, planA, sources, silent),
+      new RegExp(`client ID migration-sources:${planA} is held by another post, not the source list in sys`))
+    assert.deepEqual((await owner.thread(stray.id)).replies, [], 'nothing posted under the stray')
+  })
+  await t.test('the receipt ID, held by a sys post with the same text and other labels', async (t) => {
+    const owner = await migrateBoard(t)
+    await claimMigration(owner, planA, silent)
+    await owner.post('sys', { id: `migration-receipt:${planA}`, text: 'devchat migration receipt', labels: { kind: 'note' } })
+    await assert.rejects(postSources(owner, planA, sources, silent),
+      new RegExp(`client ID migration-receipt:${planA} is held by another post, not plan ${planA}'s receipt in sys`))
+  })
   await t.test("a source's ID", async (t) => {
     const owner = await migrateBoard(t)
     await claimMigration(owner, planA, silent)
