@@ -49,6 +49,8 @@ async function startStub(t: TestContext) {
     decision: undefined as ((input: { state: string; code: string; redirect: string }) => [number, unknown, Record<string, string>?]) | undefined,
     /** Overrides the token endpoint's body. */
     tokenBody: undefined as string | undefined,
+    /** T3's own origin, as it writes `iss` and reads `resource`: the stub's, unless a test serves another port through it. */
+    issuer: '',
     /** Sends to a thread above the caller's level fail as T3 words it (P4 Q3). */
     aboveLimit: false,
     /** The next tool call fails with this text, as T3 words a declared failure, and does nothing. */
@@ -194,7 +196,7 @@ async function startStub(t: TestContext) {
     if (path === '/oauth/mcp/decision') {
       const { authorization, decision } = JSON.parse(body) as { authorization: Record<string, string>; decision: { _tag: string; access: string; code: string } }
       assert.equal(decision._tag, 'pairing-code')
-      assert.equal(authorization.resource, `${stub.origin}/mcp`)
+      assert.equal(authorization.resource, `${stub.issuer || stub.origin}/mcp`)
       if (stub.decision) {
         const [status, answer, headers] = stub.decision({ state: authorization.state ?? '', code: decision.code, redirect: authorization.redirect_uri ?? '' })
         return send(response, status, answer, headers)
@@ -206,7 +208,7 @@ async function startStub(t: TestContext) {
       const code = `authcode-${++stub.issued}`
       pending.set(code, { challenge: authorization.code_challenge ?? '', clientId: authorization.client_id ?? '', redirect: authorization.redirect_uri ?? '' })
       const url = new URL(authorization.redirect_uri ?? '')
-      url.search = new URLSearchParams({ code, state: authorization.state ?? '', iss: stub.origin }).toString()
+      url.search = new URLSearchParams({ code, state: authorization.state ?? '', iss: stub.issuer || stub.origin }).toString()
       return send(response, 200, { redirectTo: url.href })
     }
     if (path === '/oauth/mcp/token') {
@@ -397,6 +399,32 @@ test('A wrong state, redirect_uri, iss, an error in redirectTo, or a redirect an
   await assert.rejects(stat(tokenFile), { code: 'ENOENT' })
   // The redirect_uri the app registers and checks is its own, which nothing serves.
   assert.equal(redirectUri, 'http://127.0.0.1:9/devchat-callback')
+})
+
+test('T3 on port 80 writes iss without the port: the client compares origins in canonical form, and still refuses another iss', async (t) => {
+  const stub = await startStub(t)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-80-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const stubPort = new URL(stub.origin).port
+  // T3 on port 80, which a test can't bind: each request goes to the stub's port instead.
+  const post: Parameters<typeof createT3Mcp>[0]['post'] = (url, headers, body, signal) => new Promise((resolve, reject) => {
+    const target = new URL(url)
+    target.port = stubPort
+    const sent = request(target, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, signal }, (response) => resolve({
+      status: response.statusCode ?? 0, header: (name) => [response.headers[name]].flat()[0], body: response, close: () => response.destroy(),
+    }))
+    sent.on('error', reject)
+    sent.end(body)
+  })
+  const client = createT3Mcp({ origin: 'http://127.0.0.1:80', access: 'auto', tokenFile: join(dir, 't3.json'), version: '0', post, now: () => new Date('2026-12-02T12:00:00Z') })
+  stub.issuer = 'http://127.0.0.1'
+  assert.deepEqual(await client.connect('AUTO-FIRST0000001'), { expiresAt: '2027-01-01T12:00:00.000Z' })
+  assert.deepEqual(await client.status(), { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' })
+  // Another iss is still refused, whatever its form.
+  for (const issuer of ['http://127.0.0.1:81', 'http://localhost']) {
+    stub.issuer = issuer
+    await assert.rejects(client.connect('AUTO-SECOND000002'), (error) => error instanceof T3ConnectError && error.reason === 't3', issuer)
+  }
 })
 
 test('A code for another level fails and leaves the old token in place; a new code of the level replaces it', async (t) => {

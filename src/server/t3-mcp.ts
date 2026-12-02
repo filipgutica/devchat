@@ -246,7 +246,8 @@ type T3McpOptions = {
  * to a thread above the token's level is `mode-denied`. No error or log holds the token or a code.
  */
 export function createT3Mcp({ origin: configured, access, tokenFile, version, post: send = postDirect, now = () => new Date(), timeout = 20_000 }: T3McpOptions) {
-  const origin = t3Origin.parse(configured)
+  // In canonical form, as T3 writes it: on port 80, `http://127.0.0.1`, so `iss` and `resource` match T3's.
+  const origin = new URL(t3Origin.parse(configured)).origin
   const endpoint = `${origin}/mcp`
   let session: Promise<string | null> | null = null
   let nextId = 0
