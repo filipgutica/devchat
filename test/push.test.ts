@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createECDH } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
@@ -17,11 +18,18 @@ import { createMemoryBoard } from '../src/testing/index.ts'
 const agent = { v: 1, by: 'laptop-claude' } as const
 const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
+/** A browser's `p256dh`: the P-256 public key of the private key with every byte `n`. */
+const p256dh = (n: number) => {
+  const key = createECDH('prime256v1')
+  key.setPrivateKey(Buffer.alloc(32, n))
+  return key.getPublicKey('base64url')
+}
+
 /** A subscription as a browser's `toJSON()` gives it: an FCM endpoint, a 65-byte key, a 16-byte secret. */
 const subscription = (n: number): PushSubscription => ({
   endpoint: `https://fcm.googleapis.com/fcm/send/device-${n}`,
   expirationTime: null,
-  keys: { p256dh: `B${String(n).padStart(86, 'k')}`, auth: `a${String(n).padStart(21, 's')}` },
+  keys: { p256dh: p256dh(n), auth: `a${String(n).padStart(21, 's')}` },
 })
 
 type Sent = { endpoint: string; text: string }
@@ -576,12 +584,32 @@ test('A push.json that does not parse stops the app instead of making new keys, 
   const host = await startHost(t)
   await (await host.push()).subscribe(subscription(1))
   const stored = await readFile(host.file, 'utf8')
-  for (const broken of [stored.replace('"subscriptions"', '"subscriptions" x'), stored.replace('"auth"', '"secret"')]) {
+  for (const broken of [stored.replace('"subscriptions"', '"subscriptions" x'), stored.replace('"privateKey"', '"secretKey"')]) {
     await writeFile(host.file, broken)
     await assert.rejects(host.push(), (error: Error) => {
       assert.equal(error.message, `${host.file} does not parse: fix or remove it`)
       return true
     })
   }
-  assert.equal(await readFile(host.file, 'utf8'), stored.replace('"auth"', '"secret"'))
+  assert.equal(await readFile(host.file, 'utf8'), stored.replace('"privateKey"', '"secretKey"'))
+})
+
+test('A subscription in push.json that devchat no longer accepts is dropped with one log line, and the others still get pushes', async (t) => {
+  const host = await startHost(t)
+  const first = await host.push()
+  await first.subscribe(subscription(1))
+  await first.subscribe(subscription(2))
+  // A key off the curve, as an earlier release accepted it.
+  const offCurve = `B${'k'.repeat(86)}`
+  await writeFile(host.file, (await readFile(host.file, 'utf8')).replace(subscription(2).keys.p256dh, offCurve))
+  const logged: string[] = []
+  t.mock.method(console, 'error', (...args: unknown[]) => void logged.push(args.map(String).join(' ')))
+  const push = await host.push()
+  assert.deepEqual(logged, ['devchat: push dropped 1 subscription in push.json that devchat no longer accepts'])
+  assert.equal(push.has(subscription(1)), true)
+  await host.submit(work, blockingAsk('ask-1'))
+  await push.run()
+  assert.deepEqual(host.sent.map(({ endpoint }) => endpoint), [subscription(1).endpoint])
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+  assert.deepEqual((await host.stored()).map(({ endpoint }) => endpoint), [subscription(1).endpoint])
 })

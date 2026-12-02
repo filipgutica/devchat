@@ -1,4 +1,5 @@
 import { board, BoardError, type Board } from '@vercel/board'
+import { createECDH } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { Agent, request } from 'node:https'
 import webPush from 'web-push'
@@ -37,17 +38,29 @@ function pushEndpoint(raw: string) {
 }
 
 const endpoint = z.string().transform((raw, context) => pushEndpoint(raw) ?? (context.addIssue({ code: 'custom', message: 'not a push service endpoint devchat accepts' }), z.NEVER))
-/** Base64url of exactly `bytes` bytes, unpadded or padded. */
-const base64url = (bytes: number) => {
-  const length = Math.ceil((bytes * 4) / 3)
-  return z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${length}}={0,${(3 - (bytes % 3)) % 3}}$`), `${bytes} bytes of base64url`)
+/** Unpadded base64url of exactly `bytes` bytes, as a browser sends it. */
+const base64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`), `${bytes} bytes of base64url`)
+
+/** An ECDH key pair to try points against: one not on P-256 fails every send's encryption. */
+const curve = createECDH('prime256v1')
+curve.generateKeys()
+/** Whether the bytes are an uncompressed point on P-256. */
+function isP256Point(key: string) {
+  const point = Buffer.from(key, 'base64url')
+  if (point[0] !== 0x04) return false
+  try {
+    curve.computeSecret(point)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** A browser's `PushSubscription.toJSON()`: the endpoint and its keys, a P-256 point and a 16-byte secret. */
 export const pushSubscriptionSchema = z.object({
   endpoint,
   expirationTime: z.number().int().nonnegative().nullable(),
-  keys: z.object({ p256dh: base64url(65), auth: base64url(16) }).strict(),
+  keys: z.object({ p256dh: base64url(65).refine(isP256Point, 'a P-256 public key'), auth: base64url(16) }).strict(),
 }).strict()
 export type PushSubscription = z.infer<typeof pushSubscriptionSchema>
 export const pushEndpointSchema = z.object({ endpoint }).strict()
@@ -66,6 +79,8 @@ type StoredSubscription = z.infer<typeof storedSubscription>
  */
 const storeSchema = z.object({ vapid: vapidKeys, subscriptions: z.array(storedSubscription).max(maxSubscriptions), decided: z.array(z.string()) }).strict()
 type Store = z.infer<typeof storeSchema>
+/** `push.json` as read: a subscription is checked on its own, so one devchat no longer accepts is dropped, not the file. */
+const storeFileSchema = storeSchema.extend({ subscriptions: z.array(z.unknown()).max(maxSubscriptions) })
 
 /**
  * The same subscription: its endpoint and both keys. A browser that renews one keeps the endpoint
@@ -129,11 +144,21 @@ async function readStore(file: string): Promise<Store | null> {
   }
   // A file that does not parse stops the app: new keys would orphan every subscription. The error
   // is fixed text, since a parse error can quote the file, which holds the private key.
+  let parsed: z.infer<typeof storeFileSchema>
   try {
-    return storeSchema.parse(JSON.parse(text))
+    parsed = storeFileSchema.parse(JSON.parse(text))
   } catch {
     throw new Error(`${file} does not parse: fix or remove it`)
   }
+  // A subscription a later release checks more strictly, such as a key off the curve, could never
+  // take a push: it goes, so the others still get theirs. The log names none of it.
+  const subscriptions = parsed.subscriptions.flatMap((one) => {
+    const checked = storedSubscription.safeParse(one)
+    return checked.success ? [checked.data] : []
+  })
+  const dropped = parsed.subscriptions.length - subscriptions.length
+  if (dropped > 0) console.error(`devchat: push dropped ${dropped} subscription${dropped === 1 ? '' : 's'} in push.json that devchat no longer accepts`)
+  return { ...parsed, subscriptions }
 }
 
 /** Writes the store as a new file, mode 600, then renames it into place. */

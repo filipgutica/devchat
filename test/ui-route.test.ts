@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createECDH, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { request, type IncomingHttpHeaders } from 'node:http'
@@ -740,11 +740,18 @@ test('Without a bridge, Send again is refused and no delivery has a state', asyn
   assert.deepEqual([read.status, read.json<object>()], [200, { deliveries: {}, resends: {} }])
 })
 
+/** A browser's `p256dh`: the P-256 public key of the private key with every byte `n`. */
+const p256dh = (n: number) => {
+  const key = createECDH('prime256v1')
+  key.setPrivateKey(Buffer.alloc(32, n))
+  return key.getPublicKey('base64url')
+}
+
 /** A subscription as a browser's `toJSON()` gives it, at a push service on the list. */
 const subscription = (n: number, endpoint = `https://fcm.googleapis.com/fcm/send/device-${n}`) => ({
   endpoint,
   expirationTime: null,
-  keys: { p256dh: `B${String(n).padStart(86, 'k')}`, auth: `a${String(n).padStart(21, 's')}` },
+  keys: { p256dh: p256dh(n), auth: `a${String(n).padStart(21, 's')}` },
 })
 
 test('Push subscriptions go through the write checks: each refusal stores nothing, and a 21st endpoint is refused', async (t) => {
@@ -771,6 +778,9 @@ test('Push subscriptions go through the write checks: each refusal stores nothin
     ['over 2,048 characters', subscribe(subscription(1, `https://fcm.googleapis.com/fcm/send/${'d'.repeat(2048)}`)), 400],
     ['a short key', subscribe({ ...one, keys: { ...one.keys, p256dh: 'Bkk' } }), 400],
     ['a key that is not base64url', subscribe({ ...one, keys: { ...one.keys, auth: `${'a'.repeat(21)}+` } }), 400],
+    ['a key off the curve', subscribe({ ...one, keys: { ...one.keys, p256dh: `B${'k'.repeat(86)}` } }), 400],
+    ['a compressed-point prefix', subscribe({ ...one, keys: { ...one.keys, p256dh: `A${one.keys.p256dh.slice(1)}` } }), 400],
+    ['a padded secret', subscribe({ ...one, keys: { ...one.keys, auth: `${one.keys.auth}==` } }), 400],
     ['another field', subscribe({ ...one, extra: 1 }), 400],
     ['GET', host.call(path), 405],
     ['a DELETE from another origin', host.call(path, { method: 'DELETE', headers: { Origin: 'https://evil.example.test' }, body: { endpoint: one.endpoint } }), 403],
