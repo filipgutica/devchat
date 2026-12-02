@@ -107,7 +107,7 @@ A morning summary root (`kind=summary`) starts as `status=done`. The coordinator
 
 ## Deliveries
 
-A delivery ID is a message's `rid`, `summary@<YYYY-MM-DD>` for a morning summary, or `<rid>@<YYYY-MM-DD>` for a schedule's occurrence (release 4). A `rid` holds no `@`, so the three never collide; a schedule's `rid` is at most 185 characters, so `out:<id>` fits Board's 200. `parseDeliveryId` and `deliveryId` are the one parser for the record, the envelope, and the ack.
+A delivery ID is a message's `rid`, `summary@<YYYY-MM-DD>` for a morning summary, or `<rid>@<YYYY-MM-DD>` for a schedule's occurrence (release 4). A `rid` holds no `@`, so no message's ID equals a summary's or a schedule's; a schedule's `rid` is at most 185 characters, so `out:<id>` fits Board's 200. `parseDeliveryId` and `deliveryId` are the one parser for the record, the envelope, and the ack.
 
 The app writes the record root `out:<delivery id>` in `out` before each send (`deliveryRecord` in `@filipgutica/devchat/testing` builds it). Its text is `devchat delivery.`, or for a summary the one line `Post the morning summary: devchat msg post --summary "<text>" --for <id> --profile coordinator`. Its labels are `rid` (the delivery ID), `kind` (`order`, `answer`, `summary`), `src`, `root`, `re`, `date`, `to`, `nonce`, and copies of the root's `repo`, `machine`, `env`, `thread`, and `dest`; then `done=1` after an ack. The envelope's line 1 is exactly `[devchat delivery] id=<delivery id>`, and only that line is contract.
 
