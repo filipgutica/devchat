@@ -28,9 +28,10 @@
     "dev": "node scripts/dev.ts",
     "release": "semantic-release",
     "test": "node --test test/*.test.ts",
+    "test:plugin": "node --test test/plugin/*.test.mjs",
     "test:ui": "playwright test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p ui && tsc --noEmit -p ui/tsconfig.sw.json && tsc --noEmit -p test/ui",
-    "verify": "pnpm typecheck && pnpm test && pnpm build && pnpm pack --dry-run"
+    "verify": "pnpm typecheck && pnpm test && pnpm test:plugin && pnpm build && pnpm pack --dry-run"
   },
   "engines": {
     "node": ">=22.20"
@@ -61,6 +62,7 @@
     "@filipgutica/design-system": "1.0.48",
     "@lezer/highlight": "1.2.5",
     "@playwright/test": "1.65.1",
+    "@semantic-release/git": "10.0.1",
     "@types/node": "^22",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",

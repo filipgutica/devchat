@@ -1,0 +1,388 @@
+{
+  "source": "Field Guide at filip-stack a11347b2 (a11347b2c57bf43a0f9856e5fa15f4129ed8bb26, plugins/field-guide), recorded by test/plugin/field-guide/record.mjs",
+  "promotion": {
+    "a project record: a repeated source counts once, a second source promotes it": {
+      "steps": [
+        {
+          "learning": "Verify keyboard behavior.",
+          "source": "turn-1"
+        },
+        {
+          "learning": "Verify keyboard behavior.",
+          "source": "turn-1"
+        },
+        {
+          "learning": " verify   keyboard behavior! ",
+          "source": "turn-2"
+        }
+      ],
+      "result": [
+        {
+          "fingerprint": "61d9bcd9cb7028b61e207c2412465f5104d4c583d30affa84fa9ff6732643bf5",
+          "state": "candidate"
+        },
+        {
+          "fingerprint": "61d9bcd9cb7028b61e207c2412465f5104d4c583d30affa84fa9ff6732643bf5",
+          "state": "candidate"
+        },
+        {
+          "fingerprint": "61d9bcd9cb7028b61e207c2412465f5104d4c583d30affa84fa9ff6732643bf5",
+          "state": "active"
+        }
+      ]
+    },
+    "manual notes never count": {
+      "steps": [
+        {
+          "learning": "Keep helpers small.",
+          "source": "local note one",
+          "manual": true
+        },
+        {
+          "learning": "Keep helpers small.",
+          "source": "local note two",
+          "manual": true
+        }
+      ],
+      "result": [
+        {
+          "fingerprint": "f7c41f10d773460286f16fc80e9aff5cd99b9fb3c1beda580c549600145b18d7",
+          "state": "candidate"
+        },
+        {
+          "fingerprint": "f7c41f10d773460286f16fc80e9aff5cd99b9fb3c1beda580c549600145b18d7",
+          "state": "candidate"
+        }
+      ]
+    },
+    "a generic shared record needs sources in two repos": {
+      "steps": [
+        {
+          "learning": "Keep PR descriptions concise.",
+          "scope": "shared",
+          "source": "turn-1",
+          "generic": true
+        },
+        {
+          "learning": "Keep PR descriptions concise.",
+          "scope": "shared",
+          "source": "turn-2",
+          "generic": true
+        },
+        {
+          "learning": "Keep PR descriptions concise.",
+          "scope": "shared",
+          "source": "turn-3",
+          "repo": "two"
+        }
+      ],
+      "result": [
+        {
+          "fingerprint": "220499ef428f5e0f710758fdca00c0667ae1b36287ff54e6429862ecc93fc7ca",
+          "state": "candidate"
+        },
+        {
+          "fingerprint": "220499ef428f5e0f710758fdca00c0667ae1b36287ff54e6429862ecc93fc7ca",
+          "state": "candidate"
+        },
+        {
+          "fingerprint": "220499ef428f5e0f710758fdca00c0667ae1b36287ff54e6429862ecc93fc7ca",
+          "state": "active"
+        }
+      ]
+    },
+    "a shared record that is not generic stays a candidate": {
+      "steps": [
+        {
+          "learning": "Name branches by issue.",
+          "scope": "shared",
+          "source": "turn-1"
+        },
+        {
+          "learning": "Name branches by issue.",
+          "scope": "shared",
+          "source": "turn-2",
+          "repo": "two"
+        }
+      ],
+      "result": [
+        {
+          "fingerprint": "88314bb27d7a5ca0848375cdf28d1654e9168f17974b3088cda0b8bdccb7f545",
+          "state": "candidate"
+        },
+        {
+          "fingerprint": "88314bb27d7a5ca0848375cdf28d1654e9168f17974b3088cda0b8bdccb7f545",
+          "state": "candidate"
+        }
+      ]
+    },
+    "an explicit capture is active at once": {
+      "steps": [
+        {
+          "learning": "Run the linter first.",
+          "source": "turn-1",
+          "explicit": true
+        }
+      ],
+      "result": [
+        {
+          "fingerprint": "5961d6863d0dbcf31da922355f3830aee13e74951bb806444376e398ee0e37e5",
+          "state": "active"
+        }
+      ]
+    },
+    "a refining capture stays a candidate, unless it is explicit": {
+      "steps": [
+        {
+          "learning": "Extract every helper.",
+          "source": "turn-1",
+          "explicit": true
+        },
+        {
+          "learning": "Extract helpers used twice.",
+          "source": "turn-2",
+          "relationship": "refines",
+          "target": 0
+        },
+        {
+          "learning": "Keep single-use code inline.",
+          "source": "turn-3",
+          "relationship": "contradicts",
+          "target": 0,
+          "explicit": true
+        }
+      ],
+      "result": [
+        {
+          "fingerprint": "dc0eacd062c98ea77e7a4895877455cdf10af81e3e744a37b8044b5181693599",
+          "state": "active"
+        },
+        {
+          "fingerprint": "a049ddd99965633a362dd22e6e6620fcf479e13ca2039877966cd0b74936ef4e",
+          "state": "candidate"
+        },
+        {
+          "fingerprint": "9a12c67769e30884cca91352390af8968ec9c9667544832b9c06c38ca17e3d92",
+          "state": "active"
+        }
+      ]
+    }
+  },
+  "ranking": {
+    "captures": [
+      {
+        "learning": "Run the keyboard tests before a release.",
+        "subject": "testing",
+        "linked": [
+          "release"
+        ]
+      },
+      {
+        "learning": "Tag each release from main.",
+        "subject": "release"
+      },
+      {
+        "learning": "Check keyboard focus order in dialogs.",
+        "subject": "accessibility"
+      },
+      {
+        "learning": "Prefer small keyboard handlers in dialogs.",
+        "subject": "components",
+        "scope": "shared"
+      },
+      {
+        "learning": "Run the keyboard tests before a release.",
+        "subject": "testing",
+        "scope": "shared"
+      }
+    ],
+    "guidance": [
+      {
+        "id": "guidance:v1:79065fd153650ca1b5ae50bc34a63902b0a64dcd055a9f2d3b4cb98435cf6d68",
+        "fingerprint": "fingerprint:v1:79065fd153650ca1b5ae50bc34a63902b0a64dcd055a9f2d3b4cb98435cf6d68",
+        "scope": {
+          "kind": "project",
+          "repositoryIdentity": "remote:github.com/example/one"
+        },
+        "subjectKey": "testing",
+        "linkedSubjects": [
+          "release"
+        ],
+        "learning": "Run the keyboard tests before a release.",
+        "status": "active",
+        "confidence": "high",
+        "examples": [],
+        "evidenceIds": [
+          "evidence:v1:97b249b6-1337-40ba-a962-8d4040e1cea3"
+        ],
+        "independentEvidenceCount": 1,
+        "transitions": [
+          {
+            "from": null,
+            "to": "active",
+            "reason": "explicit-preference",
+            "source": "user",
+            "at": "2026-12-02T22:11:56.908Z"
+          }
+        ],
+        "createdAt": "2026-12-02T22:11:56.908Z",
+        "updatedAt": "2026-12-02T22:11:56.908Z"
+      },
+      {
+        "id": "guidance:v1:3a42ff29ad2420d82c2003e84419d7387fa7bf97f52b16187e78967d3e607d0a",
+        "fingerprint": "fingerprint:v1:3a42ff29ad2420d82c2003e84419d7387fa7bf97f52b16187e78967d3e607d0a",
+        "scope": {
+          "kind": "project",
+          "repositoryIdentity": "remote:github.com/example/one"
+        },
+        "subjectKey": "release",
+        "linkedSubjects": [],
+        "learning": "Tag each release from main.",
+        "status": "active",
+        "confidence": "high",
+        "examples": [],
+        "evidenceIds": [
+          "evidence:v1:dde53a87-1077-4fac-9ef5-12b72dc1e9c0"
+        ],
+        "independentEvidenceCount": 1,
+        "transitions": [
+          {
+            "from": null,
+            "to": "active",
+            "reason": "explicit-preference",
+            "source": "user",
+            "at": "2026-12-02T22:11:56.963Z"
+          }
+        ],
+        "createdAt": "2026-12-02T22:11:56.963Z",
+        "updatedAt": "2026-12-02T22:11:56.963Z"
+      },
+      {
+        "id": "guidance:v1:7a5e4a671bbf9632cf27b7cfb6b4bc90af50c23bd5950e52dbc5555853a6cb27",
+        "fingerprint": "fingerprint:v1:7a5e4a671bbf9632cf27b7cfb6b4bc90af50c23bd5950e52dbc5555853a6cb27",
+        "scope": {
+          "kind": "project",
+          "repositoryIdentity": "remote:github.com/example/one"
+        },
+        "subjectKey": "accessibility",
+        "linkedSubjects": [],
+        "learning": "Check keyboard focus order in dialogs.",
+        "status": "active",
+        "confidence": "high",
+        "examples": [],
+        "evidenceIds": [
+          "evidence:v1:48700bf3-2779-4555-84c4-bc0b56738a93"
+        ],
+        "independentEvidenceCount": 1,
+        "transitions": [
+          {
+            "from": null,
+            "to": "active",
+            "reason": "explicit-preference",
+            "source": "user",
+            "at": "2026-12-02T22:11:57.021Z"
+          }
+        ],
+        "createdAt": "2026-12-02T22:11:57.021Z",
+        "updatedAt": "2026-12-02T22:11:57.021Z"
+      },
+      {
+        "id": "guidance:v1:c62a576d2f5bce2d630a2d1b5eab0c882fca193645215f2876a11052522b43ad",
+        "fingerprint": "fingerprint:v1:c62a576d2f5bce2d630a2d1b5eab0c882fca193645215f2876a11052522b43ad",
+        "scope": {
+          "kind": "shared"
+        },
+        "subjectKey": "components",
+        "linkedSubjects": [],
+        "learning": "Prefer small keyboard handlers in dialogs.",
+        "status": "active",
+        "confidence": "high",
+        "examples": [],
+        "evidenceIds": [
+          "evidence:v1:5ae8b576-b956-496a-b8c8-bbfd732c51c2"
+        ],
+        "independentEvidenceCount": 1,
+        "transitions": [
+          {
+            "from": null,
+            "to": "active",
+            "reason": "explicit-preference",
+            "source": "user",
+            "at": "2026-12-02T22:11:57.083Z"
+          }
+        ],
+        "createdAt": "2026-12-02T22:11:57.083Z",
+        "updatedAt": "2026-12-02T22:11:57.083Z"
+      },
+      {
+        "id": "guidance:v1:7d5f21f82e146f4f807d28223726425a1d15949ab9c4dea65989ee5d116482d9",
+        "fingerprint": "fingerprint:v1:7d5f21f82e146f4f807d28223726425a1d15949ab9c4dea65989ee5d116482d9",
+        "scope": {
+          "kind": "shared"
+        },
+        "subjectKey": "testing",
+        "linkedSubjects": [],
+        "learning": "Run the keyboard tests before a release.",
+        "status": "active",
+        "confidence": "high",
+        "examples": [],
+        "evidenceIds": [
+          "evidence:v1:cf4179e5-3a46-4f33-9f99-f1a31fe39565"
+        ],
+        "independentEvidenceCount": 1,
+        "transitions": [
+          {
+            "from": null,
+            "to": "active",
+            "reason": "explicit-preference",
+            "source": "user",
+            "at": "2026-12-02T22:11:57.145Z"
+          }
+        ],
+        "createdAt": "2026-12-02T22:11:57.145Z",
+        "updatedAt": "2026-12-02T22:11:57.145Z"
+      }
+    ],
+    "retrievals": [
+      {
+        "subject": "testing",
+        "ids": [
+          "guidance:v1:79065fd153650ca1b5ae50bc34a63902b0a64dcd055a9f2d3b4cb98435cf6d68",
+          "guidance:v1:3a42ff29ad2420d82c2003e84419d7387fa7bf97f52b16187e78967d3e607d0a"
+        ]
+      },
+      {
+        "subject": "accessibility",
+        "query": "keyboard dialogs",
+        "ids": [
+          "guidance:v1:7a5e4a671bbf9632cf27b7cfb6b4bc90af50c23bd5950e52dbc5555853a6cb27",
+          "guidance:v1:c62a576d2f5bce2d630a2d1b5eab0c882fca193645215f2876a11052522b43ad"
+        ]
+      },
+      {
+        "subject": "nothing",
+        "query": "keyboard dialogs release",
+        "ids": [
+          "guidance:v1:7a5e4a671bbf9632cf27b7cfb6b4bc90af50c23bd5950e52dbc5555853a6cb27",
+          "guidance:v1:79065fd153650ca1b5ae50bc34a63902b0a64dcd055a9f2d3b4cb98435cf6d68",
+          "guidance:v1:c62a576d2f5bce2d630a2d1b5eab0c882fca193645215f2876a11052522b43ad"
+        ]
+      }
+    ]
+  },
+  "mixedCase": {
+    "steps": [
+      {
+        "learning": "Verify keyboard behavior.",
+        "source": "turn-1",
+        "repo": "mixed"
+      }
+    ],
+    "result": [
+      {
+        "fingerprint": "734518f8c9fce457367b0abbc0c0032af671828486b34a67f9345a4aab08600b",
+        "state": "candidate"
+      }
+    ]
+  }
+}
