@@ -24,7 +24,14 @@ const day = 24 * 60 * 60 * 1000
  * fresh app process on the same state file, so a test crashes the bridge by dropping one and
  * starting another. `coordinatorThread` stands for S2.2's daily thread: one launch per date.
  */
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port }: { pageSize?: number; wrap?: (port: T3Port) => T3Port } = {}) {
+type HostOptions = {
+  pageSize?: number
+  wrap?: (port: T3Port) => T3Port
+  /** Runs before each thread read the bridge makes, as a change landing mid-run would. */
+  beforeThreadRead?: () => Promise<void>
+}
+
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -46,7 +53,12 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port }
     return threadId
   }
   const t3 = wrap(fake.port)
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => handle, now, readLimit: pageSize })
+  const thread: typeof handle.thread = async (...args) => {
+    await beforeThreadRead?.()
+    return handle.thread(...args)
+  }
+  const bridgeBoard = { ...handle, thread }
+  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -300,5 +312,27 @@ test('A message whose post, root, or answered question was deleted is skipped, a
   for (const rid of [ui(1), ui(2), 'ask-1']) await host.handle.delete((await host.posted(rid)).id)
   await host.bridge().run()
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(5)])
+  assert.equal(host.fake.accepted.send, 1)
+})
+
+test('A reply deleted after the channel read and before the thread read is not sent; nor is one whose question goes then', async (t) => {
+  /** Per thread read, in order: the rids deleted just before it. */
+  const deletions: string[][] = []
+  const host: Awaited<ReturnType<typeof startHost>> = await startHost(t, {
+    async beforeThreadRead() {
+      for (const rid of deletions.shift() ?? []) await host.handle.delete((await host.posted(rid)).id)
+    },
+  })
+  await host.bridge().run()
+  await host.submit(...askedWork, { ...agent, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'And the docs?' })
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Deleted mid-run.' },
+    { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-2', text: 'Its question goes mid-run.' },
+    { kind: 'answer', rid: ui(3), root: 'work-1', text: 'This one goes.' },
+  )
+  // The channel page holds all three live; each goes just before the bridge reads its thread.
+  deletions.push([ui(1)], ['ask-2'])
+  await host.bridge().run()
+  assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3)])
   assert.equal(host.fake.accepted.send, 1)
 })

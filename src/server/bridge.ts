@@ -142,11 +142,13 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     const isMessage = message.re === null ? message.channel === channels.msg : labels.kind === 'answer'
     if (message.deleted || labels.by !== 'user' || labels.fwd !== undefined || !isMessage || labels.rid === undefined) return
     const id = labels.rid
+    // The thread as it is now: the page above may predate a deletion. A message that is gone, whose
+    // root is gone, or whose bound question is no live question in its thread cannot pass `verify`.
     const { root, replies } = await readWholeThread(port, message.re ?? message.id)
-    // A message whose root, or whose answered question, was deleted cannot pass `verify`: skip it.
-    const asked = labels.re === undefined || replies.some((reply) => !reply.deleted && reply.labels.rid === labels.re)
-    if (root.deleted || (message.re !== null && !asked)) return
-    const shown = message.re === null ? root : message
+    const shown = message.re === null ? root : replies.find((reply) => reply.id === message.id)
+    const asked = shown?.labels.re === undefined
+      || replies.some((reply) => !reply.deleted && reply.labels.rid === shown.labels.re && reply.labels.kind === 'ask')
+    if (root.deleted || !shown || shown.deleted || !asked) return
     const record = await recordFor(port, id, shown, root)
     if (!record) return void console.error(`devchat: bridge: out:${id} is not a record the app can use; message ${id} is not forwarded`)
     const { to } = record
