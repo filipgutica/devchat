@@ -446,7 +446,7 @@ test('A definite failure in one thread holds only that thread: its later reply w
   assert.equal(host.fake.accepted.send, 3)
 })
 
-test('A send whose answer was lost is held: never resent by a later run, a restart, or a re-approval, and marked once T3 shows it, even late', async (t) => {
+test('A send whose answer was lost is held, never resent on its own, and holds the later replies of its thread until T3 shows it or the user sends it again; other threads go on', async (t) => {
   /** The sends T3 has not shown yet: their answer was lost before T3 recorded them. */
   const late: string[] = []
   let lose = false
@@ -467,23 +467,41 @@ test('A send whose answer was lost is held: never resent by a later run, a resta
   lose = true
   await host.bridge().run()
   lose = false
-  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'A later reply goes on.' })
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'A later reply waits behind it.' })
+  await host.write({ kind: 'msg', rid: ui(3), text: 'Another thread goes on.' })
   // The reverse timing: a retry would begin while T3 has not shown the first send yet.
   host.fake.changeNamespace()
   await host.bridge().run()
   await host.bridge().run()
-  assert.deepEqual(host.delivered(to), [ui(2)], 'the held delivery is not resent; the next one goes')
+  assert.deepEqual(host.delivered(to), [ui(3)], 'the held delivery is not resent, its thread waits, another thread goes')
   assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
-  assert.equal(await host.bridge().resend(ui(2), ui(900)), 'sent')
+  assert.equal(await host.bridge().resend(ui(3), ui(900)), 'sent')
   assert.equal(await host.bridge().resend('ui-00000000-0000-4000-8000-000000000099', ui(900)), 'refused')
-  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), { [ui(1)]: 'uncertain', [ui(2)]: 'waiting' })
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(4)]), { [ui(1)]: 'uncertain', [ui(2)]: 'waiting' })
 
-  // T3 shows the first send at last: the next run finds its key and marks it, sending nothing.
+  // T3 shows the first send at last: the next run finds its key and marks it, sending nothing, and
+  // then the reply goes, in order.
   host.fake.post(to, 'user', late[0] ?? '')
   await host.bridge().run()
   assert.equal((await host.posted(ui(1))).labels.fwd, to)
-  assert.equal(host.fake.accepted.send, 1)
+  assert.deepEqual(host.delivered(to), [ui(3), ui(1), ui(2)])
   assert.equal(await host.bridge().resend(ui(1), ui(900)), 'sent')
+
+  // Send again releases the thread the same way: the resend arrives before the reply queued behind it.
+  await host.submit(
+    { ...agent, rid: 'work-2', kind: 'work', channel: 'work', text: 'Ship the second draft.' },
+    { ...agent, rid: 'ask-2', kind: 'ask', root: 'work-2', text: 'Now?' },
+  )
+  await host.write({ kind: 'answer', rid: ui(5), root: 'work-2', re: 'ask-2', text: 'Yes, now.' })
+  lose = true
+  await host.bridge().run()
+  lose = false
+  await host.write({ kind: 'answer', rid: ui(6), root: 'work-2', text: 'And tag it.' })
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(to).slice(3), [], 'the reply waits behind the held answer')
+  assert.equal(await host.bridge().resend(ui(5), ui(901)), 'resend')
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(to).slice(3), [ui(5), ui(6)])
 })
 
 test('Send again for a lost send that T3 shows by now marks it and sends no second copy, also after a re-approval', async (t) => {

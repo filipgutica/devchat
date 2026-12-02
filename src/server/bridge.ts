@@ -308,58 +308,85 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     return mark()
   }
 
-  /**
-   * One run. On first enable, with no state or under a new `epoch`, the cursor starts at each
-   * channel's head: nothing older is forwarded, so release 1 replies get no record and pending
-   * roots stay pending. Then the messages a definite failure left, then the posts after the cursor,
-   * in log order. A message that must be retried holds the later messages of its own thread, which
-   * wait behind it in `pending`, so two replies to one root arrive in order; other threads go on.
-   * A connection failure stops the run and keeps the cursor before the message.
-   */
-  async function run() {
-    const port = createBoardPort(openBoard())
+  /** The bridge state, started at each channel's head on first enable or under a new `epoch`. */
+  async function loadState(port: BoardPort) {
     const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
-    let state = await readBridgeState(stateFile)
-    if (state === null || state.epoch !== epoch) {
-      const cursor: Record<string, string> = {}
-      for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
-      state = { epoch, cursor, pending: [], attempts: {} }
+    const state = await readBridgeState(stateFile)
+    if (state !== null && state.epoch === epoch) return state
+    const cursor: Record<string, string> = {}
+    for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
+    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {} }
+    await writeBridgeState(stateFile, fresh)
+    return fresh
+  }
+
+  /**
+   * Attempts first: each run reads again for a held send, and sends one the user asked to send
+   * again. A delivery still held, or one to retry, blocks the later messages of its thread.
+   */
+  async function runAttempts(port: BoardPort, state: BridgeState, blocked: Set<string>) {
+    for (const id of Object.keys(state.attempts)) {
+      const message = await findOwn(port, `app:${id}`)
+      if (!message) continue
+      const root = message.re ?? message.id
+      if (blocked.has(root)) continue
+      const outcome = await deliver(port, state, message)
+      if (outcome === 'settled') continue
+      blocked.add(root)
+      if (outcome === 'retry') {
+        state.pending.push({ rid: id, root })
+        await writeBridgeState(stateFile, state)
+      }
+    }
+  }
+
+  /** The messages a definite failure left, in log order; one that fails again blocks its thread. */
+  async function runPending(port: BoardPort, state: BridgeState, blocked: Set<string>) {
+    for (const item of [...state.pending]) {
+      if (blocked.has(item.root)) continue
+      const message = await findOwn(port, `app:${item.rid}`)
+      const outcome = message ? await deliver(port, state, message) : 'settled'
+      if (outcome !== 'settled') blocked.add(item.root)
+      // Only a retry stays here; a held message waits among the attempts.
+      if (outcome !== 'retry') state.pending = state.pending.filter((other) => other !== item)
       await writeBridgeState(stateFile, state)
     }
-    try {
-      status = await t3.status()
-      if (status.state !== 'connected') return
-      // Attempts first: each run reads again for a held send, and sends one the user asked to resend.
-      // A resend that meets a definite failure sent nothing, so it joins the retries.
-      for (const id of Object.keys(state.attempts)) {
-        const message = await findOwn(port, `app:${id}`)
-        if (message && await deliver(port, state, message) === 'retry') {
-          state.pending.push({ rid: id, root: message.re ?? message.id })
+  }
+
+  /** The posts after the cursor, in log order; a message in a blocked thread waits in `pending`. */
+  async function runChannels(port: BoardPort, state: BridgeState, blocked: Set<string>) {
+    for (const channel of messageChannels) {
+      for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
+        for (const message of page.messages) {
+          const root = message.re ?? message.id
+          const outcome = blocked.has(root) && isCandidate(message) ? 'retry' : await deliver(port, state, message)
+          if (outcome !== 'settled') blocked.add(root)
+          if (outcome === 'retry') state.pending.push({ rid: message.labels.rid ?? '', root })
+          state.cursor[channel] = message.id
           await writeBridgeState(stateFile, state)
         }
       }
-      const held = new Set<string>()
-      for (const item of [...state.pending]) {
-        if (held.has(item.root)) continue
-        const message = await findOwn(port, `app:${item.rid}`)
-        if (message && await deliver(port, state, message) === 'retry') held.add(item.root)
-        else state.pending = state.pending.filter((other) => other !== item)
-        await writeBridgeState(stateFile, state)
-      }
-      for (const channel of messageChannels) {
-        for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
-          for (const message of page.messages) {
-            const root = message.re ?? message.id
-            const waits = held.has(root) && isCandidate(message)
-            if (waits || await deliver(port, state, message) === 'retry') {
-              held.add(root)
-              state.pending.push({ rid: message.labels.rid ?? '', root })
-            }
-            state.cursor[channel] = message.id
-            await writeBridgeState(stateFile, state)
-          }
-        }
-      }
+    }
+  }
+
+  /**
+   * One run. On first enable, with no state or under a new `epoch`, the cursor starts at each
+   * channel's head: nothing older is forwarded, so release 1 replies get no record and pending
+   * roots stay pending. Then the held and resent deliveries, the messages a definite failure left,
+   * and the posts after the cursor, in log order. A message held or to retry blocks the later
+   * messages of its own thread, which wait behind it in `pending`, so a thread's messages arrive in
+   * order; other threads go on. A connection failure stops the run and keeps the cursor before the message.
+   */
+  async function run() {
+    const port = createBoardPort(openBoard())
+    const state = await loadState(port)
+    try {
+      status = await t3.status()
+      if (status.state !== 'connected') return
+      const blocked = new Set<string>()
+      await runAttempts(port, state, blocked)
+      await runPending(port, state, blocked)
+      await runChannels(port, state, blocked)
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       if (error.state) status = { state: error.state }
@@ -417,8 +444,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       const attempt = state.attempts[id]
       found[id] = record.labels.undeliverable ? 'undeliverable' : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'waiting'
     }
-    if (unrecorded.length === 0 || status.state !== 'connected') return found
     const waiting = new Set(state.pending.map(({ rid }) => rid))
+    if (unrecorded.every((id) => waiting.has(id)) || status.state !== 'connected') {
+      for (const id of unrecorded) if (waiting.has(id)) found[id] = 'waiting'
+      return found
+    }
     for (const channel of messageChannels) {
       for await (const page of channelPages(port, channel, state.cursor[channel] ?? '0')) {
         for (const message of page.messages) if (isCandidate(message)) waiting.add(message.labels.rid ?? '')
