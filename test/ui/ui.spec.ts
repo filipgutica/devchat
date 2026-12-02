@@ -1434,6 +1434,24 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(lost).toHaveText('Delivery uncertain')
   })
 
+  test('A held message whose coordinator thread is gone reads that its delivery could not be confirmed', async ({ page, host }) => {
+    await host.pass()
+    await open(page, host, '#/global?tab=messages')
+    await composer(page, 'Message #global').fill('Starts the thread.')
+    await composer(page, 'Message #global').press('Enter')
+    await host.pass()
+    await composer(page, 'Message #global').fill('T3 took it; the answer was lost.')
+    await composer(page, 'Message #global').press('Enter')
+    host.t3?.failNext({ kind: 'lost' })
+    await host.pass()
+    host.t3?.removeThread('thread-1')
+    await host.pass()
+    await page.reload()
+    const row = rows(page, 'Open messages in #global').filter({ hasText: 'T3 took it' })
+    await expect(row.locator('.delivery')).toHaveText('Thread is gone; delivery could not be confirmed')
+    await expect(row.getByRole('button', { name: 'Send again' })).toHaveCount(0)
+  })
+
   test('A message whose coordinator thread is gone reads Not delivered: thread is gone', async ({ page, host }) => {
     await host.pass()
     await open(page, host, '#/global?tab=messages')

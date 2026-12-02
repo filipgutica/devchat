@@ -22,7 +22,8 @@ export const isUserMessage = (message: Message) => message.labels.by === 'user'
 
 /**
  * Where the user's message stands (§12, "Honest delivery text"). `fwd` means T3 accepted it. A
- * delivery the bridge holds is uncertain, one whose coordinator thread is gone is not delivered, and
+ * delivery the bridge holds is uncertain, one whose coordinator thread is gone is not delivered (or
+ * could not be confirmed, when T3 may have taken a try before the thread went), and
  * one it took up but has not sent for 10 minutes is not delivered. Only a message the bridge took up
  * can read as not delivered: one from before it was on never will. Otherwise a message in `msg` is
  * saved, or waits while the coordinator is not connected; an answer in a work thread shows a line
@@ -33,6 +34,7 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
   if (message.labels.fwd) return 'Sent to the coordinator'
   const state = message.labels.rid === undefined ? undefined : states[message.labels.rid]
   if (state === 'undeliverable') return 'Not delivered: thread is gone'
+  if (state === 'unconfirmed') return 'Thread is gone; delivery could not be confirmed'
   if (state === 'uncertain') return 'Delivery uncertain'
   if (state === 'sending') return 'Sending again'
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs

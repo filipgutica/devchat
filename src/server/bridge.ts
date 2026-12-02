@@ -35,6 +35,11 @@ const bridgeStateSchema = z.object({
     /** The rid of every Send again request taken, so a replay of one asks for nothing more. */
     requests: z.array(z.string()).default([]),
   })),
+  /**
+   * Deliveries whose `to` thread was confirmed gone while a try was unresolved: T3 may have shown
+   * it before the thread went, so their delivery could not be confirmed either way.
+   */
+  unconfirmed: z.array(z.string()).default([]),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
 type Attempt = BridgeState['attempts'][string]
@@ -243,6 +248,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     // gone marks it, so a later run skips it and the thread's later messages go on.
     const gone = async () => {
       await port.setLabels(record.id, { set: { undeliverable: 'to-missing' } })
+      if ((state.attempts[id]?.tries.length ?? 0) > 0) state.unconfirmed.push(id)
       delete state.attempts[id]
       await save()
       console.error(`devchat: bridge: the coordinator thread of out:${id} is gone; it is not delivered`)
@@ -315,7 +321,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     if (state !== null && state.epoch === epoch) return state
     const cursor: Record<string, string> = {}
     for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
-    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {} }
+    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, unconfirmed: [] }
     await writeBridgeState(stateFile, fresh)
     return fresh
   }
@@ -457,7 +463,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
         continue
       }
       const attempt = state.attempts[id]
-      found[id] = record.labels.undeliverable ? 'undeliverable' : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'waiting'
+      const ended = state.unconfirmed.includes(id) ? 'unconfirmed' : 'undeliverable'
+      found[id] = record.labels.undeliverable ? ended : attempt?.resend ? 'sending' : attempt?.held ? 'uncertain' : 'waiting'
     }
     const waiting = new Set(state.pending.map(({ rid }) => rid))
     if (unrecorded.every((id) => waiting.has(id)) || status.state !== 'connected') {
