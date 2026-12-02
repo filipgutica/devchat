@@ -36,6 +36,8 @@ async function startStub(t: TestContext) {
   const log: Logged[] = []
   const tokens = new Set<string>()
   const sessions = new Set<string>()
+  /** The token that started each session. */
+  const sessionTokens = new Map<string, string>()
   const pending = new Map<string, { challenge: string; clientId: string; redirect: string }>()
   const codes = new Map<string, string>(Object.entries(minted))
   const stub = {
@@ -80,6 +82,8 @@ async function startStub(t: TestContext) {
     mcpPad: 0,
     oauthPad: 0,
     issued: 0,
+    /** Requests sent under a session another token started. */
+    crossed: 0,
     /** Every body the stub sent, so a test can look for a planted secret in what the app passes on. */
     sent: [] as string[],
     revoke: (token: string) => void tokens.delete(token),
@@ -164,10 +168,14 @@ async function startStub(t: TestContext) {
       const ids = stub.sessionIds ?? [id]
       stub.sessionIds = undefined
       // Each value, and the values joined as a client that reads one header would, is a session the stub serves.
-      for (const one of [...ids, ids.join(', ')]) sessions.add(one)
+      for (const one of [...ids, ids.join(', ')]) {
+        sessions.add(one)
+        sessionTokens.set(one, token)
+      }
       return send(response, 200, { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'T3 Code', version: 'stub' } } }, { 'mcp-session-id': ids.length === 1 ? ids[0] ?? id : ids })
     }
     if (typeof session !== 'string' || !sessions.has(session)) return send(response, stub.lostSession, { error: 'unknown session' })
+    if (sessionTokens.get(session) !== token) stub.crossed += 1
     if (message.method === 'notifications/initialized') return void response.writeHead(202).end()
     if (stub.httpFail) {
       const status = stub.httpFail
@@ -471,18 +479,8 @@ test('T3 on port 80 writes iss without the port: the client compares origins in 
   const stub = await startStub(t)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-80-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const stubPort = new URL(stub.origin).port
   // T3 on port 80, which a test can't bind: each request goes to the stub's port instead.
-  const post: Parameters<typeof createT3Mcp>[0]['post'] = (url, headers, body, signal) => new Promise((resolve, reject) => {
-    const target = new URL(url)
-    target.port = stubPort
-    const sent = request(target, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, signal }, (response) => resolve({
-      status: response.statusCode ?? 0, headers: (name) => response.headersDistinct[name] ?? [], body: response, close: () => response.destroy(),
-    }))
-    sent.on('error', reject)
-    sent.end(body)
-  })
-  const client = createT3Mcp({ origin: 'http://127.0.0.1:80', access: 'auto', tokenFile: join(dir, 't3.json'), version: '0', post, now: () => new Date('2026-12-02T12:00:00Z') })
+  const client = createT3Mcp({ origin: 'http://127.0.0.1:80', access: 'auto', tokenFile: join(dir, 't3.json'), version: '0', post: postTo(stub), now: () => new Date('2026-12-02T12:00:00Z') })
   stub.issuer = 'http://127.0.0.1'
   assert.deepEqual(await client.connect('AUTO-FIRST0000001'), { expiresAt: '2027-01-01T12:00:00.000Z' })
   assert.deepEqual(await client.status(), { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' })
@@ -491,6 +489,48 @@ test('T3 on port 80 writes iss without the port: the client compares origins in 
     stub.issuer = issuer
     await assert.rejects(client.connect('AUTO-SECOND000002'), (error) => error instanceof T3ConnectError && error.reason === 't3', issuer)
   }
+})
+
+test('A session that fails to start, as a re-approval replaced its token, leaves the newer session in place', async (t) => {
+  const stub = await startStub(t)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-race-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let release = () => {}
+  let gate: Promise<void> | null = null
+  const client = createT3Mcp({ origin: stub.origin, access: 'auto', tokenFile: join(dir, 't3.json'), version: '0', now: () => new Date('2026-12-02T12:00:00Z'),
+    post: postTo(stub, async (body) => {
+      if (gate && body.includes('"method":"initialize"')) {
+        const held = gate
+        gate = null
+        await held
+      }
+    }) })
+  await client.connect('AUTO-FIRST0000001')
+  // A status check with the first token starts a session; its initialize waits.
+  gate = new Promise((resolve) => { release = resolve })
+  const first = client.status()
+  // Meanwhile the user approves again, and a check with the new token starts its own session.
+  stub.revoke('token-1-secret')
+  await client.connect('AUTO-SECOND000002')
+  assert.equal((await client.status()).state, 'connected')
+  // The first token's initialize now meets a 401.
+  release()
+  assert.equal((await first).state, 'not-connected')
+  // The newer session stays: the next call starts none.
+  assert.equal((await client.status()).state, 'connected')
+  assert.deepEqual({ initializes: stub.log.filter(({ method }) => method === 'initialize').length, crossed: stub.crossed }, { initializes: 2, crossed: 0 })
+})
+
+test('A session belongs to the token that started it: once the token file holds another, the client starts a new session', async (t) => {
+  const { stub, client, tokenFile } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  assert.equal((await client.status()).state, 'connected')
+  // Another approval writes a new token where this client's session can't see it, as a re-approval
+  // that lands between a call's token read and its session does.
+  const other = createT3Mcp({ origin: stub.origin, access: 'auto', tokenFile, version: '0', now: () => new Date('2026-12-02T12:00:00Z') })
+  await other.connect('AUTO-SECOND000002')
+  assert.equal((await client.status()).state, 'connected')
+  assert.equal(stub.crossed, 0, 'no request went under a session another token started')
 })
 
 test('A code for another level fails and leaves the old token in place; a new code of the level replaces it', async (t) => {
@@ -615,6 +655,31 @@ test('An answer over the cap is refused, counted in bytes: an MCP answer over 4 
     assert.deepEqual(await client.status(), { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' }, `${answer}: the next answer reads`)
   }
 })
+
+/**
+ * Sends each request to the stub over its own connection, as the client's transport does, to the
+ * stub's port whatever port the URL names; `before` runs first, with the request's body.
+ */
+function postTo(stub: { origin: string }, before: (body: string) => Promise<void> = async () => {}): NonNullable<Parameters<typeof createT3Mcp>[0]['post']> {
+  const port = new URL(stub.origin).port
+  return async (url, headers, body, signal) => {
+    await before(body)
+    return new Promise((resolve, reject) => {
+      const target = new URL(url)
+      target.port = port
+      const sent = request(target, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, signal }, (response) => {
+        // `header` too, the one-value reader an older client calls, so a test can run against it.
+        const answer = {
+          status: response.statusCode ?? 0, headers: (name: string) => response.headersDistinct[name] ?? [], header: (name: string) => response.headersDistinct[name]?.[0],
+          body: response, close: () => response.destroy(),
+        }
+        resolve(answer)
+      })
+      sent.on('error', reject)
+      sent.end(body)
+    })
+  }
+}
 
 /**
  * The app's T3 side as main builds it, over the stub, with a board in memory, the state writer,

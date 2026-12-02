@@ -271,7 +271,8 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
   // In canonical form, as T3 writes it: on port 80, `http://127.0.0.1`, so `iss` and `resource` match T3's.
   const origin = new URL(t3Origin.parse(configured)).origin
   const endpoint = `${origin}/mcp`
-  let session: Promise<string | null> | null = null
+  /** The MCP session, with the token that started it: a session belongs to that token alone. */
+  let session: { token: string; id: Promise<string | null> } | null = null
   let nextId = 0
   let logged = ''
 
@@ -353,18 +354,29 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
    */
   async function rpc(token: TokenFile, method: string, params: object) {
     for (let retry = false; ; retry = true) {
-      const current = session ??= initialize(token).catch((error: unknown) => {
-        session = null
-        throw error
-      })
+      const current = sessionFor(token)
       try {
-        return (await request(token, await current, method, params)).result
+        return (await request(token, await current.id, method, params)).result
       } catch (error) {
         if (retry) throw afterLostSession(error)
         if (!(error instanceof SessionGone)) throw error
         if (session === current) session = null
       }
     }
+  }
+
+  /**
+   * The session for `token`: the current one when that token started it, else a new one, which
+   * replaces it. A session that fails to start goes, unless a newer one took its place meanwhile.
+   */
+  function sessionFor(token: TokenFile) {
+    if (session?.token === token.token) return session
+    const started = { token: token.token, id: initialize(token) }
+    session = started
+    started.id.catch(() => {
+      if (session === started) session = null
+    })
+    return started
   }
 
   /** The token to send: a definite `not-connected` without one, or once it expired. */
@@ -510,8 +522,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     if (!issued.success) throw new T3ConnectError('t3')
     const expiresAt = new Date(now().getTime() + issued.data.expires_in * 1000).toISOString()
     await writePrivateFile(tokenFile, JSON.stringify({ origin, access, token: issued.data.access_token, expiresAt } satisfies TokenFile))
-    // A session belongs to the token that started it.
-    session = null
+    // The next call, with the new token, starts its own session (`sessionFor`).
     return { expiresAt }
   }
 
