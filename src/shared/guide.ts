@@ -50,6 +50,19 @@ export const guideFingerprint = ({ channel, subject, text }: { channel: string; 
 export const guideRid = (fingerprint: string) => `g-${fingerprint.slice(0, 32)}`
 
 /**
+ * A migrated record's channel and `rid`, from its source as the bundle holds it: the rid a fresh
+ * capture of the source text gets, so a recapture finds it. A line edited in the migration preview
+ * keeps this rid; only its text changes. A project record for a repo Board cannot name stays local.
+ */
+export function migratedRid(source: { subject: string; text: string } & ({ scope: 'shared' } | { scope: 'project'; repo: string })):
+  { channel: string; rid: string } | { refused: string | null } {
+  const { subject, text } = source
+  const channel = guideChannelFor(source.scope === 'shared' ? undefined : source.repo)
+  if (channel === null) return { refused: source.scope === 'project' ? guideRepoRefusal(source.repo) : null }
+  return { channel, rid: guideRid(guideFingerprint({ channel, subject, text })) }
+}
+
+/**
  * Where an observation comes from: a harness session (the router's session key), which promotion
  * counts once, or a manual source with no session key, which it never counts (Field Guide's manual pointer).
  */

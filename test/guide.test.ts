@@ -8,7 +8,7 @@ import { migrationReceipt, sourceList } from '../src/host/migrate.ts'
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
-  guideRepoRefusal, observationId, observationPost, observationSource, pinChange, promotedState, recapture, type ObservationSource,
+  guideRepoRefusal, migratedRid, observationId, observationPost, observationSource, pinChange, promotedState, recapture, type ObservationSource,
 } from '../src/shared/guide.ts'
 import {
   fitsGuideText, guideChannel, guideRecordLabels, guideStates, guideTextMax, intentSchema, migrationBundle, observationLabels, rid as ridSchema,
@@ -101,6 +101,14 @@ const fixture = z.strictObject({
   migration: z.strictObject({
     sourceList: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), read: z.string() }),
     receipt: z.strictObject({ channel: z.literal('sys'), query: z.array(z.string()), labels, read: z.string(), example: labels }),
+    rids: z.array(z.strictObject({
+      name: z.string(),
+      source: z.discriminatedUnion('scope', [
+        z.strictObject({ scope: z.literal('shared'), subject: z.string(), text: z.string() }),
+        z.strictObject({ scope: z.literal('project'), repo: z.string(), subject: z.string(), text: z.string() }),
+      ]),
+      edited: z.string().nullable(), channel: z.string().nullable(), rid: z.string().nullable(),
+    })),
   }),
 }).parse(read('guide.json'))
 
@@ -314,6 +322,19 @@ test('guide.json record labels and bundles: valid examples parse, invalid ones a
   for (const { name, bundle } of fixture.bundles.valid) assert.deepEqual(migrationBundle.parse(bundle), bundle, name)
   for (const { name, bundle } of fixture.bundles.invalid) assert.equal(migrationBundle.safeParse(bundle).success, false, name)
 })
+
+for (const c of fixture.migration.rids) {
+  test(`guide.json migrated rid: ${c.name}`, () => {
+    const mapped = migratedRid(c.source)
+    assert.deepEqual(mapped, c.channel === null || c.rid === null
+      ? { refused: c.source.scope === 'project' ? guideRepoRefusal(c.source.repo) : null }
+      : { channel: c.channel, rid: c.rid })
+    if (c.channel === null || c.rid === null) return
+    // A recapture of the source text finds the migrated record; a capture of the edited text is another record.
+    assert.equal(guideRid(guideFingerprint({ channel: c.channel, subject: c.source.subject, text: c.source.text })), c.rid)
+    if (c.edited !== null) assert.notEqual(guideRid(guideFingerprint({ channel: c.channel, subject: c.source.subject, text: c.edited })), c.rid)
+  })
+}
 
 test('guide.json migration: the source list and receipt labels are the ones devchat-host migrate writes', () => {
   const { sourceList: list, receipt } = fixture.migration

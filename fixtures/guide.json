@@ -1671,6 +1671,54 @@
         "sources": "0",
         "done": "1"
       }
-    }
+    },
+    "rids": [
+      {
+        "name": "a kept shared record: the rid a fresh capture of its text gets",
+        "source": {
+          "scope": "shared",
+          "subject": "pr-review",
+          "text": "Run the full test suite before you open a pull request."
+        },
+        "edited": null,
+        "channel": "guide/global",
+        "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+      },
+      {
+        "name": "a shared record edited in preview keeps the rid of its source text",
+        "source": {
+          "scope": "shared",
+          "subject": "pr-review",
+          "text": "Run the full test suite before you open a pull request."
+        },
+        "edited": "Run the full test suite and the linter before you open a pull request.",
+        "channel": "guide/global",
+        "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+      },
+      {
+        "name": "a project record maps to its lowercase project channel",
+        "source": {
+          "scope": "project",
+          "repo": "example/project",
+          "subject": "release-notes",
+          "text": "Name the migration in the release notes."
+        },
+        "edited": null,
+        "channel": "guide/gh/example/project",
+        "rid": "g-d40600b287d7c6d76414cecb64c31709"
+      },
+      {
+        "name": "a project record for a repo Board cannot name stays local",
+        "source": {
+          "scope": "project",
+          "repo": "example/project.docs",
+          "subject": "release-notes",
+          "text": "Name the migration in the release notes."
+        },
+        "edited": null,
+        "channel": null,
+        "rid": null
+      }
+    ]
   }
 }
