@@ -218,5 +218,5 @@ export function reactionText(react: Reaction, onAsk: boolean) {
 }
 
 export type UserWrite = z.infer<typeof userWriteSchema>
-/** A UI write the state writer makes as a post: every kind but `resend`, which goes to the bridge. */
+/** A UI write the state writer makes as a post: every kind but `resend` and `stop`, which go to the bridge. */
 export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' | 'stop' }>
