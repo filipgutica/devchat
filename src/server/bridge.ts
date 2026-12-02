@@ -273,7 +273,12 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
     // its own, since T3 may still show a try later. Each run reads again, before any send.
     const attempt = state.attempts[id]
     if (attempt && attempt.tries.length > 0) {
-      const check = await reconcile(to, attempt.tries)
+      const check = await reconcile(to, attempt.tries).catch(async (error: unknown) => {
+        // A lost connection stops the run, and the check did not happen either way.
+        attempt.unchecked = true
+        await save()
+        throw error
+      })
       if (check === 'found') return mark()
       if (check === 'gone') return gone()
       if (check === 'unknown') attempt.unchecked = true

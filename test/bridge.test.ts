@@ -740,3 +740,20 @@ test('A send whose answer is still in flight reads as confirming, not waiting, a
   await running
   assert.ok((await host.posted(ui(1))).labels.fwd)
 })
+
+test('A queued Send again whose check meets a lost connection reads as checking, and sends once the check succeeds', async (t) => {
+  const host = await startHost(t)
+  await host.bridge().run()
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Its send timed out.' })
+  host.fake.failNext({ kind: 'timeout' })
+  await host.bridge().run()
+  const bridge = host.bridge()
+  assert.equal(await bridge.resend(ui(1), ui(900)), 'resend')
+  host.fake.failNext({ kind: 'definite', state: 'not-connected' })
+  await bridge.run()
+  assert.equal(bridge.status().state, 'not-connected')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'checking' })
+  await bridge.run()
+  assert.equal((await host.posted(ui(1))).labels.fwd, to)
+})
