@@ -1649,6 +1649,9 @@ test.describe('a page at an address the host does not take', () => {
     const alert = page.getByRole('alert')
     await expect(alert).toHaveText(`devchat doesn't answer at localhost:${port}. Open it at 127.0.0.1:${port} or devchat.invalid:${port}.`)
     await expect(alert.getByRole('link', { name: `127.0.0.1:${port}` })).toHaveAttribute('href', `http://127.0.0.1:${port}/#/global`)
+  // The refusal takes the board's place: nothing loads, and there is nowhere to type.
+  await expect(page.getByText('Loading…')).toHaveCount(0)
+  await expect(page.getByRole('textbox')).toHaveCount(0)
   })
 })
 
@@ -1657,12 +1660,29 @@ test('A page at an address the host does not take says so without naming the hos
   await page.goto(`http://localhost:${port}/#/needs-you`)
   await expect(page.getByRole('alert')).toHaveText(`devchat doesn't answer at localhost:${port}. Open it at its tailnet address, the one devchat-host set up.`)
   await expect(page.getByRole('alert').getByRole('link')).toHaveCount(0)
+  // The refusal takes the board's place: nothing loads, and there is nowhere to type.
+  await expect(page.getByText('Loading…')).toHaveCount(0)
+  await expect(page.getByRole('textbox')).toHaveCount(0)
 })
 
 /** The bottom edge of each part of a phone screen, in CSS pixels from the top of the viewport. */
 const bottomOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().bottom)
 const topOf = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().top)
 const phone = { width: 375, height: 812 }
+/**
+ * Sets what `visualViewport` reports, as an on-screen keyboard or a pinch zoom would, and fires the
+ * resize the browser would; null puts the real values back. Playwright cannot open a soft keyboard.
+ */
+async function simulateVisualViewport(page: Page, value: { height: number; offsetTop: number; scale: number } | null) {
+  await page.evaluate((next) => {
+    const viewport = window.visualViewport!
+    for (const key of ['height', 'offsetTop', 'scale'] as const) {
+      if (next) Object.defineProperty(viewport, key, { configurable: true, get: () => next[key] })
+      else delete (viewport as unknown as Record<string, unknown>)[key]
+    }
+    viewport.dispatchEvent(new Event('resize'))
+  }, value)
+}
 /** Two edges meet, to the device pixel: WebKit's iPhone at 3x can round a sticky edge by a fraction. */
 const expectEdge = (actual: number, expected: number) => expect(Math.abs(actual - expected), `${actual} ≈ ${expected}`).toBeLessThanOrEqual(1)
 
@@ -1736,13 +1756,14 @@ for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: 
     await composer(page, label).focus()
     await expect(bar).toBeHidden()
     expectEdge(await bottomOf(foot), phone.height)
-    // Above the keyboard: the inset a visual-viewport resize sets lifts the composer by as much.
-    expectEdge(await foot.evaluate((element) => {
-      document.documentElement.style.setProperty('--keyboard-inset', '300px')
-      const bottom = element.getBoundingClientRect().bottom
-      document.documentElement.style.setProperty('--keyboard-inset', '0px')
-      return bottom
-    }), phone.height - 300)
+    // Above the keyboard, at any zoom: a keyboard shrinks the visual viewport, and the composer
+    // follows the visible edge, here at 1 and while pinch-zoomed to 1.5.
+    for (const keyboard of [{ height: 512, offsetTop: 0, scale: 1 }, { height: 240, offsetTop: 120, scale: 1.5 }]) {
+      await simulateVisualViewport(page, keyboard)
+      expectEdge(await bottomOf(foot), keyboard.offsetTop + keyboard.height)
+    }
+    await simulateVisualViewport(page, null)
+    expectEdge(await bottomOf(foot), phone.height)
 
     await page.getByRole('heading', { name: '#global', level: 1 }).click()
     await expect(bar).toBeVisible()
@@ -1765,6 +1786,24 @@ test('On a phone a long list scrolls behind the pinned composer, and its last ro
   const last = rows(page, 'Open todos in #global').last()
   await expect(last).toContainText('Todo 30.')
   expect(await bottomOf(last)).toBeLessThanOrEqual(await topOf(foot))
+
+  // Tabbing down the list from the top scrolls each focused row fully into view above the footer (WCAG
+  // 2.4.11), and still does once a long draft has made the footer taller.
+  for (const draft of ['', 'One\nTwo\nThree\nFour']) {
+    if (draft) {
+      await composer(page, 'New todo in #global').fill(draft)
+      await expect.poll(async () => (await foot.boundingBox())!.height).toBeGreaterThan(100)
+    }
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await rows(page, 'Open todos in #global').first().getByRole('link').focus()
+    for (let n = 2; n <= 30; n++) {
+      await page.keyboard.press('Tab')
+      const row = page.locator('li:has(> a:focus)')
+      await expect(row).toContainText(`Todo ${n}.`)
+      expect(await topOf(row), `Todo ${n} top`).toBeGreaterThanOrEqual(0)
+      expect(await bottomOf(row), `Todo ${n} bottom, draft ${JSON.stringify(draft)}`).toBeLessThanOrEqual(await topOf(foot))
+    }
+  }
 })
 
 test('On a phone the reply composer of an open thread sits above the bottom bar @composer', async ({ page, host }) => {
@@ -1780,4 +1819,27 @@ test('On a phone the reply composer of an open thread sits above the bottom bar 
   await reply.getByRole('textbox').focus()
   await expect(bar).toBeHidden()
   expectEdge(await bottomOf(reply), phone.height)
+})
+
+test('On a phone the bar remembers the last channel across a reload, and falls back to #global without storage', async ({ page, host }) => {
+  await page.setViewportSize(phone)
+  const bar = page.getByRole('navigation', { name: 'Switch view' })
+  await open(page, host, '#/repo/example/devchat?tab=work')
+  await open(page, host, '#/needs-you')
+  await page.reload()
+  await expect(bar.getByRole('link', { name: '#devchat', exact: true })).toHaveAttribute('href', '#/repo/example/devchat?tab=work')
+
+  // Storage that throws, as in a locked-down private window: the bar still works, from #global.
+  const blocked = await page.context().newPage()
+  await blocked.setViewportSize(phone)
+  await blocked.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError') } }))
+  const errors: string[] = []
+  blocked.on('pageerror', (error) => errors.push(error.message))
+  await open(blocked, host, '#/needs-you')
+  const blockedBar = blocked.getByRole('navigation', { name: 'Switch view' })
+  await expect(blockedBar.getByRole('link', { name: '#global', exact: true })).toBeVisible()
+  await open(blocked, host, '#/repo/example/devchat')
+  await expect(blockedBar.getByRole('link', { name: '#devchat', exact: true })).toHaveAttribute('aria-current', 'page')
+  expect(errors).toEqual([])
+  await blocked.close()
 })

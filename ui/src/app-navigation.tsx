@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type Reac
 import { channelName } from './format.ts'
 import { Icon } from './icons.tsx'
 import type { Tab } from './api.ts'
-import { routeHref, type Route, type View } from './route.ts'
+import { parseRoute, routeHref, type Route, type View } from './route.ts'
 
 type NavigationProps = {
   view: View
@@ -20,6 +20,21 @@ const phone = '(max-width: 800px)'
 /** A channel and the tab it was last open on. */
 type ChannelPlace = { repo: string | null; tab: Tab }
 
+/** Where the bottom bar's channel is kept between visits, as its route. */
+const lastChannelKey = 'devchat:last-channel'
+const channelHref = (place: ChannelPlace) => routeHref({ view: { kind: 'channel', ...place, resolved: false }, thread: null })
+
+/** The channel kept from an earlier visit, or #global when none is kept or storage is blocked. */
+function keptChannel(): ChannelPlace {
+  try {
+    const { view } = parseRoute(localStorage.getItem(lastChannelKey) ?? '')
+    if (view.kind === 'channel') return { repo: view.repo, tab: view.tab }
+  } catch {
+    // Storage is blocked, as in some private windows: the bar starts from #global.
+  }
+  return { repo: null, tab: 'todos' }
+}
+
 /**
  * The app's navigation around its content. Wider screens show the sidebar. Phones show the app bar
  * (the view's name and search) on top and the bottom bar below the content: Needs you, the last
@@ -28,8 +43,8 @@ type ChannelPlace = { repo: string | null; tab: Tab }
 export function AppNavigation({ view, repos, waiting, navigate, children }: NavigationProps) {
   const [query, setQuery] = useState(view.kind === 'search' ? view.q : '')
   const [drawerOpen, setDrawerOpen] = useState(false)
-  // The bottom bar's channel: the one in view, else the last one visited, #global at first.
-  const [lastChannel, setLastChannel] = useState<ChannelPlace>({ repo: null, tab: 'todos' })
+  // The bottom bar's channel: the one in view, else the last one visited, kept across reloads; #global at first.
+  const [lastChannel, setLastChannel] = useState(keptChannel)
   if (view.kind === 'channel' && (view.repo !== lastChannel.repo || view.tab !== lastChannel.tab)) {
     setLastChannel({ repo: view.repo, tab: view.tab })
   }
@@ -39,6 +54,14 @@ export function AppNavigation({ view, repos, waiting, navigate, children }: Navi
   const search = useRef<HTMLInputElement>(null)
   const focusOnSearch = useRef(false)
   const followedLink = useRef(false)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(lastChannelKey, channelHref(lastChannel))
+    } catch {
+      // Storage is blocked: the bar remembers the channel until the page reloads.
+    }
+  }, [lastChannel])
 
   useEffect(() => {
     const width = matchMedia(phone)
@@ -148,7 +171,7 @@ export function AppNavigation({ view, repos, waiting, navigate, children }: Navi
           aria-label={waiting > 0 ? `Needs you, ${waiting} waiting` : undefined}>
           Needs you{waiting > 0 && <> <span className="count">{waiting}</span></>}
         </a>
-        <a href={routeHref({ view: { kind: 'channel', ...lastChannel, resolved: false }, thread: null })}
+        <a href={channelHref(lastChannel)}
           aria-current={view.kind === 'channel' ? 'page' : undefined}>
           <span className="tabbar-label">{channelName(lastChannel.repo, repos)}</span>
         </a>

@@ -191,6 +191,7 @@ export function App() {
   }, [])
 
   const { view } = route
+  const refused = !offline && readError instanceof WrongHost ? readError : null
   const threads = list?.key === viewKey(view) ? list.threads ?? undefined : undefined
   const shared = { route, repos, navigate, t3 }
   const waiting = needsYou?.open.length ?? 0
@@ -214,25 +215,27 @@ export function App() {
                 <p>Offline: devchat can't be reached. {loadedAt ? `Showing what loaded at ${clock(loadedAt)}. ` : ''}It checks again every 15 seconds.</p>
               </div>
             )}
-            {readError && !offline && (
-              <div className="alert danger" role="alert">
-                <Icon name="alert" />
-                {readError instanceof WrongHost ? <WrongHostText hosts={readError.hosts} /> : <p>{readError.message}</p>}
-              </div>
-            )}
+            {readError && !offline && !refused && <div className="alert danger" role="alert"><Icon name="alert" /><p>{readError.message}</p></div>}
           </div>
-          <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate}>
-            <main id="main" tabIndex={-1}>
-              {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
-              {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
-              {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
-              {view.kind === 'not-found' && <NotFoundView />}
+          {/* At an address the host does not take, nothing loads and nothing can be written: the page says only that. */}
+          {refused ? (
+            <main id="main" tabIndex={-1} className="refused">
+              <div className="alert danger" role="alert"><Icon name="alert" /><WrongHostText hosts={refused.hosts} /></div>
             </main>
-            {route.thread && (
-              <ThreadPane key={route.thread} rid={route.thread} repos={repos} t3={t3} offline={offline} onClose={closeThread} onSaved={onSaved}
-                thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
-            )}
-          </AppNavigation>
+          ) : (
+            <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate}>
+              <main id="main" tabIndex={-1}>
+                {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
+                {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
+                {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
+                {view.kind === 'not-found' && <NotFoundView />}
+              </main>
+              {route.thread && (
+                <ThreadPane key={route.thread} rid={route.thread} repos={repos} t3={t3} offline={offline} onClose={closeThread} onSaved={onSaved}
+                  thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
+              )}
+            </AppNavigation>
+          )}
         </div>
       </DeliveriesInView.Provider>
       </AuthorsInView.Provider>
