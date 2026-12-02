@@ -13,7 +13,7 @@ import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
 import { installSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
 import {
-  boardUrl, defaultPorts, describeLists, hostPaths, installSettingsSchema, listFlags, mergeSettings, readSettings, rootFileProblems,
+  blockFlags, boardUrl, defaultPorts, describeLists, hostPaths, installSettingsSchema, listFlags, mergeSettings, readSettings, rootFileProblems,
   settingsSchema, unitNames, type InstallSettings,
 } from './settings.ts'
 import { verifyHost } from './verify.ts'
@@ -23,9 +23,14 @@ const usage = `usage: devchat-host <command> [options]
   install     set up the devchat host with one sudo prompt (prints every step first)
               --login <tailnet login> --host <name>.ts.net [--https-port 8443]
               [--board-port 4100] [--app-port 4101] [--allowlist <owner,...>]
-              [--machine <name>=<T3 environment ID>]... [--node <path>] [--no-expose] [--dry-run]
-              Without --allowlist or --machine, install keeps the installed value; an empty
-              value clears it (--allowlist '').
+              [--machine <name>=<T3 environment ID>]... [--push on|off]
+              [--t3-origin http://127.0.0.1:<port>] [--t3-access <level>]
+              [--coordinator-project <id>] [--coordinator-model <slug>] [--summary-time <HH:MM>]
+              [--node <path>] [--no-expose] [--dry-run]
+              Without a flag, install keeps the installed value; an empty --allowlist or
+              --machine clears it, and --t3-origin '' turns the T3 connection off. Levels:
+              read-only, approval-required, auto-accept-edits, auto, full-access. The summary
+              time defaults to 08:00.
   verify      run the release 1 trust checks from your own account, without sudo
               --login <tailnet login> --host <name>.ts.net [ports as install] [--no-expose]
   status      show the services and what the app reports   [--app-port 4101] [--wait <seconds>]
@@ -42,6 +47,12 @@ const settingFlags = {
   'app-port': { type: 'string' },
   allowlist: { type: 'string' },
   machine: { type: 'string', multiple: true },
+  push: { type: 'string' },
+  't3-origin': { type: 'string' },
+  't3-access': { type: 'string' },
+  'coordinator-project': { type: 'string' },
+  'coordinator-model': { type: 'string' },
+  'summary-time': { type: 'string' },
   'no-expose': { type: 'boolean' },
 } as const
 
@@ -57,7 +68,8 @@ async function ask(question: string) {
 
 type SettingValues = {
   login?: string; host?: string; 'https-port'?: string; 'board-port'?: string; 'app-port'?: string
-  allowlist?: string; machine?: string[]
+  allowlist?: string; machine?: string[]; push?: string; 't3-origin'?: string; 't3-access'?: string
+  'coordinator-project'?: string; 'coordinator-model'?: string; 'summary-time'?: string
 }
 
 async function resolveSettings(values: SettingValues): Promise<InstallSettings> {
@@ -69,7 +81,13 @@ async function resolveSettings(values: SettingValues): Promise<InstallSettings> 
     boardPort: port(values['board-port'], defaultPorts.boardPort),
     appPort: port(values['app-port'], defaultPorts.appPort),
     ...listFlags(values),
+    ...blockFlags(values),
   })
+}
+
+/** This package's version: install names the settings backup after it. package.json sits two levels up from src/host and dist/host. */
+async function packageVersion() {
+  return z.object({ version: z.string() }).parse(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))).version
 }
 
 /** The npm `node_modules` this CLI was installed into, which install copies to /opt. */
@@ -182,6 +200,7 @@ async function main(argv: string[]) {
         sourceUid: process.getuid?.() ?? 0,
         sourceGid: process.getgid?.() ?? 0,
         expose,
+        version: await packageVersion(),
       })
       const code = runAsRoot(steps, values['dry-run'] ?? false)
       if (code === 0 && !values['dry-run']) {
@@ -249,7 +268,7 @@ async function main(argv: string[]) {
       if (problems && problems.length > 0) throw new Error(`not trusting ${config}: ${problems.join('; ')}`)
       const current = problems ? await readSettings(config) : null
       const settings = mergeSettings(update, current)
-      console.error(`  ${describeLists(settings)}`)
+      console.error(`  ${describeLists(settings, 'none')}`)
       console.log(JSON.stringify(settings, null, 2))
       return 0
     }

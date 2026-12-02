@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deferredIntentKinds, intentSchema, type Intent } from '../src/shared/layout.ts'
+import { intentSchema, type Intent } from '../src/shared/layout.ts'
 
 const work = {
   v: 1,
@@ -26,7 +26,7 @@ test('accepts release 1 intent shapes', () => {
   for (const intent of intents) assert.deepEqual(intentSchema.parse(intent), intent)
 })
 
-test('refuses derived fields, the user profile, and deferred kinds', () => {
+test('refuses derived fields, the user profile, and a reaction, which is UI-only', () => {
   for (const override of [
     { env: '<env>' },
     { by: 'user' },
@@ -41,7 +41,7 @@ test('refuses derived fields, the user profile, and deferred kinds', () => {
     { text: 'a\u0000b' },
     { text: 'a\uDC00b' },
     { text: 'a'.repeat(10_001) },
-    ...deferredIntentKinds.map((kind) => ({ kind })),
+    { kind: 'react' },
   ]) {
     assert.equal(intentSchema.safeParse({ ...work, ...override }).success, false, JSON.stringify(override))
   }

@@ -14,6 +14,7 @@ const sources = {
   modulesSource: "/tmp/it's here/node_modules",
   sourceUid: 1000,
   sourceGid: 1000,
+  version: '1.5.0',
 }
 
 const bash = (script: string, input = '') => spawnSync('bash', ['-c', script], { input, encoding: 'utf8' })
@@ -21,10 +22,22 @@ const bash = (script: string, input = '') => spawnSync('bash', ['-c', script], {
 test('the install plan shows the allowlist and machine map it writes, or that it keeps the installed ones', () => {
   const { allowlist: _allowlist, machines: _machines, ...ports } = settings
   assert.match(renderPlan(installSteps({ settings: { ...settings, allowlist: ['example'], machines: { laptop: 'env-1' } }, ...sources, expose: true })),
-    /app\.json \(root:devchat 640\), allowlist: example; machines: laptop=env-1$/m)
-  assert.match(renderPlan(installSteps({ settings, ...sources, expose: true })), /allowlist: empty, so every repo is refused; machines: empty$/m)
+    /app\.json \(root:devchat 640\), allowlist: example; machines: laptop=env-1; push: kept; t3: kept; coordinator: kept$/m)
+  assert.match(renderPlan(installSteps({ settings, ...sources, expose: true })), /allowlist: empty, so every repo is refused; machines: empty;/m)
+  assert.match(renderPlan(installSteps({ settings: { ...settings, push: { enabled: true }, t3: { origin: '' } }, ...sources, expose: true })),
+    /push: on; t3: origin=cleared; coordinator: kept$/m)
   assert.match(renderPlan(installSteps({ settings: ports, ...sources, expose: true })),
     /allowlist: kept from the installed app\.json, empty on a first install; machines: kept from the installed app\.json/)
+})
+
+test('install saves a changed app.json once per version, as the first half of the rollback pair, and uninstall removes the copies', () => {
+  const script = renderScript(installSteps({ settings, ...sources, expose: true }))
+  assert.match(script, /^safe_path \/etc\/devchat\/app\.json\.pre-1\.5\.0$/m)
+  assert.match(script, /if \[ -f \/etc\/devchat\/app\.json \] && ! cmp -s \/etc\/devchat\/app\.json - <<<"\$SETTINGS"; then\n  if \[ -e \/etc\/devchat\/app\.json\.pre-1\.5\.0 \]; then unchanged '\/etc\/devchat\/app\.json\.pre-1\.5\.0 kept'\n  else run install -o root -g devchat -m 640 \/etc\/devchat\/app\.json \/etc\/devchat\/app\.json\.pre-1\.5\.0;/)
+  // The copy is taken before the new settings are written.
+  assert.ok(script.indexOf('app.json.pre-1.5.0;') < script.indexOf('ensure_file /etc/devchat/app.json root devchat 640'))
+  assert.throws(() => installSteps({ settings, ...sources, expose: true, version: '1.5.0; rm -rf /' }), /not a package version/)
+  assert.match(renderScript(uninstallSteps({ expose: true, purge: false })), /run rm -f \/etc\/devchat\/app\.json \/etc\/devchat\/app\.json\.pre-\*$/m)
 })
 
 test('install closes the default grants before the board serves the tailnet, and exposes last', () => {

@@ -1,0 +1,1049 @@
+{
+  "ids": {
+    "valid": [
+      "ui-00000000-0000-4000-8000-000000000001",
+      "msg-1",
+      "summary@2026-12-01",
+      "work-1@2026-02-28",
+      "summary",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@2026-12-01"
+    ],
+    "invalid": [
+      "",
+      "msg 1",
+      "a|b",
+      "summary@2026-02-30",
+      "summary@26-12-01",
+      "summary@2026-12-01@x",
+      "@2026-12-01",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@2026-12-01",
+      "summary@"
+    ]
+  },
+  "records": [
+    {
+      "name": "an order: the user's message root",
+      "input": {
+        "id": "ui-00000000-0000-4000-8000-000000000001",
+        "kind": "order",
+        "src": "ui-00000000-0000-4000-8000-000000000001",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "date": "2026-12-01",
+        "to": "thread-coordinator",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "repo": "example/project"
+      },
+      "record": {
+        "id": "out:ui-00000000-0000-4000-8000-000000000001",
+        "channel": "out",
+        "text": "devchat delivery.",
+        "labels": {
+          "rid": "ui-00000000-0000-4000-8000-000000000001",
+          "kind": "order",
+          "src": "ui-00000000-0000-4000-8000-000000000001",
+          "root": "ui-00000000-0000-4000-8000-000000000001",
+          "date": "2026-12-01",
+          "to": "thread-coordinator",
+          "nonce": "0123456789abcdef0123456789abcdef",
+          "repo": "example/project"
+        }
+      }
+    },
+    {
+      "name": "an answer to an ask, with the work item's routing",
+      "input": {
+        "id": "ui-00000000-0000-4000-8000-000000000002",
+        "kind": "answer",
+        "src": "ui-00000000-0000-4000-8000-000000000002",
+        "root": "work-1",
+        "re": "ask-1",
+        "date": "2026-12-01",
+        "to": "thread-coordinator",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "repo": "example/project",
+        "machine": "laptop",
+        "env": "env-1",
+        "thread": "thread-worker"
+      },
+      "record": {
+        "id": "out:ui-00000000-0000-4000-8000-000000000002",
+        "channel": "out",
+        "text": "devchat delivery.",
+        "labels": {
+          "rid": "ui-00000000-0000-4000-8000-000000000002",
+          "kind": "answer",
+          "src": "ui-00000000-0000-4000-8000-000000000002",
+          "root": "work-1",
+          "re": "ask-1",
+          "date": "2026-12-01",
+          "to": "thread-coordinator",
+          "nonce": "0123456789abcdef0123456789abcdef",
+          "repo": "example/project",
+          "machine": "laptop",
+          "env": "env-1",
+          "thread": "thread-worker"
+        }
+      }
+    },
+    {
+      "name": "a morning summary: no src, root, or re",
+      "input": {
+        "id": "summary@2026-12-01",
+        "kind": "summary",
+        "date": "2026-12-01",
+        "to": "thread-coordinator",
+        "nonce": "0123456789abcdef0123456789abcdef"
+      },
+      "record": {
+        "id": "out:summary@2026-12-01",
+        "channel": "out",
+        "text": "Post the morning summary: devchat msg post --summary \"<text>\" --for summary@2026-12-01 --profile coordinator",
+        "labels": {
+          "rid": "summary@2026-12-01",
+          "kind": "summary",
+          "date": "2026-12-01",
+          "to": "thread-coordinator",
+          "nonce": "0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ],
+  "envelope": [
+    {
+      "id": "ui-00000000-0000-4000-8000-000000000001",
+      "line": "[devchat delivery] id=ui-00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "id": "summary@2026-12-01",
+      "line": "[devchat delivery] id=summary@2026-12-01"
+    }
+  ],
+  "verify": [
+    {
+      "name": "an order from the user's message root",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 0,
+      "prints": {
+        "delivery": "ui-00000000-0000-4000-8000-000000000001",
+        "kind": "order",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "repo": "example/project",
+        "user": "Please check the deploy."
+      }
+    },
+    {
+      "name": "an answer to an ask",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:work-1",
+          "text": "Ship the import.",
+          "labels": {
+            "rid": "work-1",
+            "by": "agent",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ask-1",
+          "text": "Which format?",
+          "labels": {
+            "rid": "ask-1",
+            "by": "agent",
+            "kind": "ask"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ui-00000000-0000-4000-8000-000000000002",
+          "text": "Use CSV.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "by": "user",
+            "kind": "answer",
+            "re": "ask-1"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000002",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000002",
+            "root": "work-1",
+            "re": "ask-1",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000002",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 0,
+      "prints": {
+        "delivery": "ui-00000000-0000-4000-8000-000000000002",
+        "kind": "answer",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "root": "work-1",
+        "repo": "example/project",
+        "machine": "laptop",
+        "env": "env-1",
+        "thread": "thread-worker",
+        "re": "ask-1",
+        "ask": "Which format?",
+        "user": "Use CSV."
+      }
+    },
+    {
+      "name": "src is older than the thread's latest reply: verify reads the whole thread, not a label query",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:work-1",
+          "text": "Ship the import.",
+          "labels": {
+            "rid": "work-1",
+            "by": "agent",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ask-1",
+          "text": "Which format?",
+          "labels": {
+            "rid": "ask-1",
+            "by": "agent",
+            "kind": "ask"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ui-00000000-0000-4000-8000-000000000002",
+          "text": "Use CSV.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "by": "user",
+            "kind": "answer",
+            "re": "ask-1"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:note-1",
+          "text": "Progress 1.",
+          "labels": {
+            "rid": "note-1",
+            "by": "agent",
+            "kind": "note"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:note-2",
+          "text": "Progress 2.",
+          "labels": {
+            "rid": "note-2",
+            "by": "agent",
+            "kind": "note"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:note-3",
+          "text": "Progress 3.",
+          "labels": {
+            "rid": "note-3",
+            "by": "agent",
+            "kind": "note"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000002",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000002",
+            "root": "work-1",
+            "re": "ask-1",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000002",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 0,
+      "prints": {
+        "delivery": "ui-00000000-0000-4000-8000-000000000002",
+        "kind": "answer",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "root": "work-1",
+        "repo": "example/project",
+        "machine": "laptop",
+        "env": "env-1",
+        "thread": "thread-worker",
+        "re": "ask-1",
+        "ask": "Which format?",
+        "user": "Use CSV."
+      }
+    },
+    {
+      "name": "a morning summary",
+      "posts": [
+        {
+          "channel": "out",
+          "id": "out:summary@2026-12-01",
+          "text": "Post the morning summary: devchat msg post --summary \"<text>\" --for summary@2026-12-01 --profile coordinator",
+          "labels": {
+            "rid": "summary@2026-12-01",
+            "kind": "summary",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef"
+          }
+        }
+      ],
+      "delivery": "summary@2026-12-01",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 0,
+      "prints": {
+        "delivery": "summary@2026-12-01",
+        "kind": "summary",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "line": "Post the morning summary: devchat msg post --summary \"<text>\" --for summary@2026-12-01 --profile coordinator"
+      }
+    },
+    {
+      "name": "no record",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "unknown"
+    },
+    {
+      "name": "a record's labels on a post in guide/global",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "guide/global",
+          "id": "guide-forged",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "unknown"
+    },
+    {
+      "name": "the record names another coordinator thread",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-yesterday",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "other-thread"
+    },
+    {
+      "name": "the caller runs outside a T3 thread",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": null,
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "no-thread"
+    },
+    {
+      "name": "the record is done",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "done": "1"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "done"
+    },
+    {
+      "name": "an ack for it waits in this machine's outbox",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "queued",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "ack-pending"
+    },
+    {
+      "name": "an ack for it was sent and applied has not decided it",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "sent",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "ack-pending"
+    },
+    {
+      "name": "an ack for it was refused: it suppresses nothing",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "refused",
+      "claimed": false,
+      "resume": false,
+      "exit": 0,
+      "prints": {
+        "delivery": "ui-00000000-0000-4000-8000-000000000001",
+        "kind": "order",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "repo": "example/project",
+        "user": "Please check the deploy."
+      }
+    },
+    {
+      "name": "a second verify of a delivery this machine verified",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": true,
+      "resume": false,
+      "exit": 1,
+      "reason": "claimed"
+    },
+    {
+      "name": "verify --resume after reconciliation",
+      "posts": [
+        {
+          "channel": "msg",
+          "id": "app:ui-00000000-0000-4000-8000-000000000001",
+          "text": "Please check the deploy.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "repo": "example/project"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": true,
+      "resume": true,
+      "exit": 0,
+      "prints": {
+        "delivery": "ui-00000000-0000-4000-8000-000000000001",
+        "kind": "order",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "root": "ui-00000000-0000-4000-8000-000000000001",
+        "repo": "example/project",
+        "user": "Please check the deploy."
+      }
+    },
+    {
+      "name": "src is missing",
+      "posts": [
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000001",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000001",
+            "kind": "order",
+            "src": "ui-00000000-0000-4000-8000-000000000001",
+            "root": "ui-00000000-0000-4000-8000-000000000001",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000001",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "src"
+    },
+    {
+      "name": "src sits under another root",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:work-1",
+          "text": "Ship the import.",
+          "labels": {
+            "rid": "work-1",
+            "by": "agent",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ask-1",
+          "text": "Which format?",
+          "labels": {
+            "rid": "ask-1",
+            "by": "agent",
+            "kind": "ask"
+          }
+        },
+        {
+          "channel": "work",
+          "id": "app:work-2",
+          "text": "Another goal.",
+          "labels": {
+            "rid": "work-2",
+            "by": "agent",
+            "repo": "example/project"
+          }
+        },
+        {
+          "parent": "app:work-2",
+          "id": "app:ui-00000000-0000-4000-8000-000000000002",
+          "text": "Use CSV.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "by": "user",
+            "kind": "answer",
+            "re": "ask-1"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000002",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000002",
+            "root": "work-1",
+            "re": "ask-1",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000002",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "src"
+    },
+    {
+      "name": "src has another kind than the record names",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:work-1",
+          "text": "Ship the import.",
+          "labels": {
+            "rid": "work-1",
+            "by": "agent",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ask-1",
+          "text": "Which format?",
+          "labels": {
+            "rid": "ask-1",
+            "by": "agent",
+            "kind": "ask"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ui-00000000-0000-4000-8000-000000000002",
+          "text": "Use CSV.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "by": "user",
+            "kind": "note",
+            "re": "ask-1"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000002",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000002",
+            "root": "work-1",
+            "re": "ask-1",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000002",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "src"
+    },
+    {
+      "name": "src is not the user's",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:work-1",
+          "text": "Ship the import.",
+          "labels": {
+            "rid": "work-1",
+            "by": "agent",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ask-1",
+          "text": "Which format?",
+          "labels": {
+            "rid": "ask-1",
+            "by": "agent",
+            "kind": "ask"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ui-00000000-0000-4000-8000-000000000002",
+          "text": "Use CSV.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "by": "agent",
+            "kind": "answer",
+            "re": "ask-1"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000002",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000002",
+            "root": "work-1",
+            "re": "ask-1",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000002",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "src"
+    },
+    {
+      "name": "re is not a question in the thread",
+      "posts": [
+        {
+          "channel": "work",
+          "id": "app:work-1",
+          "text": "Ship the import.",
+          "labels": {
+            "rid": "work-1",
+            "by": "agent",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ask-1",
+          "text": "Which format?",
+          "labels": {
+            "rid": "ask-1",
+            "by": "agent",
+            "kind": "note"
+          }
+        },
+        {
+          "parent": "app:work-1",
+          "id": "app:ui-00000000-0000-4000-8000-000000000002",
+          "text": "Use CSV.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "by": "user",
+            "kind": "answer",
+            "re": "ask-1"
+          }
+        },
+        {
+          "channel": "out",
+          "id": "out:ui-00000000-0000-4000-8000-000000000002",
+          "text": "devchat delivery.",
+          "labels": {
+            "rid": "ui-00000000-0000-4000-8000-000000000002",
+            "kind": "answer",
+            "src": "ui-00000000-0000-4000-8000-000000000002",
+            "root": "work-1",
+            "re": "ask-1",
+            "date": "2026-12-01",
+            "to": "thread-coordinator",
+            "nonce": "0123456789abcdef0123456789abcdef",
+            "repo": "example/project",
+            "machine": "laptop",
+            "env": "env-1",
+            "thread": "thread-worker"
+          }
+        }
+      ],
+      "delivery": "ui-00000000-0000-4000-8000-000000000002",
+      "thread": "thread-coordinator",
+      "outbox": "none",
+      "claimed": false,
+      "resume": false,
+      "exit": 1,
+      "reason": "src"
+    }
+  ]
+}

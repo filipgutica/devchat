@@ -45,6 +45,22 @@ const allowlist = z.array(z.string().regex(/^[A-Za-z0-9-]{1,39}$/, 'a GitHub own
 /** Machine name to T3 environment ID: the app sets a work item's `env` label from it (§2). */
 const machines = z.record(labelValue, labelValue)
 
+/** The levels a T3 approval code grants (P4); the app requests the one set here. */
+const t3Access = z.enum(['read-only', 'approval-required', 'auto-accept-edits', 'auto', 'full-access'])
+/** T3 Code's server on this host: plain HTTP on 127.0.0.1 and a port, and no other origin. */
+const t3Origin = z.string()
+  .regex(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/, 'T3 on this host: http://127.0.0.1:<port>')
+  .refine((origin) => Number(new URL(origin).port) <= 65_535, 'a port from 1 to 65535')
+const summaryTime = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'HH:MM, 24-hour')
+
+/** Push notifications (§14): off unless enabled. */
+const push = z.object({ enabled: z.boolean() }).strict()
+/** The app's T3 connection (§13): where T3 listens and the access level it asks for. */
+const t3 = z.object({ origin: t3Origin, access: t3Access }).strict()
+/** The daily coordinator thread (§13): its T3 project, its model, and when the morning summary fires. */
+const coordinator = z.object({ projectId: labelValue, model: labelValue, summaryTime }).strict()
+export const defaultSummaryTime = '08:00'
+
 /**
  * The settings install and verify take. Without an allowlist or machine map, install keeps the
  * ones `/etc/devchat/app.json` holds (`mergeSettings`).
@@ -60,6 +76,10 @@ export const installSettingsSchema = z.object({
   appPort: port,
   allowlist: allowlist.optional(),
   machines: machines.optional(),
+  // A field each flag sets; install merges it into the installed block (`mergeSettings`).
+  push: push.optional(),
+  t3: z.object({ origin: t3Origin.or(z.literal('')).optional(), access: t3Access.optional() }).strict().optional(),
+  coordinator: coordinator.partial().strict().optional(),
 }).strict()
 
 export type InstallSettings = z.infer<typeof installSettingsSchema>
@@ -68,6 +88,9 @@ export type InstallSettings = z.infer<typeof installSettingsSchema>
 export const settingsSchema = installSettingsSchema.extend({
   allowlist: allowlist.default([]),
   machines: machines.default({}),
+  push: push.optional(),
+  t3: t3.optional(),
+  coordinator: coordinator.optional(),
 }).strict()
 
 export type Settings = z.infer<typeof settingsSchema>
@@ -88,20 +111,69 @@ export function listFlags({ allowlist, machine }: { allowlist?: string | undefin
   }
 }
 
-/** The settings install writes: `update`, with the installed allowlist and machine map where it has none. */
-export const mergeSettings = (update: InstallSettings, current: Settings | null): Settings => settingsSchema.parse({
-  ...update,
-  allowlist: update.allowlist ?? current?.allowlist,
-  machines: update.machines ?? current?.machines,
-})
+/**
+ * The `push`, `t3`, and `coordinator` blocks from install's flags, each with only the fields its
+ * flags set. `--t3-origin ''` clears the T3 connection.
+ */
+export function blockFlags(values: {
+  push?: string | undefined; 't3-origin'?: string | undefined; 't3-access'?: string | undefined
+  'coordinator-project'?: string | undefined; 'coordinator-model'?: string | undefined; 'summary-time'?: string | undefined
+}) {
+  const defined = <T extends object>(block: T) => {
+    const fields = Object.fromEntries(Object.entries(block).filter(([, value]) => value !== undefined))
+    return Object.keys(fields).length === 0 ? undefined : fields
+  }
+  if (values.push !== undefined && values.push !== 'on' && values.push !== 'off') throw new Error(`--push ${values.push}: use on or off`)
+  const t3 = defined({ origin: values['t3-origin'], access: values['t3-access'] })
+  const coordinator = defined({ projectId: values['coordinator-project'], model: values['coordinator-model'], summaryTime: values['summary-time'] })
+  return {
+    ...(values.push === undefined ? {} : { push: { enabled: values.push === 'on' } }),
+    ...(t3 ? { t3 } : {}),
+    ...(coordinator ? { coordinator } : {}),
+  }
+}
 
-/** The allowlist and machine map install writes, for its plan and its run. */
-export function describeLists({ allowlist, machines }: Pick<InstallSettings, 'allowlist' | 'machines'>) {
+/**
+ * The settings install writes: `update`, with the installed allowlist, machine map, and blocks
+ * where it has none. A block's flags change only their own fields, so a rerun without them keeps it.
+ */
+export function mergeSettings(update: InstallSettings, current: Settings | null): Settings {
+  const t3 = update.t3?.origin === '' ? undefined : update.t3 || current?.t3 ? { ...current?.t3, ...update.t3 } : undefined
+  if (t3 && (t3.origin === undefined || t3.access === undefined)) throw new Error('set the T3 connection with both --t3-origin and --t3-access')
+  const coordinator = update.coordinator || current?.coordinator
+    ? { summaryTime: defaultSummaryTime, ...current?.coordinator, ...update.coordinator }
+    : undefined
+  if (coordinator && (coordinator.projectId === undefined || coordinator.model === undefined)) {
+    throw new Error('set the coordinator with both --coordinator-project and --coordinator-model')
+  }
+  const { push: _push, t3: _t3, coordinator: _coordinator, ...rest } = update
+  const push = update.push ?? current?.push
+  return settingsSchema.parse({
+    ...rest,
+    allowlist: update.allowlist ?? current?.allowlist,
+    machines: update.machines ?? current?.machines,
+    ...(push ? { push } : {}),
+    ...(t3 ? { t3 } : {}),
+    ...(coordinator ? { coordinator } : {}),
+  })
+}
+
+/**
+ * The allowlist, machine map, and blocks install writes, for its plan (`absent: 'kept'`, what a
+ * missing flag means) and its run (`'none'`, the merged settings).
+ */
+export function describeLists(
+  { allowlist, machines, push, t3, coordinator }: Pick<InstallSettings, 'allowlist' | 'machines' | 'push' | 't3' | 'coordinator'>,
+  absent: 'kept' | 'none' = 'kept',
+) {
   const kept = 'kept from the installed app.json, empty on a first install'
   const list = allowlist === undefined ? kept : allowlist.join(', ') || 'empty, so every repo is refused'
   const map = machines === undefined ? kept
     : Object.entries(machines).map(([name, env]) => `${name}=${env}`).join(', ') || 'empty'
-  return `allowlist: ${list}; machines: ${map}`
+  const fields = (block: object | undefined) => (block === undefined ? absent
+    : Object.entries(block).map(([key, value]) => `${key}=${String(value) || 'cleared'}`).join(', '))
+  const pushed = push === undefined ? (absent === 'kept' ? 'kept' : 'off') : push.enabled ? 'on' : 'off'
+  return `allowlist: ${list}; machines: ${map}; push: ${pushed}; t3: ${fields(t3)}; coordinator: ${fields(coordinator)}`
 }
 
 export const defaultPorts = { httpsPort: 8443, boardPort: 4100, appPort: 4101 } as const

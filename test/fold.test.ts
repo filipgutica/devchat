@@ -9,7 +9,7 @@ for (const { name, steps } of foldFixture) {
     assert.ok(root)
     steps.forEach(({ rootLabels }, index) => {
       const own = Object.fromEntries(Object.entries(root).filter(([key]) => !isStateLabel(key)))
-      assert.deepEqual({ ...own, ...foldState(replies.slice(0, index)) }, rootLabels, `after step ${index + 1}`)
+      assert.deepEqual({ ...own, ...foldState({ root, replies: replies.slice(0, index) }) }, rootLabels, `after step ${index + 1}`)
     })
   })
 }

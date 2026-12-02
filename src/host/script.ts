@@ -129,6 +129,8 @@ export type InstallOptions = {
   sourceUid: number
   sourceGid: number
   expose: boolean
+  /** The package version install deploys: a changed `app.json` is first saved as `app.json.pre-<version>`. */
+  version: string
 }
 
 /** Every path install writes, checked before its first write. */
@@ -139,7 +141,9 @@ const rootOwnedPaths = [
 const accountOwnedPaths = [stateDir, configHome, hostPaths.exportDir]
 
 /** The root script `devchat-host install` runs with one `sudo` (runbook step 3). */
-export function installSteps({ settings, nodeSource, modulesSource, sourceUid, sourceGid, expose }: InstallOptions): Step[] {
+export function installSteps({ settings, nodeSource, modulesSource, sourceUid, sourceGid, expose, version }: InstallOptions): Step[] {
+  if (!/^[0-9A-Za-z.+-]{1,64}$/.test(version)) throw new Error(`not a package version: ${version}`)
+  const backup = `${configFile}.pre-${version}`
   const units = renderUnits(settings)
   const url = boardUrl(settings)
   const setRoutes = `run tailscale serve --bg --https=${settings.httpsPort} --set-path=/api/board ${url} || return 1
@@ -162,7 +166,7 @@ ${expose ? `command -v tailscale >/dev/null || fail 'missing tailscale'\n` : ''}
 [ -d "$MODULES_SRC/@filipgutica/devchat" ] && [ -d "$MODULES_SRC/@vercel/board" ] || fail "no installed package in $MODULES_SRC"
 # The services must not run from a tree another account can swap: /opt and every destination
 # are root-owned, not group- or world-writable, and not symlinks. Install never changes /opt itself.
-${rootOwnedPaths.map((path) => `safe_path ${path}`).join('\n')}
+${[...rootOwnedPaths, backup].map((path) => `safe_path ${path}`).join('\n')}
 ${accountOwnedPaths.map((path) => `safe_path ${path} ${stateDir} ${account}`).join('\n')}
 unchanged 'prerequisites and destinations'
 ensure_dir ${optDir} root root 755
@@ -252,6 +256,12 @@ exec 3>&1
 SETTINGS=$(${hostCliRun} settings-merge --config ${configFile} --update ${shq(JSON.stringify(settings))} 2>&3) \\
   || fail 'could not read the installed settings'
 exec 3>&-
+# The rollback pair: the settings an older app reads, saved once per version before a change.
+# Only the first change is saved, so a later rerun with other flags keeps the pre-upgrade copy.
+if [ -f ${configFile} ] && ! cmp -s ${configFile} - <<<"$SETTINGS"; then
+  if [ -e ${backup} ]; then unchanged '${backup} kept'
+  else run install -o root -g ${account} -m 640 ${configFile} ${backup}; applied '${backup}'; fi
+fi
 ensure_file ${configFile} root ${account} 640 <<<"$SETTINGS"
 if [ "$FILE_CHANGED" = 1 ]; then RESTART=1; fi`,
     },
@@ -365,7 +375,7 @@ run systemctl daemon-reload`,
       bash: `if [ -e ${optDir} ]; then run rm -rf ${optDir}; applied '${optDir} removed'; else unchanged '${optDir} absent'; fi
 # The route record stays until tailscale confirmed devchat's routes gone.
 if [ -e ${routesFile} ]; then
-  run rm -f ${configFile}
+  run rm -f ${configFile} ${configFile}.pre-*
   port=$(find ${routesFile} -maxdepth 0 -type f -user root ! -perm /022 -exec sed -n 's/^{"httpsPort":\\([0-9]*\\),.*/\\1/p' {} \\;)
   printf '  kept %s: devchat routes were not confirmed removed. %s\\n' ${routesFile} \\
     "$([ -n "$port" ] && printf 'Remove them with: %s' "${removalCommands('$port')}" || printf 'Check tailscale serve status.')"

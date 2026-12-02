@@ -20,7 +20,7 @@ export const boardMarker = { id: 'board', channel: channels.sys } as const
 export const appMarker = { id: 'app', channel: channels.inbox } as const
 
 /** The values of `refused` on an `inbox` post the app rejected; docs/layout.md says what each means. */
-export const refusalReasons = ['reply', 'json', 'deferred', 'invalid', 'rid', 'repo', 'root', 'profile', 'pr', 'pending'] as const
+export const refusalReasons = ['reply', 'json', 'deferred', 'invalid', 'rid', 'repo', 'root', 'profile', 'pr', 'pending', 'ack'] as const
 export type RefusalReason = typeof refusalReasons[number]
 
 export const labelKeys = [
@@ -29,13 +29,18 @@ export const labelKeys = [
   'root', 're', 'date', 'to', 'done', 'refused', 'applied', 'state', 'act',
   'subject', 'origin', 'generic', 'created', 'linked', 'superseded-by', 'pin',
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
-  'private', 'block', 'react', 'digest',
+  'private', 'block', 'react', 'digest', 'nonce',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
 
 export const release1IntentKinds = ['todo', 'work', 'note', 'ask', 'done', 'drop'] as const
-export const deferredIntentKinds = ['msg', 'queue', 'ack', 'react'] as const
+/**
+ * The kinds release 1 refused as `deferred`. Release 2 accepts `msg`, `queue`, and `ack`, and `react`
+ * stays UI-only, so an intent with it is `invalid`: none is deferred now. Older `inbox` posts keep
+ * their `refused=deferred` label.
+ */
+export const deferredIntentKinds = [] as const
 
 // A canonical Board client ID adds the four-character app: prefix to the intent's rid. A rid is
 // also a label value and a label-query term, so it excludes `|`, which Board reads as OR.
@@ -46,6 +51,38 @@ export const rid = z.string().max(196).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, 'A
  */
 export const uiRid = z.string().regex(/^ui-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'A UI rid is ui-<lowercase UUID>')
 export const isUiNamespace = (value: string) => /^ui-/i.test(value)
+
+const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/
+const isCalendarDate = (value: string) => {
+  const [, year, month, day] = isoDate.exec(value) ?? []
+  if (year === undefined || month === undefined || day === undefined) return false
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)))
+  return date.toISOString().startsWith(value)
+}
+
+/** What a delivery ID names (§13): a message by its `rid`, a day's morning summary, or a schedule's occurrence (release 4). */
+export type DeliveryTarget =
+  | { kind: 'message'; rid: string }
+  | { kind: 'summary'; date: string }
+  | { kind: 'schedule'; rid: string; date: string }
+
+/**
+ * Parses a delivery ID: `<rid>`, `summary@<YYYY-MM-DD>`, or `<rid>@<YYYY-MM-DD>`. A `rid` holds no
+ * `@`, so no message's ID equals a summary's or a schedule's. The record's client ID `out:<id>` must
+ * fit Board's 200 characters, so a schedule's `rid` is at most 185. Null for anything else.
+ */
+export function parseDeliveryId(value: string): DeliveryTarget | null {
+  if (value.length > 196) return null
+  const at = value.indexOf('@')
+  if (at === -1) return rid.safeParse(value).success ? { kind: 'message', rid: value } : null
+  const name = value.slice(0, at)
+  const date = value.slice(at + 1)
+  if (!isCalendarDate(date) || !rid.safeParse(name).success) return null
+  return name === 'summary' ? { kind: 'summary', date } : { kind: 'schedule', rid: name, date }
+}
+
+/** A delivery ID (`parseDeliveryId`): the one parser for the record, the envelope, and the ack. */
+export const deliveryId = z.string().refine((value) => parseDeliveryId(value) !== null, 'A delivery ID is <rid>, summary@<YYYY-MM-DD>, or <rid>@<YYYY-MM-DD>')
 const githubRepo = z.string()
   .regex(githubRepoPattern, 'A repo is <owner>/<repo> as GitHub names it')
   .refine((repo) => !isDotRepoName(repo), 'A repo name is not . or ..')
@@ -75,6 +112,8 @@ const reply = {
   root: rid,
   re: rid.optional(),
 }
+// The app refuses a `repo` off the allowlist, and a profile other than `coordinator` where only it
+// may write, at ingest (refused `repo`, `profile`); the schema checks the shape only.
 
 // Work-lane todos (`work: 1`) arrive in release 3; release 1 refuses the field.
 const todoIntent = z.strictObject({
@@ -110,8 +149,39 @@ export const intentSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     ...reply,
-    kind: z.enum(['done', 'drop']),
+    kind: z.literal('done'),
+    // Empty, or the coordinator's closing text under a message root (`msg reply --done`).
+    text: z.union([z.literal(''), text]),
+  }),
+  z.strictObject({
+    ...reply,
+    kind: z.literal('drop'),
     text: z.literal(''),
+  }),
+  // A message root from the coordinator; `summary: 1` marks the morning summary (§13).
+  z.strictObject({
+    ...base,
+    kind: z.literal('msg'),
+    channel: z.literal(channels.msg),
+    text,
+    repo: labelValue.optional(),
+    summary: z.literal(1).optional(),
+  }),
+  // The coordinator queues a user's message for the repo in `dest`, or the root's own (§13, Queue).
+  z.strictObject({
+    ...base,
+    kind: z.literal('queue'),
+    root: rid,
+    dest: labelValue.optional(),
+    text: z.literal(''),
+  }),
+  // The coordinator's ack of a delivery it verified: no post, `done=1` on the record (§13).
+  z.strictObject({
+    ...base,
+    kind: z.literal('ack'),
+    delivery: deliveryId,
+    nonce: z.string().regex(/^[0-9a-f]{32}$/, 'A nonce is 32 lowercase hex characters'),
+    thread: labelValue,
   }),
 ])
 
