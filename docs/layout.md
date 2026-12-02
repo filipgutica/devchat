@@ -98,7 +98,7 @@ The reads `GET /api/ui/needs-you`, `channels`, `threads?channel=todos|work|msg[&
 - `@filipgutica/devchat/fixtures/guard.json` contains cases with `name`, `text`, and two expectations: `general`, for the guard every new text passes (Field Guide's new-text patterns), and `workLane`, for the stricter work-lane guard of release 3, which also refuses URLs, file paths, code spans, and ticket keys. The fixture contains synthetic input.
 - `@filipgutica/devchat/fixtures/intents.json` contains `allowlist`, the `board` the cases start from (posts with `channel` or `parent`, client `id`, `text`, and `labels`), `commands`, the client command behind each intent kind, and `cases`. A case has `name`, `intent`, and one outcome: `post`, the canonical post (`channel`, `root` as the root's `rid` or null, `text`, `labels` without `digest`), with `rootLabels` when the root changes; `record`, a delivery record's labels after an ack; or `refused`, the reason.
 - `@filipgutica/devchat/fixtures/delivery.json` contains delivery IDs (`ids.valid`, `ids.invalid`), `records` (builder input and the record it gives), `envelope` (line 1 for an ID), and `verify` cases. A `verify` case has the `posts` to seed, the `delivery`, the caller's `thread` (null outside T3), this machine's `outbox` state for an ack (`none`, `queued`, `sent` and not decided by `applied`, or `refused`), `claimed` and `resume`, and the outcome: `exit`, the `reason` on exit 1, and on exit 0 the values `prints` names.
-- `@filipgutica/devchat/fixtures/guide.json` contains the guidance contract (see Guidance): `limits`, `contract.minimum`, `channels` (repo to channel, or the refusal), `fingerprints` (input, channel, scope string, fingerprint, `rid`), `capture` (a record and its first observation, text refusals, recapture refusals), `promotion`, `sources` (`src`, `counts`), `observations` (client IDs), `lifecycle` (`sequences`, each a record and its `steps` with `before`, `change`, and `after`; `races`; and `refused` steps), `lanes` (each lane request's field set and an example), `recordLabels`, and `bundles`, each with valid and invalid examples, and `migration`, how a client reads the source list and a plan's receipt, with the receipt's digest rule and examples, and each migrated record's `rid`.
+- `@filipgutica/devchat/fixtures/guide.json` contains the guidance contract (see Guidance): `limits`, `contract.minimum`, `channels` (repo to channel, or the refusal), `fingerprints` (input, channel, scope string, fingerprint, `rid`), `capture` (a record and its first observation, text refusals, recapture refusals, and `edits`, UI edits with their writes and both records' labels after), `promotion`, `sources` (`src`, `counts`), `observations` (client IDs), `lifecycle` (`sequences`, each a record and its `steps` with `before`, `change`, and `after`; `races`; and `refused` steps), `lanes` (each lane request's field set and an example), `recordLabels`, and `bundles`, each with valid and invalid examples, and `migration`, how a client reads the source list and a plan's receipt, with the receipt's digest rule and examples, and each migrated record's `rid`.
 - `@filipgutica/devchat/fixtures/fold.json` contains cases with `name`, `channel`, and ordered `steps`. Each step has a canonical `post` with `text` and Board `labels`. The first post is the root and later posts are replies to it. After each post, compare the full root label map against `rootLabels`. A key absent from that map must be unset.
 
 An agent note opens a thread and clears `ask` and `turn`. An agent question opens an ask and points `turn` at the question. With `block=1`, it sets `status=blocked`. A user reply sets `ask=answered` and points `turn` at the reply; it leaves `status` as it is, unless the thread is resolved. While that answer is pending, an agent note or question changes the root only when its `re` equals `turn`. A resolve also needs that reference while an answer is pending.
@@ -117,7 +117,7 @@ From release 3 a client posts and labels in `guide/*` itself, as the tailnet log
 
 | Label | Value |
 | --- | --- |
-| `rid` | `g-` and the first 32 hex characters of the fingerprint for a capture; `ui-<uuid>` for a UI edit; a migrated record's `rid` as `migrate apply` gives it, by the same rule from its planned text |
+| `rid` | `g-` and the first 32 hex characters of the fingerprint: for a capture; for a UI edit, of the edited text, with `origin=explicit`; for a migrated record's `rid` as `migrate apply` gives it, by the same rule from its planned text |
 | `state` | `candidate`, `active`, `superseded`, `withdrawn`, or `archived` |
 | `act` | A positive integer; unset reads as 0. A new active record has `act=1`; a candidate has none. |
 | `subject` | A lowercase slug, `[a-z0-9]+(-[a-z0-9]+)*`, at most 128 characters |
@@ -142,7 +142,16 @@ Board 0.56.1 bounds every label, and these limits come from it: a key is 1 to 64
 | `candidate`, `active` | Adds an observation; promotion decides `state` |
 | `withdrawn` | Refused; the refusal names `devchat guide undo <rid>` |
 | `superseded` | Refused; the refusal names the `superseded-by` record |
-| `archived` | Refused, unless the capture is explicit: then the undo write below makes it active and raises `act` |
+| `archived` | Refused, unless the capture is explicit: then the explicit activation below makes it active and explicit and raises `act` |
+
+**Explicit activation** (`explicitActivation`). When the user acts on an existing record that is not active, one write makes it active: `set` `state=active`, `origin=explicit`, `act=<act+1>`; `unset` `superseded-by` when set; `if` the `state` and `act` read. An active record gets no write.
+
+**UI edit** (`uiEdit`). Board does not change a root's text, so an edit makes the edited text a record of its own, in the same channel and subject. Its `rid` is the one a capture of the edited text gets; `ui-<uuid>` stays only the request ID of the write that carries it. The edit is explicit. In order, each write with `if` on the labels read:
+
+1. When no record has that `rid`, post one: `state=active`, `act=1`, `origin=explicit`, `created` the day of the edit, and the edited record's `subject`, `generic`, `linked`, and triggers. When one has it, post nothing and make its explicit activation, also when it is `withdrawn` or `superseded`, which an agent's capture refuses: the user is acting. So an edit back to an older wording reactivates the record the earlier edit superseded.
+2. Supersede the edited record by that `rid`.
+
+A retry reads both records again, so a write that landed is not repeated. Refused: an edit of a record that is not `active` or `candidate`; edited text a capture refuses; and an edit that changes only case, spacing, or trailing punctuation, whose `rid` is the edited record's own. `guide.json` pins the cases under `capture.edits`, with both records' labels after the writes.
 
 A promotion write at flush carries `if` on the `state` and `act` the client read, so a capture that races a retire answers 409 and changes nothing; the record stays withdrawn.
 

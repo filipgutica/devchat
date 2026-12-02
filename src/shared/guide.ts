@@ -135,7 +135,7 @@ const retiredStates: ReadonlySet<GuideState> = new Set(['superseded', 'withdrawn
  * What a capture does when a record already has its `rid`, as Field Guide does today. A candidate
  * or active record gains an observation (`promotedState` then decides its state). A retired record
  * stays retired (§6): a withdrawn one names `guide undo`, a superseded one names its replacement,
- * and an archived one returns to active only for an explicit capture, by the label write of an undo.
+ * and an archived one returns to active only for an explicit capture, by `explicitActivation`.
  */
 export function recapture({ labels, explicit }: { labels: LifecycleLabels & { rid: string }; explicit: boolean }):
   | { outcome: 'observe' }
@@ -147,9 +147,71 @@ export function recapture({ labels, explicit }: { labels: LifecycleLabels & { ri
   if (state === 'superseded') {
     return { outcome: 'refused', message: `${rid} is superseded by ${labels['superseded-by'] ?? 'another record'}, and a capture does not restore it` }
   }
-  const change = guideLifecycle.undo(labels)
+  const change = explicitActivation(labels)
   if (explicit && change) return { outcome: 'reactivate', change }
   return { outcome: 'refused', message: `${rid} is archived, and only an explicit capture restores it` }
+}
+
+/**
+ * The write when the user acts on an existing record that is not active: an explicit capture of an
+ * archived record, or a UI edit whose text reaches a record. It makes the record active and
+ * `origin=explicit`, raises `act`, and unsets `superseded-by`, on the condition of the `state` and
+ * `act` read. Null for an active record, which needs no write.
+ */
+export function explicitActivation(labels: LifecycleLabels): GuideLabelChange | null {
+  if (labels.state === 'active') return null
+  return lifecycleWrite(labels, { state: 'active', origin: 'explicit' }, labels['superseded-by'] === undefined ? [] : ['superseded-by'])
+}
+
+type EditedRecord = { channel: string; labels: LifecycleLabels & { rid: string; subject: string } & Record<string, string | undefined> }
+
+/**
+ * A UI edit of a record's text. Its `rid` is the one a capture of the edited text gets, and the
+ * user's edit is explicit. `existing` holds the labels of the record that already has that rid, or
+ * null. The writes run in order, each with `if` on the labels read:
+ * 1. `post`, a new active record with `origin=explicit` and the edited record's subject, `generic`,
+ *    `linked`, and triggers, when no record has the rid; otherwise `activate`, the
+ *    `explicitActivation` of the existing record (null when it is active). Unlike an agent's
+ *    capture, an edit reactivates a withdrawn or superseded record too: an edit back to an older
+ *    wording finds the record the earlier edit superseded.
+ * 2. `supersede`, the edited record superseded by the rid.
+ * A retry rereads both records, so a write that landed is not repeated; once both have, it is
+ * `unchanged`. Refused: an edit of a record that is not active or a candidate, text a capture
+ * refuses, and an edit that leaves the learning as it was (only case, spacing, or trailing
+ * punctuation), whose rid is the edited record's own.
+ */
+export function uiEdit({ edited, text, existing, created, guard }: {
+  edited: EditedRecord
+  text: string
+  existing: (LifecycleLabels & { rid: string }) | null
+  created: string
+  guard: (text: string) => string | null
+}):
+  | { outcome: 'edit'; rid: string; post: ReturnType<typeof captureRecord> | null; activate: GuideLabelChange | null; supersede: GuideLabelChange }
+  | { outcome: 'unchanged'; rid: string }
+  | { outcome: 'refused'; message: string } {
+  const { channel, labels } = edited
+  const refused = captureTextRefusal(text, guard)
+  if (refused !== null) return { outcome: 'refused', message: `the edited text is refused: ${refused}` }
+  const rid = guideRid(guideFingerprint({ channel, subject: labels.subject, text }))
+  if (rid === labels.rid) return { outcome: 'refused', message: `the edit leaves the learning of ${rid} as it was` }
+  if (labels.state === 'superseded' && labels['superseded-by'] === rid && existing?.state === 'active') return { outcome: 'unchanged', rid }
+  const supersede = guideLifecycle.supersede(labels, rid)
+  if (supersede === null) return { outcome: 'refused', message: `${labels.rid} is ${labels.state}, and only an active or candidate record can be edited` }
+  const post = existing === null
+    ? captureRecord({
+      channel,
+      subject: labels.subject,
+      text,
+      state: 'active',
+      origin: 'explicit',
+      generic: labels.generic === '1',
+      created,
+      linked: labels.linked === undefined ? [] : labels.linked.split(','),
+      triggers: Object.keys(labels).filter((key) => key.startsWith('trigger.')).map((key) => key.slice('trigger.'.length)),
+    })
+    : null
+  return { outcome: 'edit', rid, post, activate: existing === null ? null : explicitActivation(existing), supersede }
 }
 
 /** The root a capture posts, with client ID equal to its `rid`. `state` comes from `promotedState`. */

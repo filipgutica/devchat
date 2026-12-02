@@ -9,7 +9,7 @@ import { migrationReceipt, sourceList, sourceListDigest } from '../src/host/migr
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
-  guideRepoRefusal, migratedRid, observationId, observationPost, observationSource, pinChange, promotedState, recapture, type ObservationSource,
+  guideRepoRefusal, migratedRid, observationId, observationPost, observationSource, pinChange, promotedState, recapture, uiEdit, type ObservationSource,
 } from '../src/shared/guide.ts'
 import {
   fitsGuideText, guideChannel, guideRecordLabels, guideStates, guideTextMax, intentSchema, migrationBundle, observationLabels, rid as ridSchema,
@@ -34,6 +34,12 @@ const migratedRecord = z.discriminatedUnion('scope', [
   z.strictObject({ scope: z.literal('shared'), subject: z.string(), text: z.string() }),
   z.strictObject({ scope: z.literal('project'), repo: z.string(), subject: z.string(), text: z.string() }),
 ])
+const recaptureLabels = z.strictObject({ rid: z.string(), state, act: z.string().optional(), 'superseded-by': z.string().optional() })
+const recaptureResult = z.discriminatedUnion('outcome', [
+  z.strictObject({ outcome: z.literal('observe') }),
+  z.strictObject({ outcome: z.literal('reactivate'), change }),
+  z.strictObject({ outcome: z.literal('refused'), message: z.string() }),
+])
 const fixture = z.strictObject({
   limits: z.strictObject({ text: z.number(), unit: z.literal('UTF-16 code units') }),
   contract: z.strictObject({ minimum: z.number(), note: z.string() }),
@@ -56,13 +62,23 @@ const fixture = z.strictObject({
     text: z.array(z.strictObject({ name: z.string(), text: z.string(), refused: z.string().nullable() })),
     recapture: z.array(z.strictObject({
       name: z.string(),
-      labels: z.strictObject({ rid: z.string(), state, act: z.string().optional(), 'superseded-by': z.string().optional() }),
+      labels: recaptureLabels,
       explicit: z.boolean(),
+      result: recaptureResult,
+    })),
+    edits: z.array(z.strictObject({
+      name: z.string(),
+      edited: z.strictObject({ channel: z.string(), labels }),
+      text: z.string(),
+      created: z.string(),
+      existing: labels.nullable(),
       result: z.discriminatedUnion('outcome', [
-        z.strictObject({ outcome: z.literal('observe') }),
-        z.strictObject({ outcome: z.literal('reactivate'), change }),
+        z.strictObject({ outcome: z.literal('edit'), rid: z.string(), post: post.nullable(), activate: change.nullable(), supersede: change }),
+        z.strictObject({ outcome: z.literal('unchanged'), rid: z.string() }),
         z.strictObject({ outcome: z.literal('refused'), message: z.string() }),
       ]),
+      after: z.strictObject({ edited: labels, target: labels }).optional(),
+      recapture: recaptureResult.optional(),
     })),
   }),
   promotion: z.array(z.strictObject({
@@ -177,6 +193,39 @@ for (const c of fixture.capture.text) {
 
 for (const c of fixture.capture.recapture) {
   test(`guide.json recapture: ${c.name}`, () => assert.deepEqual(recapture(c), c.result))
+}
+
+test('guide.json UI edits cover an edit back to an older wording, a withdrawn and an archived target, and a retry', () => {
+  const targets = fixture.capture.edits.flatMap((c) => (c.result.outcome === 'edit' && c.existing ? [c.existing.state] : []))
+  for (const target of ['superseded', 'withdrawn', 'archived', 'active']) assert.ok(targets.includes(target), target)
+  assert.ok(fixture.capture.edits.some((c) => c.result.outcome === 'unchanged'), 'a retry after both writes')
+})
+
+for (const c of fixture.capture.edits) {
+  test(`guide.json UI edit: ${c.name}`, () => {
+    const result = uiEdit({ edited: c.edited as never, text: c.text, existing: c.existing as never, created: c.created, guard: guardReason })
+    assert.deepEqual({ ...result }, c.result)
+    if (result.outcome !== 'edit') return
+    // The rid of an edit is the rid a capture of the edited text gets, origin=explicit.
+    assert.equal(result.rid, guideRid(guideFingerprint({ channel: c.edited.channel, subject: c.edited.labels.subject!, text: c.text })))
+    assert.equal(result.post === null, c.existing !== null, 'an edit posts a record only when none has its rid')
+    if (result.post) assert.equal(result.post.labels.origin, 'explicit')
+    assert.equal(result.supersede.set?.['superseded-by'], result.rid)
+    const target = c.existing ? (result.activate ? applyChange(c.existing, result.activate) : c.existing) : result.post!.labels
+    assert.deepEqual({ edited: applyChange(c.edited.labels, result.supersede), target }, c.after)
+    if (c.existing && c.existing.state !== 'active') assert.equal(target.origin, 'explicit', 'the user acted: the target is explicit')
+    if (c.existing?.state === 'withdrawn') {
+      // The contrast: an agent's capture of a withdrawn record is refused, a UI edit reaching it reactivates it.
+      assert.equal(c.recapture?.outcome, 'refused')
+      assert.deepEqual(recapture({ labels: c.existing as never, explicit: true }), c.recapture)
+    }
+    if (c.existing?.state === 'archived') {
+      // The same write as an explicit capture of that archived record.
+      const captured = recapture({ labels: c.existing as never, explicit: true })
+      assert.deepEqual(captured, { outcome: 'reactivate', change: result.activate })
+      assert.deepEqual(c.recapture, captured)
+    }
+  })
 }
 
 for (const c of fixture.promotion) {
@@ -301,6 +350,47 @@ test('guide.json lanes: each request holds only the fields the fixture names', a
   const intents = z.object({ cases: z.array(z.object({ intent: z.record(z.string(), z.unknown()), refused: z.string().optional() })) }).parse(read('intents.json'))
   const accepted = intents.cases.find(({ intent, refused }) => intent.work === 1 && refused === undefined)
   assert.deepEqual(accepted?.intent, todo.example)
+})
+
+test('guide.json UI edits on a real board, as the tailnet login: an edit and an edit back to the older wording', async (t) => {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', () => {})
+  const request = server.tailnet.request
+  const message = z.object({ message: z.object({ id: z.string(), labels }) })
+  const [edit, back] = fixture.capture.edits
+  assert.ok(edit?.result.outcome === 'edit' && back?.result.outcome === 'edit' && edit.after && back.after)
+  const ids = new Map<string, string>()
+  const postRoot = async (channel: string, id: string, text: string, rootLabels: Record<string, string>) => {
+    const posted = await request('/messages', { method: 'POST', body: { channel, id, text, labels: rootLabels } })
+    assert.equal(posted.status, 201, posted.body)
+    ids.set(id, message.parse(JSON.parse(posted.body)).message.id)
+  }
+  const labelsOf = async (rid: string) => (await board().thread(ids.get(rid)!)).message.labels
+  const write = async (rid: string, labelChange: z.infer<typeof change>) => {
+    const written = await request(`/messages/${ids.get(rid)}/labels`, { method: 'POST', body: labelChange })
+    assert.equal(written.status, 200, written.body)
+  }
+  // The record the user edits holds the older wording, the text of the edit back.
+  await postRoot(edit.edited.channel, edit.edited.labels.rid!, back.text, edit.edited.labels)
+  const { post } = edit.result
+  assert.ok(post)
+  await postRoot(post.channel!, post.id, post.text, post.labels)
+  await write(edit.edited.labels.rid!, edit.result.supersede)
+  assert.deepEqual({ edited: await labelsOf(edit.edited.labels.rid!), target: await labelsOf(post.id) }, edit.after)
+  // The edit back posts nothing: it reactivates the superseded record, then supersedes the edited one.
+  assert.equal(back.result.post, null)
+  assert.ok(back.result.activate)
+  await write(back.existing!.rid!, back.result.activate)
+  await write(back.edited.labels.rid!, back.result.supersede)
+  assert.deepEqual({ edited: await labelsOf(back.edited.labels.rid!), target: await labelsOf(back.existing!.rid!) }, back.after)
+  // Each write held on the state and act it read: again, it answers 409 and changes nothing.
+  for (const [rid, change] of [[back.existing!.rid!, back.result.activate], [back.edited.labels.rid!, back.result.supersede]] as const) {
+    const stale = await request(`/messages/${ids.get(rid)}/labels`, { method: 'POST', body: change })
+    assert.equal(stale.status, 409, stale.body)
+  }
 })
 
 test("guide.json record labels at Board's limits: the client's schema and a real Board agree on every example", async (t) => {
