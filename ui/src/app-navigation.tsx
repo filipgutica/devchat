@@ -24,13 +24,21 @@ type ChannelPlace = { repo: string | null; tab: Tab }
 const lastChannelKey = 'devchat:last-channel'
 const channelHref = (place: ChannelPlace) => routeHref({ view: { kind: 'channel', ...place, resolved: false }, thread: null })
 
-/** The channel kept from an earlier visit, or #global when none is kept or storage is blocked. */
+/**
+ * The channel kept from an earlier visit, or #global when none is kept, storage is blocked, or the
+ * kept value can't be linked to again.
+ */
 function keptChannel(): ChannelPlace {
   try {
     const { view } = parseRoute(localStorage.getItem(lastChannelKey) ?? '')
-    if (view.kind === 'channel') return { repo: view.repo, tab: view.tab }
+    if (view.kind === 'channel') {
+      const place = { repo: view.repo, tab: view.tab }
+      // A repo with a lone surrogate parses, but encoding it back into a link throws a URIError.
+      channelHref(place)
+      return place
+    }
   } catch {
-    // Storage is blocked, as in some private windows: the bar starts from #global.
+    // Storage is blocked, as in some private windows, or the kept value is malformed: the bar starts from #global.
   }
   return { repo: null, tab: 'todos' }
 }

@@ -122,8 +122,13 @@ export function App() {
       setLoadedAt(new Date().toISOString())
     } catch (error) {
       if (run !== latest.current) return
-      if (error instanceof Unreachable) setOffline(true)
-      else setReadError(error instanceof Error ? error : new Error(String(error)))
+      if (error instanceof Unreachable) {
+        setOffline(true)
+        return
+      }
+      // A refusal is an answer from the host, so the page is not offline, whatever it showed before.
+      if (error instanceof WrongHost) setOffline(false)
+      setReadError(error instanceof Error ? error : new Error(String(error)))
     }
   }, [])
 
@@ -191,7 +196,8 @@ export function App() {
   }, [])
 
   const { view } = route
-  const refused = !offline && readError instanceof WrongHost ? readError : null
+  // A refusal outranks every other state: until a read succeeds, the page shows only why.
+  const refused = readError instanceof WrongHost ? readError : null
   const threads = list?.key === viewKey(view) ? list.threads ?? undefined : undefined
   const shared = { route, repos, navigate, t3 }
   const waiting = needsYou?.open.length ?? 0
@@ -206,10 +212,11 @@ export function App() {
       <a className="skip" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById('main')?.focus() }}>Skip to content</a>
       <AuthorsInView.Provider value={authors}>
       <DeliveriesInView.Provider value={deliveries}>
-        <div className={route.thread ? 'shell has-thread' : 'shell'}>
+        {/* `has-thread` only while the pane renders: on a phone it hides main, which holds a refusal too. */}
+        <div className={route.thread && !refused ? 'shell has-thread' : 'shell'}>
           {/* Above every column, so the notice shows on a phone too, where the thread replaces the list. */}
           <div className="notices">
-            {offline && (
+            {offline && !refused && (
               <div className="alert warning" role="status">
                 <Icon name="alert" />
                 <p>Offline: devchat can't be reached. {loadedAt ? `Showing what loaded at ${clock(loadedAt)}. ` : ''}It checks again every 15 seconds.</p>

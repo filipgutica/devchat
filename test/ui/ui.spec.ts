@@ -1843,3 +1843,34 @@ test('On a phone the bar remembers the last channel across a reload, and falls b
   expect(errors).toEqual([])
   await blocked.close()
 })
+
+test('At 375px a thread link at an address the host does not take still shows the refusal', async ({ page, host }) => {
+  await page.setViewportSize(phone)
+  const port = new URL(host.url).port
+  await page.goto(`http://localhost:${port}/#/global?thread=seed-work-1`)
+  await expect(page.getByRole('alert')).toContainText(`devchat doesn't answer at localhost:${port}.`)
+  await expect(page.getByRole('alert')).toBeInViewport()
+})
+
+test('A refusal that follows an outage replaces the offline notice and the board', async ({ page, host }) => {
+  await open(page, host, '#/global')
+  await takeHostDown(page, host)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  const offline = page.getByRole('status').filter({ hasText: "Offline: devchat can't be reached." })
+  await expect(offline).toBeVisible()
+  // The host comes back answering at another address only, as after a move to a new tailnet name.
+  host.setReachable(true)
+  await page.route('**/api/ui/**', (route) => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'wrong host' }) }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByRole('alert')).toContainText("devchat doesn't answer at")
+  await expect(offline).toHaveCount(0)
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+})
+
+test('A saved channel the page cannot link to falls back to #global, and the page still renders', async ({ page, host }) => {
+  await page.setViewportSize(phone)
+  // A repo segment with a lone surrogate parses as a route, but cannot be encoded back into one.
+  await page.addInitScript(() => localStorage.setItem('devchat:last-channel', '#/repo/example/a\uD800b'))
+  await open(page, host, '#/needs-you')
+  await expect(page.getByRole('navigation', { name: 'Switch view' }).getByRole('link', { name: '#global', exact: true })).toBeVisible()
+})
