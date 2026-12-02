@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -57,6 +57,8 @@ async function startHost(t: TestContext, { crashBeforeMark = () => false }: { cr
     /** The signal each send was given, in order. */
     signals: [] as AbortSignal[],
     answer: (_endpoint: string): number | Promise<number> => 201,
+    /** Runs as push's label request goes out, before the board takes it. */
+    beforeMark: async () => {},
     async push({ enabled = true, deadline }: { enabled?: boolean; deadline?: number } = {}) {
       const send: PushSend = async ({ subscription, text, signal }) => {
         sent.push({ endpoint: subscription.endpoint, text })
@@ -66,6 +68,7 @@ async function startHost(t: TestContext, { crashBeforeMark = () => false }: { cr
       // `pushed` is the one label push writes: a crash before it leaves the root as it was.
       const label: typeof handle.label = async (id, change) => {
         if (crashBeforeMark()) throw new Error('the app died before the mark')
+        await host.beforeMark()
         return handle.label(id, change)
       }
       return createPush({ enabled, file: host.file, send, ...(deadline === undefined ? {} : { deadline }), openBoard: () => ({ ...handle, label }) })
@@ -459,6 +462,72 @@ const push = await sendWebPush({ subscription, text: 'An agent is waiting on you
 const control = await new Promise((resolve) => request('https://control.invalid/', { method: 'POST' }, () => resolve('answered')).on('error', (error) => resolve(error.code)).end())
 console.log(JSON.stringify({ push, control }))
 `
+
+test('A renewal that arrives while pushed is being written waits for it: pushed is only ever set while every kept subscription has the turn', { timeout: 5_000 }, async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await host.submit(work, blockingAsk('ask-1'))
+  let release = () => {}
+  const released = new Promise<void>((resolve) => { release = resolve })
+  let marking = () => {}
+  const marked = new Promise<void>((resolve) => { marking = resolve })
+  const atMark: StoredSubscription[][] = []
+  host.beforeMark = async () => {
+    marking()
+    await released
+    atMark.push(await host.stored())
+  }
+  const running = push.run()
+  await marked
+  const renewing = push.subscribe(renewal(1, 99))
+  // Long enough for the renewal to be saved, unless it waits for the label.
+  await Promise.race([renewing, delay(100)])
+  release()
+  await running
+  assert.equal(await renewing, 'replaced')
+  assert.deepEqual(atMark.map((subscriptions) => subscriptions.map(({ delivered }) => delivered)), [[['ask-1']]], 'at the label, every kept subscription had the turn')
+  assert.equal((await host.labels('work-1')).pushed, 'ask-1')
+})
+
+test('With the last subscription gone, no item is marked pushed; a device that enrolls next gets each', async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  for (const n of [1, 2]) await host.submit({ ...work, rid: `work-${n}` }, blockingAsk(`ask-${n}`, { root: `work-${n}` }))
+  host.answer = () => 410
+  await push.run()
+  assert.equal(host.sent.length, 1)
+  assert.deepEqual(await host.stored(), [])
+  for (const n of [1, 2]) assert.equal((await host.labels(`work-${n}`)).pushed, undefined)
+
+  host.answer = () => 201
+  await push.subscribe(subscription(2))
+  await push.run()
+  assert.equal(host.sentTo(2), 2)
+  for (const n of [1, 2]) assert.equal((await host.labels(`work-${n}`)).pushed, `ask-${n}`)
+})
+
+test('A record that cannot be written holds the pass until every send it started settles, then fails it', { timeout: 5_000 }, async (t) => {
+  const host = await startHost(t)
+  const push = await host.push()
+  await push.subscribe(subscription(1))
+  await push.subscribe(subscription(2))
+  await host.submit(work, blockingAsk('ask-1'))
+  const hold = holdSend()
+  host.answer = (endpoint) => endpoint === subscription(2).endpoint ? hold.send() : 201
+  // A directory where push writes its next push.json: subscription 1's record fails.
+  await mkdir(`${host.file}.tmp`)
+  const first = push.run()
+  first.catch(() => {})
+  await hold.reached
+  await Promise.race([first.catch(() => {}), delay(100)])
+  await push.run()
+  assert.equal(host.sent.length, 2, 'no pass starts while a send of the first is still out')
+  hold.answer(503)
+  await assert.rejects(first)
+  await rm(`${host.file}.tmp`, { recursive: true })
+})
 
 test('push.json is mode 600 and holds the VAPID keys and at most 20 subscriptions; a renewed endpoint replaces its subscription', async (t) => {
   const host = await startHost(t)
