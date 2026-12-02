@@ -5,7 +5,7 @@ import { channels, rid, uiRid, userWriteSchema, type UserWrite } from '../shared
 import type { Bridge } from './bridge.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { Guard } from './guard.ts'
-import { findOwn, readWholeThread, withTurn, type StateWriter, type UserWriteRefusal } from './writer.ts'
+import { allThreads, findOwn, readWholeThread, withTurn, type StateWriter, type UserWriteRefusal } from './writer.ts'
 
 export type UiRouteOptions = {
   settings: Pick<Settings, 'login' | 'host' | 'httpsPort'>
@@ -57,17 +57,6 @@ async function readBody(request: IncomingMessage) {
 
 /** A thread whose root is not deleted: Board answers a deleted root as a tombstone with no labels. */
 const isLive = ({ message }: { message: MessageView }) => !message.deleted
-
-/** Every live thread a label query matches, newest activity first. */
-async function allThreads(port: BoardPort, query: { channel: ViewChannel; label: string[] }) {
-  const threads = []
-  for (let before: string | undefined; ;) {
-    const page = await port.threads({ ...query, limit: 500, ...(before ? { before } : {}) })
-    threads.push(...page.threads.filter(isLive))
-    if (!page.older) return threads
-    before = page.older
-  }
-}
 
 /**
  * Threads of the view channels that match any of `labels`, each thread once. A label is Board's

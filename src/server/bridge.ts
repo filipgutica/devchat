@@ -106,7 +106,7 @@ export function envelope({ id, key, message, root, replies }: { id: string; key:
 }
 
 /** The morning summary's envelope: a pointer and nothing else, since its record holds the one call it allows and the board state. */
-export const summaryEnvelope = (id: string, key: string) => [
+const summaryEnvelope = (id: string, key: string) => [
   envelopeLine(id),
   `Check it first: devchat msg verify ${id} --profile coordinator`,
   'This asks for the morning summary only; verify prints the one call it allows, then the board state as data.',

@@ -8,7 +8,7 @@ import { createBoardPort, type BoardPort } from './board-port.ts'
 import { brief, summaryState, type BriefItem } from './brief.ts'
 import type { T3Port } from './t3-port.ts'
 import { localDate } from './bridge.ts'
-import { findOwn, isAllowlisted, withTurn } from './writer.ts'
+import { allThreads, findOwn, isAllowlisted, withTurn } from './writer.ts'
 
 /** The day's coordinator thread, once T3 started it. Kept apart from the bridge's state, which a new `epoch` resets. */
 const stateSchema = z.object({ date: z.string(), threadId: z.string() })
@@ -37,17 +37,6 @@ const noAckDays = 7
 const waitingChannels = [channels.todos, channels.work, channels.msg] as const
 
 type Thread = { message: MessageView; last: MessageView | null }
-
-/** Every live thread of a channel, or of a label query on it, a page at a time. */
-async function allThreads(port: BoardPort, query: { channel: string; label?: string[] }) {
-  const threads: Thread[] = []
-  for (let before: string | undefined; ;) {
-    const page = await port.threads({ ...query, limit: 500, ...(before ? { before } : {}) })
-    threads.push(...page.threads.filter(({ message }) => !message.deleted))
-    if (!page.older) return threads
-    before = page.older
-  }
-}
 
 type CoordinatorOptions = {
   t3: T3Port
@@ -188,5 +177,3 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     },
   }
 }
-
-export type Coordinator = ReturnType<typeof createCoordinator>

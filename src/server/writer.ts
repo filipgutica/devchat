@@ -62,6 +62,17 @@ export async function withTurn<T extends { message: MessageView; last: MessageVi
   }))
 }
 
+/** Every thread of a channel, or of a label query on it, whose root is not deleted, a page at a time. */
+export async function allThreads(port: BoardPort, query: { channel: string; label?: string[] }) {
+  const threads: Awaited<ReturnType<BoardPort['threads']>>['threads'] = []
+  for (let before: string | undefined; ;) {
+    const page = await port.threads({ ...query, limit: 500, ...(before ? { before } : {}) })
+    threads.push(...page.threads.filter(({ message }) => !message.deleted))
+    if (!page.older) return threads
+    before = page.older
+  }
+}
+
 /** Every page of a channel's messages after `after` (Board's `'0'` is the start), oldest first. */
 export async function* channelPages(port: BoardPort, channel: string, after: string) {
   for (let page = await port.readChannel(channel, { after }); page.messages.length > 0;

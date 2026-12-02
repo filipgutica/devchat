@@ -81,10 +81,10 @@ export type BriefState = {
 }
 
 /** Each list in the state shows at most this many items, then how many it left out. */
-export const briefListLimit = 50
+const briefListLimit = 50
 
 /** What `redactRepos` writes in place of a repo whose owner is off the allowlist. */
-export const anotherRepo = '[another repo]'
+const anotherRepo = '[another repo]'
 /**
  * A run of text a path can fill: an optional scheme, then no space and none of the characters that
  * end a URL's path or wrap it in prose. A query, a fragment, and a URL in either are runs of their own.
@@ -106,7 +106,7 @@ const trailing = /[^\w\/-]+$/u
  * prose such as `and/or`, a date such as `12/02`, a file path, and a link with two or more path
  * segments to another site are replaced too when their first segment is not an allowlisted owner.
  */
-export function redactRepos(text: string, allowlist: readonly string[]) {
+function redactRepos(text: string, allowlist: readonly string[]) {
   return text.replace(pathRun, (run) => {
     const end = trailing.exec(run)?.[0] ?? ''
     const [, lead = '', , repo = ''] = leadingRepo.exec(run.slice(0, run.length - end.length)) ?? []
