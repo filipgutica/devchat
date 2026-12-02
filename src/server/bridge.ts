@@ -172,7 +172,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
       }
       throw error
     }
-    status = { state: 'connected' }
+    // A send that went through proves the connection; the status check's `expiresAt` still holds.
+    if (status.state !== 'connected') status = { state: 'connected' }
     return mark()
   }
 

@@ -336,3 +336,14 @@ test('A reply deleted after the channel read and before the thread read is not s
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3)])
   assert.equal(host.fake.accepted.send, 1)
 })
+
+test('A send keeps the expiresAt the status check reported', async (t) => {
+  const expiresAt = '2026-12-31T00:00:00.000Z'
+  const host = await startHost(t, { wrap: (port) => ({ ...port, status: async () => ({ state: 'connected', expiresAt }) }) })
+  const bridge = host.bridge()
+  await bridge.run()
+  await host.write({ kind: 'msg', rid: ui(1), text: 'Hello.' })
+  await bridge.run()
+  assert.equal(host.fake.accepted.send, 1)
+  assert.deepEqual(bridge.status(), { state: 'connected', expiresAt })
+})
