@@ -118,6 +118,12 @@
     {
       "id": "summary@2026-12-01",
       "line": "[devchat delivery] id=summary@2026-12-01"
+    },
+    {
+      "id": "ui-00000000-0000-4000-8000-000000000002",
+      "line": "[devchat delivery] id=ui-00000000-0000-4000-8000-000000000002",
+      "attempt": "0123456789abcdef0123456789abcdef",
+      "lastLine": "devchat-attempt: 0123456789abcdef0123456789abcdef"
     }
   ],
   "verify": [

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,7 +80,8 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     const id = role === 'user' ? /^\[devchat delivery\] id=(\S+)$/m.exec(text.split('\n', 1)[0] ?? '')?.[1] : undefined
     return id ? [id] : []
   })
-  return { handle, clock, writer, fake, coordinator, coordinatorThread, bridge, submit, write, messages, posted, records, delivered }
+  const stateFile = join(dir, 'bridge-state.json')
+  return { handle, clock, writer, fake, coordinator, coordinatorThread, bridge, stateFile, submit, write, messages, posted, records, delivered }
 }
 
 /** A work item from an agent on `laptop`, in its T3 thread, with an open question. */
@@ -217,6 +218,11 @@ test('An accepted send whose answer was lost is found by the read and marked, no
       assert.equal(host.fake.calls.send, 1)
       assert.ok(host.fake.calls.read >= 3, `paged back: ${host.fake.calls.read} reads`)
       assert.deepEqual(host.delivered(to), [ui(1)])
+      // The bridge's state holds attempt keys; it is the service account's alone.
+      assert.equal((await stat(host.stateFile)).mode & 0o777, 0o600)
+      // The envelope ends with the attempt's key, which reconciliation matched.
+      const sent = host.fake.messages(to).find(({ text }) => text.startsWith(envelopeLine(ui(1))))
+      assert.match(sent?.text.split('\n').at(-1) ?? '', /^devchat-attempt: [0-9a-f]{32}$/)
     })
   }
 })
@@ -347,3 +353,33 @@ test('A send keeps the expiresAt the status check reported', async (t) => {
   assert.equal(host.fake.accepted.send, 1)
   assert.deepEqual(bridge.status(), { state: 'connected', expiresAt })
 })
+
+for (const [name, offset] of [['a stale message from before the attempt', -60_000], ['a foreign message in the same window', 0]] as const) {
+  test(`Reconciliation does not mark on ${name} that repeats the envelope's line 1`, async (t) => {
+    let crash = false
+    const host = await startHost(t, {
+      wrap: (port) => ({
+        ...port,
+        async send(input) {
+          if (crash) throw new Error('the app died before the send')
+          return port.send(input)
+        },
+      }),
+    })
+    await host.bridge().run()
+    await host.submit(...askedWork)
+    await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
+    crash = true
+    await assert.rejects(host.bridge().run(), /died before the send/)
+    crash = false
+    const [record] = await host.records()
+    const at = host.clock.now
+    host.clock.now = new Date(at.getTime() + offset)
+    host.fake.post(record?.to ?? '', 'user', `${envelopeLine(ui(1))}\nAnother sender's copy.`)
+    host.clock.now = at
+    await host.bridge().run()
+    // Marked only by a send the bridge made: never by a line it did not send.
+    const fwd = (await host.posted(ui(1))).labels.fwd
+    assert.equal(host.fake.accepted.send, fwd === undefined ? 0 : 1, `fwd=${fwd}, sends=${host.fake.accepted.send}`)
+  })
+}

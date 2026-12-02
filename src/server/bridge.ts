@@ -2,7 +2,7 @@ import { board, type Board, type MessageView } from '@vercel/board'
 import { randomBytes } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
-import { deliveryRecord, envelopeLine } from '../shared/delivery.ts'
+import { attemptKey, attemptLine, deliveryRecord, envelopeLine } from '../shared/delivery.ts'
 import { boardMarker, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { T3Error, type T3Port, type T3Status } from './t3-port.ts'
@@ -19,7 +19,7 @@ const messageChannels = [channels.work, channels.msg] as const
 const bridgeStateSchema = z.object({
   epoch: z.string().nullable(),
   cursor: z.record(z.string(), z.string()),
-  attempts: z.record(z.string(), z.object({ at: z.iso.datetime() })),
+  attempts: z.record(z.string(), z.object({ at: z.iso.datetime(), key: attemptKey })),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
 
@@ -33,7 +33,8 @@ async function readBridgeState(file: string): Promise<BridgeState | null> {
 }
 
 async function writeBridgeState(file: string, state: BridgeState) {
-  await writeFile(`${file}.tmp`, JSON.stringify(state))
+  // The attempt keys grant nothing, but the file is the bridge's own: 600, as a new file each write.
+  await writeFile(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 })
   await rename(`${file}.tmp`, file)
 }
 
@@ -53,7 +54,7 @@ const quote = (post: MessageView) => {
  * on what `devchat msg verify` reads from the record, never on this text. The rest is context for a
  * reader: the user's text, the thread's root, and the three replies before the message.
  */
-export function envelope({ id, message, root, replies }: { id: string; message: MessageView; root: MessageView; replies: MessageView[] }) {
+export function envelope({ id, key, message, root, replies }: { id: string; key: string; message: MessageView; root: MessageView; replies: MessageView[] }) {
   const at = replies.findIndex((reply) => reply.id === message.id)
   const before = (at === -1 ? [] : replies.slice(0, at)).filter((reply) => !reply.deleted).slice(-3)
   return [
@@ -64,6 +65,8 @@ export function envelope({ id, message, root, replies }: { id: string; message: 
     `The user's message: ${quote(message)}`,
     ...(message === root ? [] : [`The thread's root: ${quote(root)}`]),
     ...(before.length === 0 ? [] : ['The replies before it:', ...before.map((reply) => `- ${quote(reply)}`)]),
+    '',
+    attemptLine(key),
   ].join('\n')
 }
 
@@ -98,14 +101,19 @@ type BridgeOptions = {
 export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () => board(), now = () => new Date(), readLimit = 100 }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
 
-  /** Whether the record's `to` thread holds the envelope a send produced since `since`, reading back a page at a time. */
-  async function sentSince(threadId: string, line: string, since: string) {
+  /**
+   * Whether the record's `to` thread holds the envelope of this attempt: a message created at or
+   * after the attempt whose last line carries its key, reading back a page at a time to the
+   * attempt's time. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
+   */
+  async function sentSince(threadId: string, { at, key }: { at: string; key: string }) {
+    const since = Date.parse(at)
+    const line = attemptLine(key)
     for (let beforePosition: number | undefined; ;) {
       const { messages } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
-      // The thread's agent may quote an envelope; only a message sent into the thread is one.
-      if (messages.some(({ role, text }) => role === 'user' && text.split('\n', 1)[0] === line)) return true
+      if (messages.some(({ text, createdAt }) => Date.parse(createdAt) >= since && text.split('\n').at(-1) === line)) return true
       const oldest = messages[0]
-      if (!oldest || Date.parse(oldest.createdAt) < Date.parse(since)) return false
+      if (!oldest || Date.parse(oldest.createdAt) < since) return false
       beforePosition = oldest.position
     }
   }
@@ -160,11 +168,12 @@ export function createBridge({ t3, stateFile, coordinatorThread, openBoard = () 
 
     // Uncertain: an earlier send may have reached T3. A read that fails holds the message.
     const attempt = state.attempts[id]
-    if (attempt && await sentSince(to, envelopeLine(id), attempt.at)) return mark()
-    state.attempts[id] = { at: now().toISOString() }
+    if (attempt && await sentSince(to, attempt)) return mark()
+    const key = randomBytes(16).toString('hex')
+    state.attempts[id] = { at: now().toISOString(), key }
     await writeBridgeState(stateFile, state)
     try {
-      await t3.send({ threadId: to, message: envelope({ id, message: shown, root, replies }), clientRequestId: id })
+      await t3.send({ threadId: to, message: envelope({ id, key, message: shown, root, replies }), clientRequestId: id })
     } catch (error) {
       if (error instanceof T3Error && error.kind === 'definite') {
         delete state.attempts[id]

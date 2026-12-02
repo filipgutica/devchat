@@ -17,6 +17,16 @@ export const deliveryText = (id: string, kind: DeliveryKind) => (kind === 'summa
 /** Line 1 of the envelope the bridge sends; the only line of it that is contract. */
 export const envelopeLine = (id: string) => `[devchat delivery] id=${deliveryId.parse(id)}`
 
+/** A send's attempt key: 32 lowercase hex characters the bridge makes before each send. */
+export const attemptKey = z.string().regex(/^[0-9a-f]{32}$/)
+
+/**
+ * The envelope's last line: the attempt key, by which the bridge finds its own send in the `to`
+ * thread after an answer was lost. It is not a secret and grants nothing: `verify` and `ack` never
+ * read it.
+ */
+export const attemptLine = (key: string) => `devchat-attempt: ${attemptKey.parse(key)}`
+
 const routing = {
   repo: labelValue.optional(),
   machine: labelValue.optional(),
