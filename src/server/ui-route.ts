@@ -1,11 +1,14 @@
 import type { Board, MessageView } from '@vercel/board'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { z } from 'zod'
 import type { Settings } from '../host/settings.ts'
 import { channels, rid, uiRid, userWriteSchema, type UserWrite } from '../shared/layout.ts'
 import type { Bridge } from './bridge.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { Guard } from './guard.ts'
 import { pushEndpointSchema, pushSubscriptionSchema, type Push } from './push.ts'
+import { approvalCode, T3ConnectError, type T3Mcp } from './t3-mcp.ts'
+import type { T3Status } from './t3-port.ts'
 import { allThreads, findOwn, readWholeThread, withTurn, type StateWriter, type UserWriteRefusal } from './writer.ts'
 
 export type UiRouteOptions = {
@@ -20,6 +23,11 @@ export type UiRouteOptions = {
   bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends'>
   /** Push (§14): its public key and the browsers' subscriptions. Without it push reads as off. */
   push?: Pick<Push, 'enabled' | 'publicKey' | 'subscribe' | 'unsubscribe' | 'has'>
+  /**
+   * The T3 connection, when T3 and the coordinator are configured (§13): its state as the bridge last
+   * found it, the level an approval code must be for, and the approval. Without it T3 reads as off.
+   */
+  t3?: { status: () => T3Status; access: T3Mcp['access']; connect: T3Mcp['connect'] }
   /**
    * The dev host only (`pnpm dev` on loopback): other names of `settings.host`, such as `localhost`
    * beside `127.0.0.1`, which the route takes at the same port, each with its own origin. A request
@@ -187,7 +195,7 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.
  */
-export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push, loopbackAliases = [] }: UiRouteOptions) {
+export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push, t3, loopbackAliases = [] }: UiRouteOptions) {
   if (loopbackAliases.length > 0 && !['127.0.0.1', 'localhost'].includes(settings.host.toLowerCase())) {
     throw new Error(`loopbackAliases need a loopback host, 127.0.0.1 or localhost, not ${settings.host}`)
   }
@@ -300,6 +308,38 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     return [200, bridge ? { deliveries: await bridge.deliveries(rids), resends: await bridge.resends() } : { deliveries: {}, resends: {} }]
   }
 
+  /**
+   * The approval that connects the app to T3 (P4 Q2): the user pastes a one-use code T3 made, and the
+   * app exchanges it for a token, which only the app's account can read. Answers `{state, expiresAt}`.
+   * Refused: 404 while T3 is off, 400 `code` for a malformed code or one T3 refused, such as a code for
+   * another level than `access`, and 503 `t3` when T3 did not complete it. No answer or log quotes the
+   * code or the token. The old token stays until T3 issues a new one.
+   */
+  async function connectT3(request: IncomingMessage, response: ServerResponse) {
+    const guarded = await guardWrite(request, response)
+    if (!guarded) return
+    if (!t3) return json(response, 404, { error: 'T3 is off' })
+    const parsed = z.object({ code: approvalCode }).strict().safeParse(guarded.body)
+    // The issues would quote the code: the answer names none of it.
+    if (!parsed.success) return json(response, 400, { error: 'that is not a T3 approval code', refused: 'code', access: t3.access })
+    try {
+      const { expiresAt } = await t3.connect(parsed.data.code)
+      json(response, 200, { state: 'connected', expiresAt })
+    } catch (error) {
+      if (!(error instanceof T3ConnectError)) throw error
+      return error.reason === 'code'
+        ? json(response, 400, { error: error.message, refused: 'code', access: t3.access })
+        : json(response, 503, { error: error.message, refused: 't3' })
+    }
+    // The next run checks the new token, so the page reads the new state soon after.
+    onWrite?.()
+  }
+
+  /** The T3 connection as the bridge last found it, and the level an approval code must be for (§13). */
+  async function t3Info(): Promise<[number, unknown]> {
+    return [200, t3 ? { ...t3.status(), access: t3.access } : { state: 'off' }]
+  }
+
   /** Whether push is on, and the VAPID public key a browser subscribes with (§14). */
   async function pushInfo(): Promise<[number, unknown]> {
     return [200, push?.enabled ? { enabled: true, publicKey: push.publicKey } : { enabled: false, publicKey: null }]
@@ -319,11 +359,15 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       if (request.method !== 'POST') return void response.writeHead(405, { Allow: 'POST' }).end()
       return subscribed(request, response)
     }
+    if (name === 't3/connect') {
+      if (request.method !== 'POST') return void response.writeHead(405, { Allow: 'POST' }).end()
+      return connectT3(request, response)
+    }
     if (name === 'push/subscriptions') {
       if (request.method !== 'POST' && request.method !== 'DELETE') return void response.writeHead(405, { Allow: 'POST, DELETE' }).end()
       return subscription(request, response)
     }
-    const read = name === 'deliveries' ? deliveries : name === 'push' ? pushInfo : Object.hasOwn(reads, name) ? reads[name] : undefined
+    const read = name === 'deliveries' ? deliveries : name === 'push' ? pushInfo : name === 't3' ? t3Info : Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     // Only the devchat origin's own page reads through the user's browser (devchat#6): another

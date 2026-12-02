@@ -7,6 +7,9 @@
 /** What `/devchat.json` says about the T3 connection: `off` while none is configured. */
 export type T3State = 'off' | 'connected' | 'not-connected' | 'mode-denied'
 
+/** From this long before the token expires, the UI asks the user to reconnect and one push says so (P4). */
+export const reconnectBefore = 3 * 24 * 60 * 60 * 1000
+
 /** A connection that is configured: whether its token works. */
 export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string }
 

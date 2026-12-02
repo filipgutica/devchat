@@ -1,0 +1,406 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { z } from 'zod'
+import { t3Access, t3Origin } from '../host/settings.ts'
+import { readPrivateFile, writePrivateFile } from './private-file.ts'
+import { reconnectBefore, T3Error, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
+
+/** The only tools the app calls (§13): start, send, and show. Nothing else reaches T3 but `initialize` and `ping`. */
+export const t3Tools = { launch: 't3_thread_launch', send: 't3_thread_send', read: 't3_thread_read' } as const
+
+const protocolVersion = '2025-06-18'
+/**
+ * The `redirect_uri` the app registers. Nothing listens there and nothing goes there: T3 answers the
+ * approval with JSON `{redirectTo}`, and the app reads `code` from it (P4 Q2).
+ */
+export const redirectUri = 'http://127.0.0.1:9/devchat-callback'
+/** A bearer token's characters (RFC 6750 `b64token`): nothing that could end a header line. */
+const b64token = z.string().max(8192).regex(/^[A-Za-z0-9._~+/-]+=*$/)
+/** An approval code as the user pastes it: T3's `AUTO-…` codes, or a `t3 auth pairing create` token. */
+export const approvalCode = z.string().trim().regex(/^[A-Za-z0-9._~+/=-]{4,512}$/)
+
+/** `t3.json`: the token, with the origin and level it was approved for. Only the app's account reads it. */
+const tokenFileSchema = z.object({ origin: z.string(), access: z.string(), token: b64token, expiresAt: z.iso.datetime() }).strict()
+type TokenFile = z.infer<typeof tokenFileSchema>
+
+/** Why a connect failed, in fixed words: `code`, T3 refused the code; `t3`, anything else. No error here quotes T3's answer. */
+export class T3ConnectError extends Error {
+  readonly reason: 'code' | 't3'
+  constructor(reason: 'code' | 't3') {
+    super(reason === 'code' ? 'T3 refused the approval code' : 'T3 did not complete the approval')
+    this.name = 'T3ConnectError'
+    this.reason = reason
+  }
+}
+
+/** The MCP session T3 dropped, as after a restart: the client starts a new one (P4 Q5). */
+class SessionGone extends Error {}
+
+const definite = (message: string, state?: T3Status['state']) => new T3Error(message, { kind: 'definite', ...(state ? { state } : {}) })
+const uncertain = (message: string) => new T3Error(message, { kind: 'uncertain' })
+
+/**
+ * A fetch that failed before an answer. A refused connection reached nothing; a timeout or a reset
+ * may have reached T3 after it acted.
+ */
+function connectionFailure(error: unknown) {
+  const cause = error instanceof Error && 'cause' in error ? error.cause : undefined
+  const code = cause instanceof Error && 'code' in cause ? cause.code : undefined
+  if (code === 'ECONNREFUSED') return definite('T3 refused the connection', 'not-connected')
+  return uncertain(error instanceof Error && error.name === 'TimeoutError' ? 'T3 did not answer in time' : 'the connection to T3 failed')
+}
+
+/** T3's tool failures (P4 Q4): a declared failure arrives as its message alone, so these match its start. */
+const internalFailure = 'Tool execution failed due to an internal server error.'
+const aboveLimit = /^Thread "[^"]*" runs in \S+, above this caller's \S+ limit\./
+const missingThread = (message: string, threadId: string) =>
+  ['The thread was not found.', `Thread ${threadId} was not found.`, `Thread ${threadId} is no longer available.`].some((start) => message.startsWith(start))
+
+/** A tool's failure as a `T3Error`: a refusal T3 encoded with its `code`, or its message. */
+function toolFailure(text: string, threadId: string | undefined) {
+  let code: unknown
+  let message = text
+  try {
+    const encoded: unknown = JSON.parse(text)
+    if (typeof encoded === 'object' && encoded !== null && 'message' in encoded && typeof encoded.message === 'string') {
+      message = encoded.message
+      code = 'code' in encoded ? encoded.code : undefined
+    }
+  } catch {
+    // Plain text: the usual form.
+  }
+  const said = `T3 refused the call: ${message.split('\n', 1)[0]?.slice(0, 300) ?? ''}`
+  if (message === internalFailure) return uncertain(said)
+  if (code === 'runtime_mode_escalation_denied' || aboveLimit.test(message)) return definite(said, 'mode-denied')
+  const gone = threadId !== undefined && (missingThread(message, threadId) || (code === 'thread_not_found' && message !== 'The calling thread was not found.'))
+  return gone ? new T3Error(said, { kind: 'definite', reason: 'thread-missing' }) : definite(said)
+}
+
+/** The data lines of each complete event in an SSE text, joined, in order (WHATWG `text/event-stream`). */
+function events(text: string, final: boolean) {
+  const blocks = text.split(/\r?\n\r?\n/)
+  if (!final) blocks.pop()
+  return blocks.map((block) => block.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(line.startsWith('data: ') ? 6 : 5)).join('\n'))
+}
+
+const maxAnswer = 4 * 1024 * 1024
+const rpcAnswer = z.object({ jsonrpc: z.literal('2.0'), id: z.number(), result: z.unknown().optional(), error: z.object({ code: z.number() }).loose().optional() })
+
+/**
+ * The JSON-RPC answer with `id`, from a JSON body or an event stream, read up to 4 MiB. The stream may
+ * carry other messages first; it is cancelled once the answer is in.
+ */
+async function readAnswer(response: Response, id: number) {
+  const stream = response.headers.get('content-type')?.startsWith('text/event-stream') ?? false
+  const reader = response.body?.getReader()
+  if (!reader) throw uncertain('T3 sent no answer')
+  const decoder = new TextDecoder()
+  const find = (text: string, final: boolean) => events(text, final).flatMap((data) => {
+    try {
+      const message = rpcAnswer.safeParse(JSON.parse(data))
+      return message.success && message.data.id === id ? [message.data] : []
+    } catch {
+      return []
+    }
+  })[0]
+  let text = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (value) text += decoder.decode(value, { stream: true })
+      if (text.length > maxAnswer) throw uncertain('T3 sent an answer too large to read')
+      if (stream) {
+        const found = find(text, done)
+        if (found) return found
+      }
+      if (done) break
+    }
+  } catch (error) {
+    throw error instanceof T3Error ? error : uncertain('T3 broke off its answer')
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+  if (stream) throw uncertain('T3 ended the stream without an answer')
+  try {
+    const message = rpcAnswer.safeParse(JSON.parse(text))
+    if (message.success && message.data.id === id) return message.data
+  } catch {
+    // Not JSON: below.
+  }
+  throw uncertain('T3 sent an answer devchat cannot read')
+}
+
+const toolResult = z.object({
+  isError: z.boolean().nullish(),
+  content: z.array(z.object({ type: z.string(), text: z.string().optional() }).loose()).default([]),
+  structuredContent: z.unknown().optional(),
+})
+const launched = z.object({ threadId: z.string().min(1) })
+const sent = z.object({ messageId: z.string().min(1) })
+const readPage = z.object({
+  items: z.array(z.object({ itemId: z.string(), position: z.number().int(), type: z.string(), text: z.string().nullable(), textTruncated: z.boolean(), updatedAt: z.string() })),
+})
+
+type Fetch = (url: string, init: RequestInit) => Promise<Response>
+
+type T3McpOptions = {
+  /** `t3.origin` from the host's settings: `http://127.0.0.1:<port>`, and no other. */
+  origin: string
+  /** `t3.access`: the level the app asks for. A code for another level fails (P4 Q2). */
+  access: z.infer<typeof t3Access>
+  /** `t3.json` in the app's state directory. */
+  tokenFile: string
+  /** The app's version, which `initialize` names. */
+  version: string
+  fetch?: Fetch
+  now?: () => Date
+  /** Milliseconds each request may take, start to end. */
+  timeout?: number
+}
+
+/**
+ * The app's T3 connection over MCP (§13, P4): a `T3Port`, the approval that gets its token, and the
+ * reconnect reminder. Every request goes to `origin` on 127.0.0.1 and follows no redirect. A minimal
+ * JSON-RPC client: Streamable HTTP with JSON or event-stream answers, one session that it starts
+ * again when T3 answers 404 or 400 for it, as after a T3 restart. A 401 is `not-connected`; a send
+ * to a thread above the token's level is `mode-denied`. No error or log holds the token or a code.
+ */
+export function createT3Mcp({ origin: configured, access, tokenFile, version, fetch: send = fetch, now = () => new Date(), timeout = 20_000 }: T3McpOptions) {
+  const origin = t3Origin.parse(configured)
+  const endpoint = `${origin}/mcp`
+  let session: Promise<string | null> | null = null
+  let nextId = 0
+  let logged = ''
+
+  /** The saved token, when it was approved for this origin and level; another one is never sent. */
+  async function savedToken(): Promise<TokenFile | null> {
+    let saved: TokenFile | undefined
+    try {
+      const text = await readPrivateFile(tokenFile)
+      if (text === null) return null
+      saved = tokenFileSchema.safeParse(JSON.parse(text)).data
+    } catch (error) {
+      // `readPrivateFile` refuses in fixed text that names the file; a parse error could quote the token.
+      return unusable(error instanceof Error && error.message.startsWith(tokenFile) ? error.message : `${tokenFile} cannot be read or does not parse`)
+    }
+    if (!saved) return unusable(`${tokenFile} does not parse`)
+    return saved.origin === origin && saved.access === access ? saved : null
+  }
+
+  /** No token: the file can't be used. Logged once per problem, not on every status check. */
+  function unusable(problem: string) {
+    if (problem !== logged) console.error(`devchat: t3: ${problem}; connect again to replace it`)
+    logged = problem
+    return null
+  }
+
+  const post = (url: string, headers: Record<string, string>, body: string) =>
+    send(url, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeout) })
+
+  /** One JSON-RPC request or notification under `sessionId`; the answer's result, or none for a notification. */
+  async function request(token: TokenFile, sessionId: string | null, method: string, params: object, notification = false) {
+    const id = ++nextId
+    let response: Response
+    try {
+      response = await post(endpoint, {
+        authorization: `Bearer ${token.token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(sessionId === null ? {} : { 'mcp-session-id': sessionId, 'mcp-protocol-version': protocolVersion }),
+      }, JSON.stringify({ jsonrpc: '2.0', method, params, ...(notification ? {} : { id }) }))
+    } catch (error) {
+      throw connectionFailure(error)
+    }
+    if (response.status === 401) throw definite('T3 refused the token', 'not-connected')
+    if (sessionId !== null && (response.status === 404 || response.status === 400)) throw new SessionGone()
+    if (response.status >= 500) throw uncertain(`T3 answered HTTP ${response.status}`)
+    if (!response.ok) throw definite(`T3 refused the call: HTTP ${response.status}`)
+    if (notification) return { response, result: undefined }
+    const answer = await readAnswer(response, id)
+    // The error's message could quote the request: only its code is kept.
+    if (answer.error) throw definite(`T3 refused the call: JSON-RPC error ${answer.error.code}`)
+    return { response, result: answer.result }
+  }
+
+  /** A new MCP session: `initialize`, then `notifications/initialized`. T3 names the session in a header. */
+  async function initialize(token: TokenFile) {
+    const { response } = await request(token, null, 'initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'devchat', version } })
+    const sessionId = response.headers.get('mcp-session-id')
+    await request(token, sessionId, 'notifications/initialized', {}, true)
+    return sessionId
+  }
+
+  /** A call in the current session, in a new one when T3 dropped it; only that once. */
+  async function rpc(token: TokenFile, method: string, params: object) {
+    for (let retry = false; ; retry = true) {
+      const current = session ??= initialize(token).catch((error: unknown) => {
+        session = null
+        throw error
+      })
+      try {
+        return (await request(token, await current, method, params)).result
+      } catch (error) {
+        if (!(error instanceof SessionGone)) throw error
+        if (session === current) session = null
+        if (retry) throw definite('T3 dropped the MCP session again')
+      }
+    }
+  }
+
+  /** The token to send: a definite `not-connected` without one, or once it expired. */
+  async function liveToken() {
+    const token = await savedToken()
+    if (!token) throw definite('devchat has no T3 token: connect it in devchat', 'not-connected')
+    if (Date.parse(token.expiresAt) <= now().getTime()) throw definite('the T3 token expired: connect again in devchat', 'not-connected')
+    return token
+  }
+
+  /** One tool call and its structured result, read with `schema`; a T3 failure is a `T3Error`. */
+  async function tool<T>(name: string, args: { threadId?: string; [field: string]: unknown }, schema: z.ZodType<T>): Promise<T> {
+    const result = toolResult.safeParse(await rpc(await liveToken(), 'tools/call', { name, arguments: args }))
+    if (!result.success) throw uncertain(`T3's answer to ${name} is not a tool result`)
+    const text = result.data.content.flatMap((part) => (part.type === 'text' && part.text !== undefined ? [part.text] : [])).join('\n')
+    if (result.data.isError) throw toolFailure(text, args.threadId)
+    let structured = result.data.structuredContent
+    try {
+      structured ??= JSON.parse(text)
+    } catch {
+      // No structured result: below.
+    }
+    const parsed = schema.safeParse(structured)
+    if (!parsed.success) throw uncertain(`T3's answer to ${name} is not one devchat reads`)
+    return parsed.data
+  }
+
+  const port: T3Port = {
+    async launch({ title, projectId, model, message, clientRequestId }) {
+      // The settings hold `<provider instance>/<model>`; T3 takes them apart.
+      const at = model.indexOf('/')
+      const modelSelection = { instanceId: model.slice(0, at), model: model.slice(at + 1) }
+      const { threadId } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId }, launched)
+      return { threadId }
+    },
+    async send({ threadId, message, clientRequestId }) {
+      // `queue`: never steer or restart the coordinator's turn in progress.
+      const { messageId } = await tool(t3Tools.send, { threadId, message, mode: 'queue', clientRequestId }, sent)
+      return { messageId }
+    },
+    async read({ threadId, limit, beforePosition }) {
+      const { items } = await tool(t3Tools.read, {
+        threadId, view: 'messages', limit, maxCharsPerItem: 20_000, ...(beforePosition === undefined ? {} : { beforePosition }),
+      }, readPage)
+      const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt }): T3Message => {
+        const role = type === 'user_message' ? 'user' : 'assistant'
+        // An envelope's attempt key is its last line: a cut message sent into the thread proves nothing.
+        if (role === 'user' && (text === null || textTruncated)) throw uncertain('T3 cut a message in the thread, so the read proves nothing')
+        return { id: itemId, position, role, text: text ?? '', createdAt: updatedAt }
+      })
+      return { messages: messages.sort((a, b) => a.position - b.position) }
+    },
+    async status() {
+      const token = await savedToken()
+      if (!token) return { state: 'not-connected' }
+      const { expiresAt } = token
+      if (Date.parse(expiresAt) <= now().getTime()) return { state: 'not-connected', expiresAt }
+      try {
+        await rpc(token, 'ping', {})
+        return { state: 'connected', expiresAt }
+      } catch (error) {
+        if (error instanceof T3Error && error.state) return { state: error.state, expiresAt }
+        throw error
+      }
+    },
+  }
+
+  /** One OAuth request's JSON answer. A 4xx from the decision means T3 refused the code; anything else odd is `t3`. */
+  async function oauth(path: string, body: string, contentType: string, refusal: T3ConnectError['reason'] = 't3'): Promise<unknown> {
+    let response: Response
+    let text: string
+    try {
+      response = await post(`${origin}${path}`, { 'content-type': contentType, accept: 'application/json' }, body)
+      text = await response.text()
+    } catch {
+      throw new T3ConnectError('t3')
+    }
+    if (response.status >= 400 && response.status < 500) throw new T3ConnectError(refusal)
+    // A redirect is refused too: the app follows none.
+    if (response.status !== 200 && response.status !== 201) throw new T3ConnectError('t3')
+    try {
+      return JSON.parse(text)
+    } catch {
+      throw new T3ConnectError('t3')
+    }
+  }
+
+  /**
+   * The `code` in T3's `redirectTo`, only when it goes to this client's `redirect_uri` and carries
+   * this request's `state`, one `code`, no `error`, and, when present, this origin as `iss`.
+   */
+  function codeFrom(redirectTo: string, state: string) {
+    if (!URL.canParse(redirectTo)) throw new T3ConnectError('t3')
+    const url = new URL(redirectTo)
+    const one = (name: string) => {
+      const values = url.searchParams.getAll(name)
+      return values.length === 1 ? values[0] : undefined
+    }
+    if (url.searchParams.has('error')) throw new T3ConnectError('code')
+    const iss = url.searchParams.getAll('iss')
+    const ours = `${url.origin}${url.pathname}` === redirectUri && url.username === '' && url.password === '' && url.hash === ''
+    const code = one('code')
+    if (!ours || one('state') !== state || !code || iss.length > 1 || (iss.length === 1 && iss[0] !== origin)) throw new T3ConnectError('t3')
+    return code
+  }
+
+  /**
+   * The approval (P4 Q2): register, post the user's code as the decision for the configured level,
+   * read `code` from `redirectTo`, and exchange it with PKCE for a token. The token replaces the saved
+   * one only once T3 issued it, so a code T3 refuses, such as one for another level, leaves the old one.
+   */
+  async function approve(code: string) {
+    const verifier = randomBytes(32).toString('base64url')
+    const state = randomBytes(16).toString('hex')
+    const client = z.object({ client_id: z.string().min(1).max(4096) })
+      .safeParse(await oauth('/oauth/mcp/register', JSON.stringify({ client_name: 'devchat', redirect_uris: [redirectUri] }), 'application/json'))
+    if (!client.success) throw new T3ConnectError('t3')
+    const authorization = {
+      response_type: 'code', client_id: client.data.client_id, redirect_uri: redirectUri,
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', state, resource: endpoint,
+    }
+    const decided = z.object({ redirectTo: z.string() })
+      .safeParse(await oauth('/oauth/mcp/decision', JSON.stringify({ authorization, decision: { _tag: 'pairing-code', access, code } }), 'application/json', 'code'))
+    if (!decided.success) throw new T3ConnectError('t3')
+    const form = new URLSearchParams({
+      grant_type: 'authorization_code', code: codeFrom(decided.data.redirectTo, state), redirect_uri: redirectUri,
+      client_id: client.data.client_id, code_verifier: verifier, resource: endpoint,
+    })
+    const issued = z.object({ access_token: b64token, token_type: z.string().regex(/^bearer$/i), expires_in: z.number().positive().max(366 * 24 * 60 * 60) })
+      .safeParse(await oauth('/oauth/mcp/token', form.toString(), 'application/x-www-form-urlencoded'))
+    if (!issued.success) throw new T3ConnectError('t3')
+    const expiresAt = new Date(now().getTime() + issued.data.expires_in * 1000).toISOString()
+    await writePrivateFile(tokenFile, JSON.stringify({ origin, access, token: issued.data.access_token, expiresAt } satisfies TokenFile))
+    // A session belongs to the token that started it.
+    session = null
+    return { expiresAt }
+  }
+
+  // Approvals run one at a time, so two never write the token file over each other.
+  let queue: Promise<unknown> = Promise.resolve()
+  function connect(code: string) {
+    const result = queue.then(() => approve(code))
+    queue = result.catch(() => {})
+    return result
+  }
+
+  return {
+    ...port,
+    connect,
+    /** The level a code must be for, so the UI can say which to make. */
+    access,
+    /** The reconnect reminder's key, `reconnect@<expiresAt>`, from 3 days before the saved token expires; null before, or with no token. */
+    async reminder() {
+      const token = await savedToken()
+      return token && now().getTime() >= Date.parse(token.expiresAt) - reconnectBefore ? `reconnect@${token.expiresAt}` : null
+    },
+  }
+}
+
+export type T3Mcp = ReturnType<typeof createT3Mcp>

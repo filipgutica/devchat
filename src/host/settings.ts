@@ -52,9 +52,9 @@ const installAllowlist = z.array(z.string().refine(isGithubOwner, 'a GitHub owne
 const machines = z.record(labelValue, labelValue)
 
 /** The levels a T3 approval code grants (P4); the app requests the one set here. */
-const t3Access = z.enum(['read-only', 'approval-required', 'auto-accept-edits', 'auto', 'full-access'])
+export const t3Access = z.enum(['read-only', 'approval-required', 'auto-accept-edits', 'auto', 'full-access'])
 /** T3 Code's server on this host: plain HTTP on 127.0.0.1 and a port, and no other origin. */
-const t3Origin = z.string()
+export const t3Origin = z.string()
   .regex(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/, 'T3 on this host: http://127.0.0.1:<port>')
   // Zod runs this check even after the pattern failed, so it reads the port without parsing a URL.
   .refine((origin) => Number(origin.slice(origin.lastIndexOf(':') + 1)) <= 65_535, 'a port from 1 to 65535')
@@ -64,8 +64,13 @@ const summaryTime = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'HH:MM, 
 const push = z.object({ enabled: z.boolean() }).strict()
 /** The app's T3 connection (§13): where T3 listens and the access level it asks for. */
 const t3 = z.object({ origin: t3Origin, access: t3Access }).strict()
+/**
+ * The coordinator's model as T3's `modelSelection` takes it (P4 Q4): the provider instance, a slash,
+ * and the model, such as `claudeAgent/claude-opus-5-5`. T3 refuses a model with no instance.
+ */
+const coordinatorModel = labelValue.regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/\S+$/, '<provider instance>/<model>, such as claudeAgent/claude-opus-5-5')
 /** The daily coordinator thread (§13): its T3 project, its model, and when the morning summary fires. */
-const coordinator = z.object({ projectId: labelValue, model: labelValue, summaryTime }).strict()
+const coordinator = z.object({ projectId: labelValue, model: coordinatorModel, summaryTime }).strict()
 export const defaultSummaryTime = '08:00'
 
 /**

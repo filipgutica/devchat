@@ -1,0 +1,531 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { createApp } from '../src/server/app.ts'
+import { createBridge } from '../src/server/bridge.ts'
+import { createIngestLoop } from '../src/server/ingest-loop.ts'
+import { createT3Connection } from '../src/server/t3-connection.ts'
+import { createT3Mcp, redirectUri, T3ConnectError, t3Tools } from '../src/server/t3-mcp.ts'
+import { T3Error } from '../src/server/t3-port.ts'
+import { createStateWriter } from '../src/server/writer.ts'
+import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
+
+const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const day = 24 * 60 * 60 * 1000
+/** The codes each stub's user minted, by level: T3 redeems a code only for its own level, once (P4 Q2). */
+const minted = { 'AUTO-FIRST0000001': 'auto', 'AUTO-SECOND000002': 'auto', 'AUTO-THIRD0000003': 'auto', 'AUTO-FOURTH000004': 'auto', 'FULL-OTHERLEVEL01': 'full-access' }
+
+type Answer = 'json' | 'sse'
+type Logged = { path: string; method?: string; tool?: string; session?: string }
+
+/**
+ * T3 Code as P4 describes it, on 127.0.0.1: OAuth (register, decision with a pairing code, token
+ * with PKCE) and Streamable HTTP MCP, backed by the T3 fake. Every request is logged with its
+ * JSON-RPC method and tool. Nothing here is a real T3 or a real OAuth endpoint.
+ */
+async function startStub(t: TestContext) {
+  const fake = createT3Fake({ pageSize: 100 })
+  const log: Logged[] = []
+  const tokens = new Set<string>()
+  const sessions = new Set<string>()
+  const pending = new Map<string, { challenge: string; clientId: string; redirect: string }>()
+  const codes = new Map<string, string>(Object.entries(minted))
+  const stub = {
+    fake, log, tokens, sessions,
+    origin: '',
+    /** How the next answers come: a JSON body, or an event stream with a notification first, left open. */
+    answer: 'json' as Answer,
+    /** Unknown sessions get this: 404 after a T3 restart, or 400. */
+    lostSession: 404 as 404 | 400,
+    /** Overrides the decision's answer, to test what the app refuses. */
+    decision: undefined as ((input: { state: string; code: string; redirect: string }) => [number, unknown, Record<string, string>?]) | undefined,
+    /** Overrides the token endpoint's body. */
+    tokenBody: undefined as string | undefined,
+    /** Sends to a thread above the caller's level fail as T3 words it (P4 Q3). */
+    aboveLimit: false,
+    issued: 0,
+    /** Every body the stub sent, so a test can look for a planted secret in what the app passes on. */
+    sent: [] as string[],
+    revoke: (token: string) => void tokens.delete(token),
+    /** A T3 restart: the MCP sessions are gone, the tokens stay (P4 Q5). */
+    restart: () => sessions.clear(),
+    tools: () => [...new Set(log.flatMap(({ method, tool }) => (method ? [tool ? `${method}:${tool}` : method] : [])))].sort(),
+  }
+
+  const send = (response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
+    const text = typeof body === 'string' ? body : JSON.stringify(body)
+    stub.sent.push(text)
+    response.writeHead(status, { 'content-type': 'application/json', ...headers }).end(text)
+  }
+  const readBody = async (incoming: IncomingMessage) => {
+    let text = ''
+    for await (const chunk of incoming as AsyncIterable<Buffer>) text += chunk.toString('utf8')
+    return text
+  }
+
+  async function tool(name: string, args: Record<string, unknown>) {
+    const threadId = String(args.threadId ?? '')
+    try {
+      if (name === t3Tools.launch) {
+        const selection = args.modelSelection as { instanceId: string; model: string }
+        assert.ok(selection.instanceId && selection.model, 'modelSelection names an instance and a model')
+        return { threadId: (await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId) })).threadId }
+      }
+      if (name === t3Tools.send) {
+        if (stub.aboveLimit) {
+          return { error: `Thread "${threadId}" runs in full-access/default, above this caller's auto/default limit. For linked calls, this limit is also capped by the link's approved access.` }
+        }
+        const { messageId } = await fake.port.send({ threadId, message: String(args.message), clientRequestId: String(args.clientRequestId) })
+        return { threadId, messageId, runId: 'run-1', status: 'running', delivery: 'queued' }
+      }
+      if (name === t3Tools.read) {
+        assert.equal(args.view, 'messages')
+        const { messages } = await fake.port.read({ threadId, limit: Number(args.limit), ...(args.beforePosition === undefined ? {} : { beforePosition: Number(args.beforePosition) }) })
+        return {
+          thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: false, earlierPosition: null,
+          items: messages.map(({ id, position, role, text, createdAt }) => ({
+            itemId: id, position, visibility: 'local', sourceThreadId: threadId, runId: null, messageId: null, createdBy: role === 'user' ? 'user' : 'agent',
+            creationSource: 'mcp', type: role === 'user' ? 'user_message' : 'assistant_message', status: 'completed', title: null, text, textTruncated: false, updatedAt: createdAt,
+          })),
+        }
+      }
+      return { error: `Tool ${name} is not one the stub serves` }
+    } catch (error) {
+      if (error instanceof T3Error && error.reason === 'thread-missing') return { error: `Thread ${threadId} was not found. Did you mean \`mcp:${threadId}\`?` }
+      throw error
+    }
+  }
+
+  async function mcp(incoming: IncomingMessage, response: ServerResponse) {
+    const message = JSON.parse(await readBody(incoming)) as { id?: number; method: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+    const session = incoming.headers['mcp-session-id']
+    log.push({ path: '/mcp', method: message.method, ...(message.params?.name ? { tool: message.params.name } : {}), ...(typeof session === 'string' ? { session } : {}) })
+    const token = /^Bearer (.+)$/.exec(incoming.headers.authorization ?? '')?.[1]
+    if (!token || !tokens.has(token)) {
+      return send(response, 401, { error: 'invalid_mcp_credential', message: 'A valid T3 Code MCP credential is required.' }, { 'www-authenticate': 'Bearer' })
+    }
+    if (message.method === 'initialize') {
+      const id = `session-${sessions.size + 1}-${log.length}`
+      sessions.add(id)
+      return send(response, 200, { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'T3 Code', version: 'stub' } } }, { 'mcp-session-id': id })
+    }
+    if (typeof session !== 'string' || !sessions.has(session)) return send(response, stub.lostSession, { error: 'unknown session' })
+    if (message.method === 'notifications/initialized') return void response.writeHead(202).end()
+    let result: unknown
+    if (message.method === 'ping') result = {}
+    else if (message.method === 'tools/call') {
+      const outcome = await tool(message.params?.name ?? '', message.params?.arguments ?? {})
+      result = 'error' in outcome
+        ? { isError: true, content: [{ type: 'text', text: outcome.error }] }
+        : { isError: false, structuredContent: outcome, content: [{ type: 'text', text: JSON.stringify(outcome) }] }
+    } else return send(response, 200, { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `Method ${message.method} not found` } })
+    const answer = { jsonrpc: '2.0', id: message.id, result }
+    if (stub.answer === 'json') return send(response, 200, answer)
+    // An event stream: a notification first, then the answer, and the stream left open, as a server may.
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'working' } })}\n\n`)
+    response.write(`event: message\ndata: ${JSON.stringify(answer)}\n\n`)
+  }
+
+  async function oauth(incoming: IncomingMessage, response: ServerResponse, path: string) {
+    const body = await readBody(incoming)
+    log.push({ path })
+    if (path === '/oauth/mcp/register') {
+      const { redirect_uris } = JSON.parse(body) as { redirect_uris: string[] }
+      return send(response, 201, { client_id: `client:${redirect_uris[0]}`, redirect_uris })
+    }
+    if (path === '/oauth/mcp/decision') {
+      const { authorization, decision } = JSON.parse(body) as { authorization: Record<string, string>; decision: { _tag: string; access: string; code: string } }
+      assert.equal(decision._tag, 'pairing-code')
+      assert.equal(authorization.resource, `${stub.origin}/mcp`)
+      if (stub.decision) {
+        const [status, answer, headers] = stub.decision({ state: authorization.state ?? '', code: decision.code, redirect: authorization.redirect_uri ?? '' })
+        return send(response, status, answer, headers)
+      }
+      // A code is redeemed only for its own level, and only once.
+      const level = codes.get(decision.code)
+      if (level === undefined || level !== decision.access) return send(response, 400, { error: 'invalid_request', message: `code ${decision.code} cannot approve ${decision.access}` })
+      codes.delete(decision.code)
+      const code = `authcode-${++stub.issued}`
+      pending.set(code, { challenge: authorization.code_challenge ?? '', clientId: authorization.client_id ?? '', redirect: authorization.redirect_uri ?? '' })
+      const url = new URL(authorization.redirect_uri ?? '')
+      url.search = new URLSearchParams({ code, state: authorization.state ?? '', iss: stub.origin }).toString()
+      return send(response, 200, { redirectTo: url.href })
+    }
+    if (path === '/oauth/mcp/token') {
+      const form = new URLSearchParams(body)
+      const grant = pending.get(form.get('code') ?? '')
+      pending.delete(form.get('code') ?? '')
+      const verified = grant && createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') === grant.challenge
+      if (!grant || !verified || grant.clientId !== form.get('client_id') || grant.redirect !== form.get('redirect_uri')) return send(response, 400, { error: 'invalid_grant' })
+      const token = `token-${stub.issued}-secret`
+      tokens.add(token)
+      if (stub.tokenBody !== undefined) return send(response, 200, stub.tokenBody.replaceAll('TOKEN', token))
+      return send(response, 200, { access_token: token, token_type: 'Bearer', expires_in: 30 * 86_400, scope: 'orchestration:read orchestration:operate' })
+    }
+    send(response, 404, { error: 'not found' })
+  }
+
+  const server = createServer((incoming, response) => {
+    const path = new URL(incoming.url ?? '/', 'http://stub.invalid').pathname
+    const handled = path === '/mcp' ? mcp(incoming, response) : path.startsWith('/oauth/') ? oauth(incoming, response, path) : (log.push({ path }), send(response, 404, {}))
+    void Promise.resolve(handled).catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500)
+      response.end(String(error))
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise((done) => server.close(done)))
+  // The event streams the stub leaves open must not hold the test up.
+  t.after(() => server.closeAllConnections())
+  stub.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  return stub
+}
+
+async function startClient(t: TestContext, { access = 'auto', now = () => new Date('2026-12-02T12:00:00Z') }: { access?: 'auto' | 'full-access'; now?: () => Date } = {}) {
+  const stub = await startStub(t)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const tokenFile = join(dir, 't3.json')
+  const client = createT3Mcp({ origin: stub.origin, access, tokenFile, version: '0.0.0', now, timeout: 2_000 })
+  const saved = async () => JSON.parse(await readFile(tokenFile, 'utf8')) as { token: string; expiresAt: string }
+  return { stub, dir, tokenFile, client, saved }
+}
+
+const definite = (state?: string, reason?: string) => (error: unknown) =>
+  error instanceof T3Error && error.kind === 'definite' && error.state === state && error.reason === reason
+
+test('Connect: register, the decision with the code, the code from redirectTo, then the token with PKCE, saved mode 600', async (t) => {
+  const { stub, client, tokenFile, saved } = await startClient(t)
+  assert.deepEqual(await client.status(), { state: 'not-connected' })
+  assert.deepEqual(stub.log, [], 'with no token, the status check asks T3 nothing')
+  const { expiresAt } = await client.connect('AUTO-FIRST0000001')
+  assert.equal(expiresAt, '2027-01-01T12:00:00.000Z')
+  assert.deepEqual(stub.log.map(({ path }) => path), ['/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token'])
+  assert.equal((await stat(tokenFile)).mode & 0o777, 0o600)
+  assert.deepEqual(await saved(), { origin: stub.origin, access: 'auto', token: 'token-1-secret', expiresAt })
+  assert.deepEqual(await client.status(), { state: 'connected', expiresAt })
+})
+
+for (const answer of ['json', 'sse'] as const) {
+  test(`Tools answer as ${answer === 'json' ? 'application/json' : 'text/event-stream, with a notification first and the stream left open'}: launch, send, and read`, async (t) => {
+    const { stub, client } = await startClient(t)
+    await client.connect('AUTO-FIRST0000001')
+    stub.answer = answer
+    const { threadId } = await client.launch({ title: 'devchat coordinator 2026-12-02', projectId: 'project-1', model: 'claudeAgent/claude-opus-5-5', message: 'The brief.', clientRequestId: 'devchat-coordinator@2026-12-02' })
+    assert.deepEqual(stub.fake.launched.map(({ title }) => title), ['devchat coordinator 2026-12-02'])
+    await client.send({ threadId, message: '[devchat delivery] id=x\ndevchat-attempt: k', clientRequestId: 'x' })
+    stub.fake.post(threadId, 'assistant', 'On it.')
+    const { messages } = await client.read({ threadId, limit: 2 })
+    assert.deepEqual(messages.map(({ role, text, position }) => [role, text, position]), [['user', '[devchat delivery] id=x\ndevchat-attempt: k', 2], ['assistant', 'On it.', 3]])
+    const older = await client.read({ threadId, limit: 2, beforePosition: 2 })
+    assert.deepEqual(older.messages.map(({ text }) => text), ['The brief.'])
+    assert.deepEqual(await client.status(), { state: 'connected', expiresAt: '2027-01-01T12:00:00.000Z' })
+  })
+}
+
+for (const lostSession of [404, 400] as const) {
+  test(`After T3 drops the MCP session (${lostSession}), the client starts a new one once and the call goes through`, async (t) => {
+    const { stub, client } = await startClient(t)
+    await client.connect('AUTO-FIRST0000001')
+    stub.lostSession = lostSession
+    const { threadId } = await client.launch({ title: 'one', projectId: 'p', model: 'claudeAgent/m', message: 'm', clientRequestId: 'a' })
+    stub.restart()
+    await client.send({ threadId, message: 'after the restart', clientRequestId: 'b' })
+    const initializes = stub.log.filter(({ method }) => method === 'initialize').length
+    assert.deepEqual({ initializes, sent: stub.fake.accepted.send }, { initializes: 2, sent: 1 })
+  })
+}
+
+test('Errors: a 401 is not-connected, a send above the token\'s level is mode-denied, a missing thread is thread-missing', async (t) => {
+  const { stub, client, saved } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const { threadId } = await client.launch({ title: 'one', projectId: 'p', model: 'claudeAgent/m', message: 'm', clientRequestId: 'a' })
+  stub.aboveLimit = true
+  await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'b' }), definite('mode-denied'))
+  stub.aboveLimit = false
+  await assert.rejects(client.read({ threadId: 'thread-404', limit: 1 }), definite(undefined, 'thread-missing'))
+  stub.revoke((await saved()).token)
+  await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'c' }), definite('not-connected'))
+  assert.deepEqual(await client.status(), { state: 'not-connected', expiresAt: '2027-01-01T12:00:00.000Z' })
+  assert.equal(stub.fake.accepted.send, 0)
+})
+
+test('An expired token or one for another origin or level is never sent; the reminder is due from 3 days before expiry', async (t) => {
+  const clock = { now: new Date('2026-12-02T12:00:00Z') }
+  const { stub, client, tokenFile, saved } = await startClient(t, { now: () => clock.now })
+  await client.connect('AUTO-FIRST0000001')
+  assert.equal(await client.reminder(), null)
+  clock.now = new Date('2026-12-29T11:59:59Z')
+  assert.equal(await client.reminder(), null)
+  clock.now = new Date('2026-12-29T12:00:00Z')
+  assert.equal(await client.reminder(), 'reconnect@2027-01-01T12:00:00.000Z')
+  clock.now = new Date('2027-01-01T12:00:00Z')
+  const before = stub.log.length
+  assert.deepEqual(await client.status(), { state: 'not-connected', expiresAt: '2027-01-01T12:00:00.000Z' })
+  await assert.rejects(client.send({ threadId: 't', message: 'x', clientRequestId: 'c' }), definite('not-connected'))
+  clock.now = new Date('2026-12-02T12:00:00Z')
+  // A token saved for another T3 port is not this connection's.
+  await writeFile(tokenFile, JSON.stringify({ ...await saved(), origin: 'http://127.0.0.1:1' }), { mode: 0o600 })
+  assert.deepEqual(await client.status(), { state: 'not-connected' })
+  const other = createT3Mcp({ origin: stub.origin, access: 'full-access', tokenFile, version: '0', now: () => clock.now })
+  await writeFile(tokenFile, JSON.stringify({ ...await saved(), origin: stub.origin }), { mode: 0o600 })
+  assert.deepEqual(await other.status(), { state: 'not-connected' })
+  assert.equal(stub.log.length, before, 'none of these reached T3')
+})
+
+test('The token file must be a regular file of mode 600: a link or a wider mode reads as not connected, with one fixed log line', async (t) => {
+  const { stub, client, tokenFile, dir } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const logged = t.mock.method(console, 'error', () => {})
+  await chmod(tokenFile, 0o644)
+  assert.deepEqual(await client.status(), { state: 'not-connected' })
+  assert.deepEqual(await client.status(), { state: 'not-connected' })
+  await chmod(tokenFile, 0o600)
+  await rm(join(dir, 'real.json'), { force: true })
+  await writeFile(join(dir, 'real.json'), await readFile(tokenFile), { mode: 0o600 })
+  await rm(tokenFile)
+  await symlink(join(dir, 'real.json'), tokenFile)
+  assert.deepEqual(await client.status(), { state: 'not-connected' })
+  const lines = logged.mock.calls.map(({ arguments: [line] }) => String(line))
+  assert.deepEqual(lines, [`devchat: t3: ${tokenFile} must be a regular file of mode 600, not a link: fix or remove it; connect again to replace it`])
+  assert.equal(stub.log.filter(({ path }) => path === '/mcp').length, 0)
+})
+
+test('The client refuses an origin that is not 127.0.0.1 and a port, before any request', () => {
+  for (const origin of ['http://example.com:37915', 'http://localhost:37915', 'https://127.0.0.1:37915', 'http://127.0.0.1', 'http://127.0.0.2:37915', 'http://user@127.0.0.1:1']) {
+    assert.throws(() => createT3Mcp({ origin, access: 'auto', tokenFile: '/nonexistent/t3.json', version: '0' }), Error, origin)
+  }
+})
+
+test('A wrong state, redirect_uri, iss, an error in redirectTo, or a redirect answer is refused, and no token is saved', async (t) => {
+  const { stub, client, tokenFile } = await startClient(t)
+  const at = (base: string, params: Record<string, string>) => `${base}?${new URLSearchParams(params)}`
+  const cases: [string, (input: { state: string; code: string; redirect: string }) => [number, unknown, Record<string, string>?]][] = [
+    ['another state', ({ redirect }) => [200, { redirectTo: at(redirect, { code: 'c1', state: 'f'.repeat(32) }) }]],
+    ['no state', ({ redirect }) => [200, { redirectTo: at(redirect, { code: 'c1' }) }]],
+    ['two states', ({ redirect, state }) => [200, { redirectTo: `${at(redirect, { code: 'c1', state })}&state=${state}` }]],
+    ['two codes', ({ redirect, state }) => [200, { redirectTo: `${at(redirect, { code: 'c1', state })}&code=c2` }]],
+    ['another redirect path', ({ state }) => [200, { redirectTo: at('http://127.0.0.1:9/elsewhere', { code: 'c1', state }) }]],
+    ['another redirect host', ({ state }) => [200, { redirectTo: at('http://example.com:9/devchat-callback', { code: 'c1', state }) }]],
+    ['another redirect port', ({ state }) => [200, { redirectTo: at('http://127.0.0.1:10/devchat-callback', { code: 'c1', state }) }]],
+    ['user information', ({ state }) => [200, { redirectTo: at('http://user@127.0.0.1:9/devchat-callback', { code: 'c1', state }) }]],
+    ['another iss', ({ redirect, state }) => [200, { redirectTo: at(redirect, { code: 'c1', state, iss: 'http://127.0.0.1:1' }) }]],
+    ['no URL', () => [200, { redirectTo: 'not a url' }]],
+    ['a redirect answer', ({ redirect, state }) => [302, { redirectTo: at(redirect, { code: 'c1', state }) }, { location: `${stub.origin}/trap` }]],
+  ]
+  for (const [name, decide] of cases) {
+    stub.decision = decide
+    await assert.rejects(client.connect('AUTO-FIRST0000001'), (error) => error instanceof T3ConnectError && error.reason === 't3', name)
+  }
+  stub.decision = ({ redirect, state }) => [200, { redirectTo: at(redirect, { error: 'access_denied', state }) }]
+  await assert.rejects(client.connect('AUTO-FIRST0000001'), (error) => error instanceof T3ConnectError && error.reason === 'code')
+  assert.equal(stub.log.filter(({ path }) => path === '/oauth/mcp/token' || path === '/trap').length, 0, 'no token exchange, and the redirect was not followed')
+  await assert.rejects(stat(tokenFile), { code: 'ENOENT' })
+  // The redirect_uri the app registers and checks is its own, which nothing serves.
+  assert.equal(redirectUri, 'http://127.0.0.1:9/devchat-callback')
+})
+
+test('A code for another level fails and leaves the old token in place; a new code of the level replaces it', async (t) => {
+  const { stub, client, saved } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const first = await saved()
+  await assert.rejects(client.connect('FULL-OTHERLEVEL01'), (error) => error instanceof T3ConnectError && error.reason === 'code')
+  assert.deepEqual(await saved(), first)
+  assert.deepEqual(await client.status(), { state: 'connected', expiresAt: first.expiresAt })
+  await client.connect('AUTO-SECOND000002')
+  assert.equal((await saved()).token, 'token-2-secret')
+  assert.ok(stub.tokens.has('token-2-secret'))
+})
+
+test('No error, log, or answer holds the token or the code, also when T3 quotes them back', async (t) => {
+  const { stub, client, dir } = await startClient(t)
+  const logs: string[] = []
+  for (const stream of ['error', 'log', 'warn'] as const) t.mock.method(console, stream, (...args: unknown[]) => void logs.push(args.map(String).join(' ')))
+  const messages: string[] = []
+  const attempt = async (code: string) => client.connect(code).then(() => 'connected', (error: unknown) => {
+    messages.push(error instanceof Error ? `${error.name} ${error.message} ${String(error.stack)}` : String(error))
+    return 'refused'
+  })
+  // T3 refuses, quoting the code back.
+  assert.equal(await attempt('AUTO-NOTMINTED999'), 'refused')
+  // A redirectTo that is not a URL and quotes the code; then one that is not JSON.
+  stub.decision = ({ code }) => [200, { redirectTo: `::${code}::` }]
+  assert.equal(await attempt('AUTO-FIRST0000001'), 'refused')
+  stub.decision = ({ code }) => [200, `{"redirectTo": "${code}`]
+  assert.equal(await attempt('AUTO-SECOND000002'), 'refused')
+  // A token answer that is not JSON, then one with a token in a shape devchat refuses.
+  stub.decision = undefined
+  stub.tokenBody = '{"access_token": "TOKEN", oops'
+  assert.equal(await attempt('AUTO-THIRD0000003'), 'refused')
+  stub.tokenBody = '{"access_token": "TOKEN\\r\\nx", "token_type": "Bearer", "expires_in": 60}'
+  assert.equal(await attempt('AUTO-FOURTH000004'), 'refused')
+  // The app's own log of an unreadable token file, and its MCP errors.
+  await writeFile(join(dir, 't3.json'), '{"token": "token-3-secret"', { mode: 0o600 })
+  await client.status()
+  const secret = /AUTO-[A-Z0-9]{12}|token-\d+-secret|authcode-/
+  assert.ok(stub.sent.some((body) => body.includes('AUTO-NOTMINTED999')) && stub.sent.some((body) => /token-\d+-secret/.test(body)), 'the stub did quote a code and a token back')
+  for (const text of [...logs, ...messages]) assert.doesNotMatch(text, secret)
+  assert.ok(logs.length > 0)
+  assert.equal(messages.length, 5)
+})
+
+/**
+ * The app's T3 side as main builds it, over the stub, with a board in memory, the state writer,
+ * `/devchat.json`, and the UI route's connect.
+ */
+async function startApp(t: TestContext) {
+  const stub = await startStub(t)
+  const { handle, close } = createMemoryBoard()
+  t.after(close)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-app-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const settings = {
+    allowlist: ['example'], machines: {},
+    t3: { origin: stub.origin, access: 'auto' as const },
+    coordinator: { projectId: 'project-1', model: 'claudeAgent/claude-opus-5-5', summaryTime: '23:59' },
+  }
+  const writer = createStateWriter({ settings, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
+  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0' })
+  assert.ok(connection)
+  // The bridge as main builds it, on the memory board: same client, same coordinator thread source.
+  const coordinatorThreads = new Map<string, string>()
+  const bridge = createBridge({
+    t3: connection.client,
+    stateFile: join(dir, 'bridge-state.json'),
+    openBoard: () => handle,
+    coordinatorThread: async (date) => {
+      const known = coordinatorThreads.get(date)
+      if (known) return known
+      const { threadId } = await connection.client.launch({ title: `devchat coordinator ${date}`, projectId: 'project-1', model: settings.coordinator.model, message: 'brief', clientRequestId: `devchat-coordinator@${date}` })
+      coordinatorThreads.set(date, threadId)
+      return threadId
+    },
+  })
+  const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, bridge, every: 60_000 })
+  t.after(() => loop.stop())
+  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3Status: bridge.status, ui: {
+    settings: { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443 }, guard: () => null, writer,
+    t3: { status: bridge.status, access: connection.client.access, connect: connection.client.connect },
+  } })
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  t.after(() => app.close())
+  const port = (app.address() as AddressInfo).port
+  const call = (path: string, body?: unknown) => new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
+    const text = body === undefined ? undefined : JSON.stringify(body)
+    const req = request({
+      hostname: '127.0.0.1', port, path, method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        Host: 'devchat.example.test:8443', 'Tailscale-User-Login': 'user@example.com', 'Sec-Fetch-Site': 'same-origin', Origin: 'https://devchat.example.test:8443',
+        ...(text === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(text)) }),
+      },
+    }, (res) => {
+      let answer = ''
+      res.setEncoding('utf8').on('data', (chunk: string) => { answer += chunk }).on('end', () => resolve({ status: res.statusCode, text: answer }))
+    })
+    req.on('error', reject)
+    req.end(text)
+  })
+  const t3State = async () => (JSON.parse((await call('/devchat.json')).text) as { t3: { state: string } }).t3.state
+  const write = async (rid: string, text: string) => assert.ok(!('refused' in await writer.writeUser({ kind: 'msg', rid, text })))
+  const fwd = async (rid: string) => (await handle.posted(`app:${rid}`)).labels.fwd
+  const delivered = () => [...coordinatorThreads.values()].flatMap((threadId) => stub.fake.messages(threadId))
+    .flatMap(({ role, text }) => (role === 'user' ? /^\[devchat delivery\] id=(\S+)$/m.exec(text.split('\n', 1)[0] ?? '')?.[1] ?? [] : []))
+  return { stub, handle, loop, call, t3State, write, fwd, delivered, dir }
+}
+
+test('A token revoked while the bridge is idle shows not-connected at the next status check; nothing is marked; after a new approval the waiting message arrives once', async (t) => {
+  const app = await startApp(t)
+  await app.loop.wake()
+  assert.equal(await app.t3State(), 'not-connected')
+  const connected = await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })
+  assert.deepEqual([connected.status, Object.keys(JSON.parse(connected.text))], [200, ['state', 'expiresAt']])
+  assert.doesNotMatch(connected.text, /secret|AUTO-/)
+  await app.write(ui(1), 'First message.')
+  await app.loop.wake()
+  assert.equal(await app.t3State(), 'connected')
+  assert.ok(await app.fwd(ui(1)))
+
+  // Revoked in T3 while nothing waits: the next status check, with no send, finds it.
+  app.stub.revoke('token-1-secret')
+  await app.loop.wake()
+  assert.equal(await app.t3State(), 'not-connected')
+  const info = JSON.parse((await app.call('/api/ui/t3')).text)
+  assert.deepEqual({ state: info.state, access: info.access }, { state: 'not-connected', access: 'auto' })
+  await app.write(ui(2), 'Second message, while not connected.')
+  await app.loop.wake()
+  assert.equal(await app.fwd(ui(2)), undefined, 'nothing is marked')
+
+  const again = await app.call('/api/ui/t3/connect', { code: 'AUTO-SECOND000002' })
+  assert.equal(again.status, 200)
+  await app.loop.wake()
+  await app.loop.wake()
+  assert.equal(await app.t3State(), 'connected')
+  assert.ok(await app.fwd(ui(2)))
+  assert.deepEqual(app.delivered(), [ui(1), ui(2)])
+})
+
+test('Against the stub, the app calls only initialize, ping, and the three thread tools', async (t) => {
+  const app = await startApp(t)
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001' })).status, 200)
+  // First enable: the bridge starts at the head, so only messages after this run are forwarded.
+  await app.loop.wake()
+  await app.write(ui(1), 'A message.')
+  await app.loop.wake()
+  // A send whose answer is lost, found by the read: the reconciliation path.
+  app.stub.fake.failNext({ kind: 'lost' })
+  await app.write(ui(2), 'Another message.')
+  await app.loop.wake()
+  await app.loop.wake()
+  app.stub.answer = 'sse'
+  await app.write(ui(3), 'A third, over an event stream.')
+  await app.loop.wake()
+  assert.deepEqual(app.delivered(), [ui(1), ui(2), ui(3)])
+  assert.deepEqual(app.stub.tools(), [
+    'initialize', 'notifications/initialized', 'ping', `tools/call:${t3Tools.launch}`, `tools/call:${t3Tools.read}`, `tools/call:${t3Tools.send}`,
+  ])
+})
+
+test('The UI route refuses a malformed code or one for another level without quoting it, and reports T3 off without a connection', async (t) => {
+  const app = await startApp(t)
+  const malformed = await app.call('/api/ui/t3/connect', { code: 'AUTO FIRST\nsecret' })
+  assert.deepEqual([malformed.status, JSON.parse(malformed.text)], [400, { error: 'that is not a T3 approval code', refused: 'code', access: 'auto' }])
+  const other = await app.call('/api/ui/t3/connect', { code: 'FULL-OTHERLEVEL01' })
+  assert.deepEqual([other.status, JSON.parse(other.text)], [400, { error: 'T3 refused the approval code', refused: 'code', access: 'auto' }])
+  assert.ok(!other.text.includes('FULL-OTHERLEVEL01'))
+  assert.equal((await app.call('/api/ui/t3/connect', { code: 'AUTO-FIRST0000001', extra: 1 })).status, 400)
+  await assert.rejects(stat(join(app.dir, 't3.json')), { code: 'ENOENT' })
+})
+
+test('With t3 or coordinator unset there is no T3 connection: no client, no coordinator, no call', async (t) => {
+  const stub = await startStub(t)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-off-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const t3 = { origin: stub.origin, access: 'auto' as const }
+  const coordinator = { projectId: 'project-1', model: 'claudeAgent/claude-opus-5-5', summaryTime: '00:00' }
+  const fetches: string[] = []
+  const fetch = async (url: string) => (fetches.push(url), new Response('{}'))
+  for (const settings of [{ allowlist: [], machines: {} }, { allowlist: [], machines: {}, t3 }, { allowlist: [], machines: {}, coordinator }]) {
+    assert.equal(createT3Connection({ settings, stateDir: dir, version: '0', fetch }), null, JSON.stringify(settings))
+  }
+  // Both set: building it calls nothing either; the loop's first run does.
+  assert.ok(createT3Connection({ settings: { allowlist: [], machines: {}, t3, coordinator }, stateDir: dir, version: '0', fetch }))
+  assert.deepEqual({ fetches, stub: stub.log }, { fetches: [], stub: [] })
+  // Without a connection, /devchat.json says off and the route answers T3 is off.
+  const { handle, close } = createMemoryBoard()
+  t.after(close)
+  const app = createApp({ version: '0', openBoard: () => handle })
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  t.after(() => app.close())
+  const info = await (await globalThis.fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json() as { t3: unknown }
+  assert.deepEqual(info.t3, { state: 'off' })
+})
