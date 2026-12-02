@@ -189,21 +189,15 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
       throw error
     }
   }
-  /** A T3 call, once more with the same `clientRequestId` when its answer was lost. */
-  const t3Call = async (call: () => Promise<unknown>) => {
-    try {
-      await call()
-    } catch (error) {
-      if (!(error instanceof T3Error && error.kind === 'uncertain')) throw error
-      await call()
-    }
-  }
   const ack = async (id: string, thread: string, nonce: string) => {
     acts.push(`ack ${id}`)
     await host.submit({ v: 1, rid: forRid(`${id}:${nonce}`, 'ack'), kind: 'ack', delivery: id, nonce, thread, by: 'coordinator' })
   }
   const asksForThread = (text: string) => /\bnew thread\b/i.test(text)
-  /** Starts a thread whose assignment is the user's text alone; the question goes under the context line. */
+  /**
+   * Starts a thread whose assignment is the user's text alone; the question goes under the context
+   * line. A failed launch, a timeout included, throws: the turn stops with no second try and no ack.
+   */
   const launch = async (id: string, { repo, user = '', ask }: Printed) => {
     const projectId = projectOf(repo)
     if (projectId === undefined) return
@@ -213,11 +207,12 @@ function referenceCoordinator(host: Host, { claims = new Set<string>(), syncs = 
       `The user's words, your assignment: ${JSON.stringify(user)}`,
       ...(ask === undefined ? [] : [contextLine, `- The question the user answered: ${JSON.stringify(ask)}`]),
     ].join('\n')
-    await t3Call(() => host.fake.port.launch({ title: `${key(id)} ${repo}`, projectId, model: 'model-1', message, clientRequestId: `devchat-launch-${id}` }))
+    await host.fake.port.launch({ title: `${key(id)} ${repo}`, projectId, model: 'model-1', message, clientRequestId: `devchat-launch-${id}` })
   }
+  /** Whether the send went through; false when T3 answers the thread does not exist. Any other failure throws, as a launch's does. */
   const send = async (threadId: string, id: string, user: string) => {
     try {
-      await t3Call(() => host.fake.port.send({ threadId, message: `${key(id)}\n${user}`, clientRequestId: `devchat-send-${id}` }))
+      await host.fake.port.send({ threadId, message: `${key(id)}\n${user}`, clientRequestId: `devchat-send-${id}` })
       acts.push(`send ${threadId}`)
       return true
     } catch (error) {
@@ -491,17 +486,30 @@ test('claimed with no project to search: a #global order whose turn crashed befo
   assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
 })
 
-test('A launch whose answer was lost is retried with the same clientRequestId, and T3 takes it once', async (t) => {
-  const host = await startHost(t)
-  const { coordinator, envelope } = await answerFor(host)
-  // The send meets the gone thread; the launch's answer is lost.
-  host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
-  const ref = referenceCoordinator(host)
-  await ref.handle(coordinator, envelope)
+test('An inconclusive launch is not tried again in the turn and not acked; the next turn meets claimed and launches at most once', async (t) => {
+  // The send meets the gone thread. A lost answer: T3 took the launch. A timeout: T3 never got it.
+  for (const [name, failure, redoActs] of [
+    ['the launch\'s answer is lost', 'lost', [`ack ${ui(1)}`]],
+    ['the launch times out', 'timeout', ['launch example/project', `ack ${ui(1)}`]],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const host = await startHost(t)
+      const { coordinator, envelope } = await answerFor(host)
+      host.fake.failNext({ kind: 'ok' }, { kind: failure })
+      const claims = new Set<string>()
+      const first = referenceCoordinator(host, { claims })
+      await assert.rejects(first.handle(coordinator, envelope), T3Error)
 
-  assert.deepEqual(ref.acts, ['launch example/project', `ack ${ui(1)}`])
-  assert.equal(host.fake.calls.launch, 4, 'the agent thread, the coordinator thread, and two tries')
-  assert.equal(host.coordinatorLaunches().length, 1)
+      assert.deepEqual(first.acts, ['launch example/project'])
+      assert.equal(host.fake.calls.launch, 3, 'the agent thread, the coordinator thread, and one try')
+      assert.equal((await host.labels(`out:${ui(1)}`)).done, undefined)
+      const redo = referenceCoordinator(host, { claims })
+      await redo.handle(coordinator, envelope)
+      assert.deepEqual(redo.acts, redoActs)
+      assert.equal(host.coordinatorLaunches().length, 1)
+      assert.equal((await host.labels(`out:${ui(1)}`)).done, '1')
+    })
+  }
 })
 
 test('claimed and found: the ack takes the nonce from the turn\'s own earlier verify output, else waits for verify --resume to exit 0', async (t) => {
@@ -551,10 +559,10 @@ test('Scripted: an answer whose machine is off the host\'s map has a thread and 
 })
 
 test('Scripted: a send that fails in any way but a missing thread starts nothing and acks nothing, also when the user asks for a new thread', async (t) => {
-  // Only T3's answer that the thread does not exist confirms it gone; an uncertain send is tried twice.
+  // Only T3's answer that the thread does not exist confirms it gone; an inconclusive send is not tried again in the turn.
   for (const [name, failures] of [
     ['the environment is offline', [{ kind: 'definite', state: 'not-connected' }]],
-    ['the send times out twice', [{ kind: 'timeout' }, { kind: 'timeout' }]],
+    ['the send times out once', [{ kind: 'timeout' }]],
   ] as const) {
     await t.test(name, async (t) => {
       const host = await startHost(t)
