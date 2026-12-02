@@ -14,14 +14,21 @@ export type AppInfo = {
   version: string
   board: { reachable: boolean }
   epoch?: number
-  /** The intent contract the app accepts: 2 from release 2. A client queues a release 2 write only under 2 or more. */
+  /**
+   * The board contract the app accepts: 2 from release 2, 3 from release 3. A client queues a
+   * release 2 write only under 2 or more, and a work-lane todo or a write in `guide/*` only under 3.
+   */
   contract: number
   t3: { state: T3State; expiresAt?: string }
   push: { enabled: boolean }
 } & Partial<WriterStats>
 
-/** The release 2 contract: messages, queue, ack, and reactions. Push is not built yet, so it reads off. */
-const release = { contract: 2, push: { enabled: false } } as const satisfies Pick<AppInfo, 'contract' | 'push'>
+/**
+ * The release 3 contract: release 2's messages, queue, ack, and reactions, plus work-lane todos and
+ * the guidance contract (`fixtures/guide.json`). It promises nothing of push, which is not built
+ * yet, so it reads off; `t3` comes from the bridge's connection, and reads off without one.
+ */
+const release = { contract: 3, push: { enabled: false } } as const satisfies Pick<AppInfo, 'contract' | 'push'>
 
 /**
  * The board client caches its owner token until it expires and never reads the file again, while

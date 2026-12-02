@@ -10,8 +10,9 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { exportBoard } from './export.ts'
 import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
+import { claimMigration, migrateActions, migrateLockFile, parseSourceIds, planHash, postSources, releaseMigration, withHostLock } from './migrate.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
-import { installSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
+import { installSteps, migrateSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
 import {
   blockFlags, boardUrl, defaultPorts, describeLists, hostPaths, installSettingsSchema, listFlags, mergeSettings, readSettings, rootFileProblems,
   settingsSchema, unitNames, type InstallSettings,
@@ -37,7 +38,13 @@ const usage = `usage: devchat-host <command> [options]
   uninstall   reverse install with one sudo prompt
               [--no-expose] [--purge: also delete the board's data] [--dry-run]
   export      write the daily export (the export timer runs it as the service account)
-              --config <file> --dir <dir>`
+              --config <file> --dir <dir>
+  migrate     a guidance migration's writes in sys, as the service account, with one sudo prompt each
+              claim --plan <sha256>     hold the board marker for this plan (exit 0 if it already does)
+              sources --plan <sha256> --file <ids>
+                                        post the plan's source list: one Field Guide ID per line
+              release --plan <sha256>   let go of the board marker
+              [--dry-run]`
 
 const settingFlags = {
   login: { type: 'string' },
@@ -100,8 +107,8 @@ function installedModules() {
   return modules
 }
 
-/** Prints the plan, then runs the whole script as root with one sudo prompt. */
-function runAsRoot(steps: Step[], dryRun: boolean) {
+/** Prints the plan, then runs the whole script as root with one sudo prompt. `input` goes to the script's stdin. */
+function runAsRoot(steps: Step[], dryRun: boolean, input?: string) {
   console.log(`devchat-host will run these steps as root:\n${renderPlan(steps)}`)
   const script = renderScript(steps)
   if (dryRun) {
@@ -110,7 +117,9 @@ function runAsRoot(steps: Step[], dryRun: boolean) {
   }
   // The script goes as an argument, never as a file the user's account could change while it runs.
   const [command, ...args] = process.getuid?.() === 0 ? ['bash'] : ['sudo', 'bash']
-  const result = spawnSync(command ?? 'bash', [...args, '-c', script, 'devchat-host'], { stdio: 'inherit' })
+  // sudo reads its password from the terminal, never from stdin, so stdin can carry input.
+  const result = spawnSync(command ?? 'bash', [...args, '-c', script, 'devchat-host'],
+    input === undefined ? { stdio: 'inherit' } : { stdio: ['pipe', 'inherit', 'inherit'], input })
   if (result.error) throw result.error
   return result.status ?? 1
 }
@@ -181,6 +190,44 @@ async function status(appPort: number, waitSeconds: number) {
   }
 }
 
+/** `devchat-host migrate <action>`: checks its input as the user, then runs the write with one sudo prompt. */
+function migrate(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    plan: { type: 'string' }, file: { type: 'string' }, 'dry-run': { type: 'boolean' },
+  } })
+  if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, or release')
+  const action = z.enum(migrateActions).parse(positionals[0])
+  const plan = planHash.parse(values.plan)
+  if ((action === 'sources') !== (values.file !== undefined)) throw new Error('--file goes with sources, and only with it')
+  // Checked here, before sudo, and again by the service account, which writes sys.
+  const input = values.file === undefined ? undefined : readFileSync(values.file, 'utf8')
+  if (input !== undefined) console.log(`${parseSourceIds(input).length} source ID(s) in ${values.file}`)
+  return runAsRoot(migrateSteps({ action, plan }), values['dry-run'] ?? false, input)
+}
+
+/**
+ * The service account's side of `migrate`: the `sys` write itself, under the host lock (`--lock`,
+ * by default in the state directory). `sources` reads its IDs on stdin.
+ */
+async function migrateBoard(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    config: { type: 'string' }, plan: { type: 'string' }, lock: { type: 'string' },
+  } })
+  const action = z.enum(migrateActions).parse(positionals[0])
+  const plan = planHash.parse(values.plan)
+  // Parsed before the board is opened, so a bad file writes nothing.
+  const sources = action === 'sources' ? parseSourceIds(readFileSync(0, 'utf8')) : []
+  process.env.BOARD_URL ??= boardUrl(await readSettings(values.config))
+  const handle = await openBoardWhenReady(10)
+  const log = (line: string) => console.log(line)
+  await withHostLock(values.lock ?? migrateLockFile, async () => {
+    if (action === 'claim') await claimMigration(handle, plan, log)
+    else if (action === 'release') await releaseMigration(handle, plan, log)
+    else await postSources(handle, plan, sources, log)
+  })
+  return 0
+}
+
 async function main(argv: string[]) {
   const [command, ...rest] = argv
   switch (command) {
@@ -236,6 +283,9 @@ async function main(argv: string[]) {
       console.log(`exported ${records} records (${duplicates} with a repeated rid) to ${file}; removed ${pruned.length} old exports`)
       return 0
     }
+    case 'migrate': return migrate(rest)
+    // Internal: the root script of `migrate` runs this as the service account, through loopback.
+    case 'migrate-board': return migrateBoard(rest)
     // Internal: the install script runs these as the service account, through loopback.
     case 'board-setup': {
       const { values } = parseArgs({ args: rest, options: {

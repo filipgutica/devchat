@@ -284,6 +284,90 @@
       }
     },
     {
+      "name": "work-lane todo: work=1, no repo, no thread",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "rid": "todo-work-1",
+        "work": 1
+      },
+      "post": {
+        "channel": "todos",
+        "root": null,
+        "text": "Update the release checklist.",
+        "labels": {
+          "rid": "todo-work-1",
+          "by": "agent",
+          "work": "1"
+        }
+      },
+      "rootLabels": {
+        "rid": "todo-work-1",
+        "by": "agent",
+        "work": "1",
+        "status": "open"
+      }
+    },
+    {
+      "name": "work-lane todo with a repo",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "rid": "todo-work-2",
+        "work": 1,
+        "repo": "example/project"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "work-lane todo with a thread",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "rid": "todo-work-3",
+        "work": 1,
+        "thread": "thread-1"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "work-lane todo with a machine",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "work": 1,
+        "rid": "todo-work-4",
+        "machine": "laptop"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "work-lane todo with an env",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "work": 1,
+        "rid": "todo-work-5",
+        "env": "env-1"
+      },
+      "refused": "invalid"
+    },
+    {
       "name": "msg post: the coordinator's message root",
       "intent": {
         "v": 1,

@@ -1,0 +1,2865 @@
+{
+  "limits": {
+    "text": 400,
+    "unit": "UTF-16 code units"
+  },
+  "contract": {
+    "minimum": 3,
+    "note": "A client posts or writes a label in guide/*, and queues a work-lane todo, only when /devchat.json reports contract 3 or more."
+  },
+  "fingerprints": [
+    {
+      "name": "shared: guide/global hashes the scope string \"shared\"",
+      "repo": null,
+      "subject": "pr-review",
+      "text": "Run the full test suite before you open a pull request.",
+      "channel": "guide/global",
+      "scope": "shared",
+      "fingerprint": "505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+      "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+    },
+    {
+      "name": "shared: case, inner whitespace, and trailing punctuation do not change the fingerprint",
+      "repo": null,
+      "subject": "pr-review",
+      "text": "  Run the FULL test suite\nbefore you open a pull request!! ",
+      "channel": "guide/global",
+      "scope": "shared",
+      "fingerprint": "505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+      "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+    },
+    {
+      "name": "project: a mixed-case repo gives a lowercase channel and scope string",
+      "repo": "Example/Project",
+      "subject": "release-notes",
+      "text": "Name the migration in the release notes.",
+      "channel": "guide/gh/example/project",
+      "scope": "project:remote:github.com/example/project",
+      "fingerprint": "d40600b287d7c6d76414cecb64c31709dcd79efc789bde2a385353b8d80cb420",
+      "rid": "g-d40600b287d7c6d76414cecb64c31709"
+    },
+    {
+      "name": "project: the same repo in lowercase gives the same fingerprint",
+      "repo": "example/project",
+      "subject": "release-notes",
+      "text": "Name the migration in the release notes.",
+      "channel": "guide/gh/example/project",
+      "scope": "project:remote:github.com/example/project",
+      "fingerprint": "d40600b287d7c6d76414cecb64c31709dcd79efc789bde2a385353b8d80cb420",
+      "rid": "g-d40600b287d7c6d76414cecb64c31709"
+    },
+    {
+      "name": "another subject is another record",
+      "repo": null,
+      "subject": "ci",
+      "text": "Run the full test suite before you open a pull request.",
+      "channel": "guide/global",
+      "scope": "shared",
+      "fingerprint": "fc7c766b40407f634e798fa840c4359fcba32d57681e4972a4cf72b6f275de8b",
+      "rid": "g-fc7c766b40407f634e798fa840c4359f"
+    }
+  ],
+  "capture": {
+    "record": {
+      "input": {
+        "channel": "guide/global",
+        "subject": "pr-review",
+        "text": "Run the full test suite before you open a pull request.",
+        "state": "candidate",
+        "origin": "inferred",
+        "generic": true,
+        "created": "2026-12-01",
+        "triggers": [
+          "pre-commit"
+        ]
+      },
+      "post": {
+        "channel": "guide/global",
+        "id": "g-505de6d1b61f42bf7571e0ab1465a99c",
+        "text": "Run the full test suite before you open a pull request.",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1"
+        }
+      },
+      "observation": {
+        "input": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "signal": "support",
+          "text": "Seen in a review.",
+          "source": {
+            "kind": "session",
+            "harness": "claude",
+            "sessionId": "00000000-0000-4000-8000-000000000001"
+          },
+          "ctx": "example/project"
+        },
+        "post": {
+          "id": "obs-f88e4aa3f1292fabe452c4ce369aa1ee",
+          "text": "Seen in a review.",
+          "labels": {
+            "signal": "support",
+            "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+            "ctx": "example/project",
+            "counts": "1"
+          }
+        }
+      }
+    },
+    "text": [
+      {
+        "name": "a plain learning",
+        "text": "Run the full test suite before you open a pull request.",
+        "refused": null
+      },
+      {
+        "name": "400 UTF-16 code units",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "refused": null
+      },
+      {
+        "name": "401 UTF-16 code units",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "refused": "over 400 characters"
+      },
+      {
+        "name": "400 code units with an emoji, which counts as 2",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
+        "refused": null
+      },
+      {
+        "name": "399 code points but 401 code units: refused, since the unit is the code unit",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
+        "refused": "over 400 characters"
+      },
+      {
+        "name": "the reserved marker",
+        "text": "Prefer pnpm [confirmed]",
+        "refused": "holds the reserved marker [confirmed]"
+      },
+      {
+        "name": "a NUL character, which Board refuses in text",
+        "text": "Run the tests\u0000 first.",
+        "refused": "holds a NUL character or a lone surrogate"
+      },
+      {
+        "name": "a lone surrogate, which Board refuses in text",
+        "codeUnits": [
+          82,
+          117,
+          110,
+          32,
+          116,
+          104,
+          101,
+          32,
+          116,
+          101,
+          115,
+          116,
+          115,
+          32,
+          55296,
+          32,
+          102,
+          105,
+          114,
+          115,
+          116,
+          46
+        ],
+        "refused": "holds a NUL character or a lone surrogate"
+      },
+      {
+        "name": "nothing but punctuation",
+        "text": " ?! ",
+        "refused": "no learning in the text"
+      },
+      {
+        "name": "the general guard: a credential assignment",
+        "text": "Set api_key=abc123 before the run.",
+        "refused": "credential assignment"
+      },
+      {
+        "name": "the general guard: a home-directory path",
+        "text": "Read /home/someone/notes first.",
+        "refused": "absolute home-directory path"
+      }
+    ],
+    "recapture": [
+      {
+        "name": "an inferred capture of a candidate adds an observation; promotion decides its state",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate"
+        },
+        "explicit": false,
+        "result": {
+          "outcome": "observe",
+          "activate": null
+        }
+      },
+      {
+        "name": "an explicit capture of a candidate adds its observation, then makes it active and explicit, act raised",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "observe",
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          }
+        }
+      },
+      {
+        "name": "an active record gains an observation",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "active",
+          "act": "1"
+        },
+        "explicit": false,
+        "result": {
+          "outcome": "observe",
+          "activate": null
+        }
+      },
+      {
+        "name": "an explicit capture of an active inferred record adds its observation, then makes it explicit, act raised",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "active",
+          "act": "1",
+          "origin": "inferred"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "observe",
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "act": "2"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        }
+      },
+      {
+        "name": "an explicit capture of an active explicit record only adds its observation",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "active",
+          "act": "1",
+          "origin": "explicit"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "observe",
+          "activate": null
+        }
+      },
+      {
+        "name": "a withdrawn record is refused, and the refusal tells the agent to ask the user",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "withdrawn",
+          "act": "2"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "refused",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c was retired by the user; ask the user whether to restore it"
+        }
+      },
+      {
+        "name": "a superseded record is refused, and the refusal names its replacement",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "superseded",
+          "act": "2",
+          "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "refused",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c is superseded by g-cdcb9ab137583cbf17fca00263e421b0, and a capture does not restore it"
+        }
+      },
+      {
+        "name": "an archived record is refused for an inferred capture",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "archived",
+          "act": "2"
+        },
+        "explicit": false,
+        "result": {
+          "outcome": "refused",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c is archived, and only an explicit capture restores it"
+        }
+      },
+      {
+        "name": "an explicit capture reactivates an archived record: active, act raised",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "archived",
+          "act": "2"
+        },
+        "explicit": true,
+        "result": {
+          "outcome": "reactivate",
+          "change": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "act": "3"
+            },
+            "if": {
+              "state": "archived",
+              "act": "2"
+            }
+          }
+        }
+      }
+    ],
+    "edits": [
+      {
+        "name": "an edit posts the edited text's record, active and explicit, then supersedes the edited record",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000001",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Run the full test suite and the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": null,
+        "result": {
+          "outcome": "edit",
+          "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+          "post": {
+            "channel": "guide/global",
+            "id": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "text": "Run the full test suite and the linter before you open a pull request.",
+            "labels": {
+              "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+              "state": "active",
+              "act": "1",
+              "subject": "pr-review",
+              "origin": "explicit",
+              "generic": "1",
+              "created": "2026-12-02",
+              "trigger.pr-open": "1",
+              "edit": "ui-00000000-0000-4000-8000-000000000001"
+            }
+          },
+          "activate": null,
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000001"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          },
+          "target": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "active",
+            "act": "1",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      {
+        "name": "an edit back to the older wording posts nothing: it reactivates the superseded record as explicit and supersedes the edited one",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000002",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "active",
+            "act": "1",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          }
+        },
+        "text": "Run the full test suite before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          }
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "post": null,
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000002",
+              "act": "3"
+            },
+            "unset": [
+              "superseded-by"
+            ],
+            "if": {
+              "state": "superseded",
+              "act": "2"
+            }
+          },
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000002"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "superseded",
+            "act": "2",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000002",
+            "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c"
+          },
+          "target": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000002"
+          }
+        }
+      },
+      {
+        "name": "a replay of the first request after the edit back is stale: a conflict, and nothing is written",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000001",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000002"
+          }
+        },
+        "text": "Run the full test suite and the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the full test suite and the linter before you open a pull request.",
+          "labels": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "superseded",
+            "act": "2",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000002",
+            "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c"
+          }
+        },
+        "result": {
+          "outcome": "conflict",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c changed since the edit began (act 3, the edit saw 1): nothing is written"
+        }
+      },
+      {
+        "name": "a replay of the edit back after both of its writes changes nothing",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000002",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "superseded",
+            "act": "2",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000002",
+            "superseded-by": "g-505de6d1b61f42bf7571e0ab1465a99c"
+          }
+        },
+        "text": "Run the full test suite before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000002"
+          }
+        },
+        "result": {
+          "outcome": "unchanged",
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+        }
+      },
+      {
+        "name": "a retry after the new record was posted only supersedes the edited record",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000001",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Run the full test suite and the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the full test suite and the linter before you open a pull request.",
+          "labels": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "active",
+            "act": "1",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          }
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+          "post": null,
+          "activate": null,
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000001"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          },
+          "target": {
+            "rid": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "state": "active",
+            "act": "1",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-12-02",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      {
+        "name": "an edit reaching a withdrawn record reactivates it as explicit, where an agent's capture of it is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000003",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Run the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Run the linter before you open a pull request.",
+          "labels": {
+            "rid": "g-be3c0c1d5663ca424bcb855684d5a8b2",
+            "state": "withdrawn",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2"
+          }
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-be3c0c1d5663ca424bcb855684d5a8b2",
+          "post": null,
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000003",
+              "act": "3"
+            },
+            "if": {
+              "state": "withdrawn",
+              "act": "2"
+            }
+          },
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-be3c0c1d5663ca424bcb855684d5a8b2",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000003"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-be3c0c1d5663ca424bcb855684d5a8b2",
+            "edit": "ui-00000000-0000-4000-8000-000000000003"
+          },
+          "target": {
+            "rid": "g-be3c0c1d5663ca424bcb855684d5a8b2",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3",
+            "edit": "ui-00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "recapture": {
+          "outcome": "refused",
+          "message": "g-be3c0c1d5663ca424bcb855684d5a8b2 was retired by the user; ask the user whether to restore it"
+        }
+      },
+      {
+        "name": "an edit reaching an archived record makes the write of an explicit capture of it, with the request ID",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000004",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Ask for review once the checks pass.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Ask for review once the checks pass.",
+          "labels": {
+            "rid": "g-245f626fa6b8cc5419739a318c2ba66e",
+            "state": "archived",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "3"
+          }
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-245f626fa6b8cc5419739a318c2ba66e",
+          "post": null,
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000004",
+              "act": "4"
+            },
+            "if": {
+              "state": "archived",
+              "act": "3"
+            }
+          },
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-245f626fa6b8cc5419739a318c2ba66e",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000004"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-245f626fa6b8cc5419739a318c2ba66e",
+            "edit": "ui-00000000-0000-4000-8000-000000000004"
+          },
+          "target": {
+            "rid": "g-245f626fa6b8cc5419739a318c2ba66e",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "4",
+            "edit": "ui-00000000-0000-4000-8000-000000000004"
+          }
+        },
+        "recapture": {
+          "outcome": "reactivate",
+          "change": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "act": "4"
+            },
+            "if": {
+              "state": "archived",
+              "act": "3"
+            }
+          }
+        }
+      },
+      {
+        "name": "an edit reaching a candidate makes it active and explicit",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000005",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Link the issue in the pull request.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Link the issue in the pull request.",
+          "labels": {
+            "rid": "g-94ced87a033a1f43701724ba76e05679",
+            "state": "candidate",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1"
+          }
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-94ced87a033a1f43701724ba76e05679",
+          "post": null,
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000005",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          },
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-94ced87a033a1f43701724ba76e05679",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000005"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-94ced87a033a1f43701724ba76e05679",
+            "edit": "ui-00000000-0000-4000-8000-000000000005"
+          },
+          "target": {
+            "rid": "g-94ced87a033a1f43701724ba76e05679",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "edit": "ui-00000000-0000-4000-8000-000000000005",
+            "act": "1"
+          }
+        }
+      },
+      {
+        "name": "an edit reaching an active inferred record makes it explicit and raises act, then supersedes the edited one",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000006",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Keep each pull request to one change.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Keep each pull request to one change.",
+          "labels": {
+            "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "result": {
+          "outcome": "edit",
+          "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
+          "post": null,
+          "activate": {
+            "set": {
+              "state": "active",
+              "origin": "explicit",
+              "edit": "ui-00000000-0000-4000-8000-000000000006",
+              "act": "2"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          },
+          "supersede": {
+            "set": {
+              "state": "superseded",
+              "superseded-by": "g-0cdc0d4fd54e8255e8135ac3271c2765",
+              "act": "2",
+              "edit": "ui-00000000-0000-4000-8000-000000000006"
+            },
+            "if": {
+              "state": "active",
+              "act": "1"
+            }
+          }
+        },
+        "after": {
+          "edited": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "superseded",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "superseded-by": "g-0cdc0d4fd54e8255e8135ac3271c2765",
+            "edit": "ui-00000000-0000-4000-8000-000000000006"
+          },
+          "target": {
+            "rid": "g-0cdc0d4fd54e8255e8135ac3271c2765",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "explicit",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "edit": "ui-00000000-0000-4000-8000-000000000006"
+          }
+        }
+      },
+      {
+        "name": "an edit whose rid holds other wording (a migrated record reworded in preview) is a conflict, and nothing is written",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000007",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Name each schema migration in its release notes.",
+        "created": "2026-12-02",
+        "existing": {
+          "text": "Name every schema migration in the release notes.",
+          "labels": {
+            "rid": "g-4679f9973abf4c531f98cb12a03cc5ba",
+            "state": "withdrawn",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2",
+            "mig.1": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000006"
+          }
+        },
+        "result": {
+          "outcome": "conflict",
+          "message": "g-4679f9973abf4c531f98cb12a03cc5ba holds other wording than this edit: nothing is written"
+        }
+      },
+      {
+        "name": "an edit whose record changed since the user began it is a conflict, and nothing is written",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000008",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "withdrawn",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2"
+          }
+        },
+        "text": "Run the full test suite and the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": null,
+        "result": {
+          "outcome": "conflict",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c changed since the edit began (act 2, the edit saw 1): nothing is written"
+        }
+      },
+      {
+        "name": "an edit that changes only case, spacing, or trailing punctuation is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000009",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "  RUN the full test suite before you open a pull request!! ",
+        "created": "2026-12-02",
+        "existing": null,
+        "result": {
+          "outcome": "refused",
+          "message": "the edit leaves the learning of g-505de6d1b61f42bf7571e0ab1465a99c as it was"
+        }
+      },
+      {
+        "name": "an edit of a withdrawn record is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000010",
+          "act": "2"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "withdrawn",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "2"
+          }
+        },
+        "text": "Run the full test suite and the linter before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": null,
+        "result": {
+          "outcome": "refused",
+          "message": "g-505de6d1b61f42bf7571e0ab1465a99c is withdrawn, and only an active or candidate record can be edited"
+        }
+      },
+      {
+        "name": "edited text a capture refuses is refused",
+        "request": {
+          "id": "ui-00000000-0000-4000-8000-000000000011",
+          "act": "1"
+        },
+        "edited": {
+          "channel": "guide/global",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "active",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-11-01",
+            "trigger.pr-open": "1",
+            "act": "1"
+          }
+        },
+        "text": "Run the tests [confirmed] before you open a pull request.",
+        "created": "2026-12-02",
+        "existing": null,
+        "result": {
+          "outcome": "refused",
+          "message": "the edited text is refused: holds the reserved marker [confirmed]"
+        }
+      }
+    ]
+  },
+  "promotion": [
+    {
+      "name": "explicit capture: active at once",
+      "current": null,
+      "explicit": true,
+      "relationship": null,
+      "channel": "guide/global",
+      "generic": false,
+      "observations": [],
+      "state": "active"
+    },
+    {
+      "name": "explicit refine: explicit comes first, so active at once",
+      "current": null,
+      "explicit": true,
+      "relationship": "refines",
+      "channel": "guide/global",
+      "generic": false,
+      "observations": [],
+      "state": "active"
+    },
+    {
+      "name": "explicit contradict: active at once",
+      "current": null,
+      "explicit": true,
+      "relationship": "contradicts",
+      "channel": "guide/gh/example/project",
+      "generic": false,
+      "observations": [],
+      "state": "active"
+    },
+    {
+      "name": "inferred refine stays a candidate, whatever its observations",
+      "current": null,
+      "explicit": false,
+      "relationship": "refines",
+      "channel": "guide/gh/example/project",
+      "generic": false,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+          "ctx": "example/project",
+          "counts": "1"
+        },
+        {
+          "signal": "support",
+          "src": "c311f7bca76d20a449c9a777b2d42151",
+          "ctx": "example/project",
+          "counts": "1"
+        }
+      ],
+      "state": "candidate"
+    },
+    {
+      "name": "an active record stays active",
+      "current": "active",
+      "explicit": false,
+      "relationship": "contradicts",
+      "channel": "guide/global",
+      "generic": false,
+      "observations": [],
+      "state": "active"
+    },
+    {
+      "name": "inferred project record, one counted observation: candidate",
+      "current": null,
+      "explicit": false,
+      "relationship": null,
+      "channel": "guide/gh/example/project",
+      "generic": false,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+          "ctx": "example/project",
+          "counts": "1"
+        }
+      ],
+      "state": "candidate"
+    },
+    {
+      "name": "inferred project record, two counted observations from distinct sources: active",
+      "current": "candidate",
+      "explicit": false,
+      "relationship": "reinforces",
+      "channel": "guide/gh/example/project",
+      "generic": false,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+          "ctx": "example/project",
+          "counts": "1"
+        },
+        {
+          "signal": "support",
+          "src": "c311f7bca76d20a449c9a777b2d42151",
+          "ctx": "example/project",
+          "counts": "1"
+        }
+      ],
+      "state": "active"
+    },
+    {
+      "name": "inferred project record, two observations without a session key count for nothing",
+      "current": "candidate",
+      "explicit": false,
+      "relationship": null,
+      "channel": "guide/gh/example/project",
+      "generic": false,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "90f82a2aebad8f1abd9ba5afc6d8c903",
+          "ctx": "example/project",
+          "counts": "0"
+        },
+        {
+          "signal": "support",
+          "src": "1e749c4352ca99f6c1c9d8e5fe1dc99a",
+          "ctx": "example/project",
+          "counts": "0"
+        }
+      ],
+      "state": "candidate"
+    },
+    {
+      "name": "inferred global record, generic, counted in two ctx: active",
+      "current": "candidate",
+      "explicit": false,
+      "relationship": null,
+      "channel": "guide/global",
+      "generic": true,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+          "ctx": "example/project",
+          "counts": "1"
+        },
+        {
+          "signal": "support",
+          "src": "c311f7bca76d20a449c9a777b2d42151",
+          "ctx": "work",
+          "counts": "1"
+        }
+      ],
+      "state": "active"
+    },
+    {
+      "name": "inferred global record, generic, two sources in one ctx: candidate",
+      "current": "candidate",
+      "explicit": false,
+      "relationship": null,
+      "channel": "guide/global",
+      "generic": true,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+          "ctx": "example/project",
+          "counts": "1"
+        },
+        {
+          "signal": "support",
+          "src": "c311f7bca76d20a449c9a777b2d42151",
+          "ctx": "example/project",
+          "counts": "1"
+        }
+      ],
+      "state": "candidate"
+    },
+    {
+      "name": "inferred global record, not generic, two ctx: candidate",
+      "current": "candidate",
+      "explicit": false,
+      "relationship": null,
+      "channel": "guide/global",
+      "generic": false,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+          "ctx": "example/project",
+          "counts": "1"
+        },
+        {
+          "signal": "support",
+          "src": "c311f7bca76d20a449c9a777b2d42151",
+          "ctx": "work",
+          "counts": "1"
+        }
+      ],
+      "state": "candidate"
+    },
+    {
+      "name": "a miss never counts for promotion",
+      "current": "candidate",
+      "explicit": false,
+      "relationship": null,
+      "channel": "guide/gh/example/project",
+      "generic": false,
+      "observations": [
+        {
+          "signal": "support",
+          "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+          "ctx": "example/project",
+          "counts": "1"
+        },
+        {
+          "signal": "miss",
+          "src": "c311f7bca76d20a449c9a777b2d42151",
+          "ctx": "example/project",
+          "counts": "1"
+        }
+      ],
+      "state": "candidate"
+    }
+  ],
+  "sources": [
+    {
+      "name": "a harness session counts",
+      "source": {
+        "kind": "session",
+        "harness": "claude",
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      },
+      "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+      "counts": "1"
+    },
+    {
+      "name": "another session of the same harness is another source",
+      "source": {
+        "kind": "session",
+        "harness": "claude",
+        "sessionId": "00000000-0000-4000-8000-000000000002"
+      },
+      "src": "c311f7bca76d20a449c9a777b2d42151",
+      "counts": "1"
+    },
+    {
+      "name": "no session key: a manual source, which never counts",
+      "source": {
+        "kind": "manual",
+        "label": "Terminal"
+      },
+      "src": "90f82a2aebad8f1abd9ba5afc6d8c903",
+      "counts": "0"
+    },
+    {
+      "name": "a manual label compares after NFC, trim, and lowercase",
+      "source": {
+        "kind": "manual",
+        "label": " terminal "
+      },
+      "src": "90f82a2aebad8f1abd9ba5afc6d8c903",
+      "counts": "0"
+    }
+  ],
+  "observations": [
+    {
+      "name": "support under a record",
+      "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+      "signal": "support",
+      "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+      "id": "obs-f88e4aa3f1292fabe452c4ce369aa1ee"
+    },
+    {
+      "name": "a miss from the same source is another post",
+      "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+      "signal": "miss",
+      "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+      "id": "obs-a60d6ac2ba4a44bffbf9eb57fe464671"
+    },
+    {
+      "name": "the same source under another record is another post",
+      "rid": "g-fc7c766b40407f634e798fa840c4359f",
+      "signal": "support",
+      "src": "cbb2d16e88cd11bb8852ca3717e6f064",
+      "id": "obs-1d4942fc20912a0fced190c2dd2e2abb"
+    }
+  ],
+  "lifecycle": {
+    "sequences": [
+      {
+        "name": "one record through every step",
+        "record": {
+          "channel": "guide/global",
+          "id": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+            "state": "candidate",
+            "subject": "pr-review",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-12-01",
+            "trigger.pre-commit": "1"
+          }
+        },
+        "steps": [
+          {
+            "name": "promote: candidate to active, act 1",
+            "transition": "promote",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "candidate",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "1"
+              },
+              "if": {
+                "state": "candidate",
+                "act": null
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "1"
+            }
+          },
+          {
+            "name": "retire: active to withdrawn, act 2",
+            "transition": "retire",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "1"
+            },
+            "change": {
+              "set": {
+                "state": "withdrawn",
+                "act": "2"
+              },
+              "if": {
+                "state": "active",
+                "act": "1"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "withdrawn",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "2"
+            }
+          },
+          {
+            "name": "undo: withdrawn back to active, act 3",
+            "transition": "undo",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "withdrawn",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "2"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "3"
+              },
+              "if": {
+                "state": "withdrawn",
+                "act": "2"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3"
+            }
+          },
+          {
+            "name": "pin: no act change, no condition",
+            "transition": "pin",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3"
+            },
+            "change": {
+              "set": {
+                "pin": "1"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3",
+              "pin": "1"
+            }
+          },
+          {
+            "name": "supersede: active to superseded by the replacement, act 4",
+            "transition": "supersede",
+            "replacement": "g-cdcb9ab137583cbf17fca00263e421b0",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "3",
+              "pin": "1"
+            },
+            "change": {
+              "set": {
+                "state": "superseded",
+                "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0",
+                "act": "4"
+              },
+              "if": {
+                "state": "active",
+                "act": "3"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "superseded",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "4",
+              "pin": "1",
+              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+            }
+          },
+          {
+            "name": "undo: superseded back to active, superseded-by unset, act 5",
+            "transition": "undo",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "superseded",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "4",
+              "pin": "1",
+              "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "5"
+              },
+              "unset": [
+                "superseded-by"
+              ],
+              "if": {
+                "state": "superseded",
+                "act": "4"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5",
+              "pin": "1"
+            }
+          },
+          {
+            "name": "unpin",
+            "transition": "unpin",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5",
+              "pin": "1"
+            },
+            "change": {
+              "unset": [
+                "pin"
+              ]
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5"
+            }
+          },
+          {
+            "name": "retire a pinned record: act 6",
+            "transition": "retire",
+            "before": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "active",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "5"
+            },
+            "change": {
+              "set": {
+                "state": "withdrawn",
+                "act": "6"
+              },
+              "if": {
+                "state": "active",
+                "act": "5"
+              }
+            },
+            "after": {
+              "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+              "state": "withdrawn",
+              "subject": "pr-review",
+              "origin": "inferred",
+              "generic": "1",
+              "created": "2026-12-01",
+              "trigger.pre-commit": "1",
+              "act": "6"
+            }
+          }
+        ]
+      },
+      {
+        "name": "a candidate retired, then undone: active, act raised",
+        "record": {
+          "channel": "guide/global",
+          "id": "g-af5a190f425132d6ad5c53774486e4f8",
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+            "state": "candidate",
+            "subject": "commit-messages",
+            "origin": "inferred",
+            "created": "2026-12-01"
+          }
+        },
+        "steps": [
+          {
+            "name": "retire a candidate: withdrawn, act 1",
+            "transition": "retire",
+            "before": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "candidate",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01"
+            },
+            "change": {
+              "set": {
+                "state": "withdrawn",
+                "act": "1"
+              },
+              "if": {
+                "state": "candidate",
+                "act": null
+              }
+            },
+            "after": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "withdrawn",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "act": "1"
+            }
+          },
+          {
+            "name": "undo: back to active, not candidate, act 2",
+            "transition": "undo",
+            "before": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "withdrawn",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "act": "1"
+            },
+            "change": {
+              "set": {
+                "state": "active",
+                "act": "2"
+              },
+              "if": {
+                "state": "withdrawn",
+                "act": "1"
+              }
+            },
+            "after": {
+              "rid": "g-af5a190f425132d6ad5c53774486e4f8",
+              "state": "active",
+              "subject": "commit-messages",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "act": "2"
+            }
+          }
+        ]
+      }
+    ],
+    "races": [
+      {
+        "name": "a promote that read a candidate, after a retire landed first: 409, the record stays withdrawn",
+        "record": {
+          "channel": "guide/global",
+          "id": "g-fc7c766b40407f634e798fa840c4359f",
+          "text": "Run the full test suite before you open a pull request.",
+          "labels": {
+            "rid": "g-fc7c766b40407f634e798fa840c4359f",
+            "state": "candidate",
+            "subject": "ci",
+            "origin": "inferred",
+            "generic": "1",
+            "created": "2026-12-01"
+          }
+        },
+        "first": {
+          "transition": "retire",
+          "change": {
+            "set": {
+              "state": "withdrawn",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          }
+        },
+        "stale": {
+          "transition": "promote",
+          "change": {
+            "set": {
+              "state": "active",
+              "act": "1"
+            },
+            "if": {
+              "state": "candidate",
+              "act": null
+            }
+          }
+        },
+        "after": {
+          "rid": "g-fc7c766b40407f634e798fa840c4359f",
+          "state": "withdrawn",
+          "subject": "ci",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "act": "1"
+        }
+      }
+    ],
+    "refused": [
+      {
+        "name": "promote an active record",
+        "transition": "promote",
+        "labels": {
+          "state": "active",
+          "act": "1"
+        }
+      },
+      {
+        "name": "retire a withdrawn record",
+        "transition": "retire",
+        "labels": {
+          "state": "withdrawn",
+          "act": "2"
+        }
+      },
+      {
+        "name": "undo an active record",
+        "transition": "undo",
+        "labels": {
+          "state": "active",
+          "act": "3"
+        }
+      },
+      {
+        "name": "undo a candidate",
+        "transition": "undo",
+        "labels": {
+          "state": "candidate"
+        }
+      },
+      {
+        "name": "supersede an archived record",
+        "transition": "supersede",
+        "labels": {
+          "state": "archived",
+          "act": "1"
+        }
+      }
+    ]
+  },
+  "lanes": {
+    "record": {
+      "channel": "guide/global",
+      "labels": [
+        "rid",
+        "state",
+        "act",
+        "subject",
+        "origin",
+        "generic",
+        "created",
+        "linked",
+        "trigger.<event>"
+      ],
+      "example": {
+        "channel": "guide/global",
+        "id": "g-af82837784fbadfb29d8c99408e39f20",
+        "text": "Write the commit subject in the imperative mood.",
+        "labels": {
+          "rid": "g-af82837784fbadfb29d8c99408e39f20",
+          "state": "candidate",
+          "subject": "commit-messages",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01"
+        }
+      }
+    },
+    "observation": {
+      "labels": [
+        "signal",
+        "src",
+        "ctx",
+        "counts"
+      ],
+      "ctx": "work",
+      "example": {
+        "id": "obs-1decff512d949921aa573cc7e5020e05",
+        "text": "Seen again in a work session.",
+        "labels": {
+          "signal": "support",
+          "src": "a035cdce521cb5b43bd7db9f54e2c5e8",
+          "ctx": "work",
+          "counts": "1"
+        }
+      }
+    },
+    "used": {
+      "label": "used.<machine>",
+      "value": "YYYY-MM-DD",
+      "example": {
+        "set": {
+          "used.laptop": "2026-12-01"
+        }
+      }
+    },
+    "miss": {
+      "text": "miss",
+      "labels": [
+        "signal",
+        "src",
+        "ctx",
+        "counts"
+      ],
+      "example": {
+        "id": "obs-f0c1fdcfcc2c471e92683d37f2ee458a",
+        "text": "miss",
+        "labels": {
+          "signal": "miss",
+          "src": "a035cdce521cb5b43bd7db9f54e2c5e8",
+          "ctx": "work",
+          "counts": "1"
+        }
+      }
+    },
+    "todo": {
+      "fields": [
+        "v",
+        "rid",
+        "kind",
+        "channel",
+        "text",
+        "by",
+        "work"
+      ],
+      "example": {
+        "v": 1,
+        "rid": "todo-work-1",
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "work": 1
+      }
+    }
+  },
+  "recordLabels": {
+    "valid": [
+      {
+        "name": "a captured candidate",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1"
+        }
+      },
+      {
+        "name": "a migrated, used, pinned record",
+        "labels": {
+          "rid": "g-f13244604b3ca5fb8e235ea96e8082f6",
+          "state": "active",
+          "act": "2",
+          "subject": "release-notes",
+          "origin": "explicit",
+          "created": "2026-12-01",
+          "linked": "ci,pr-review",
+          "pin": "1",
+          "used.laptop": "2026-12-01",
+          "mig.1": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "mig.2": "guidance:v1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "trigger.pre-commit": "1"
+        }
+      },
+      {
+        "name": "a superseded record",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "superseded",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "act": "1",
+          "superseded-by": "g-cdcb9ab137583cbf17fca00263e421b0"
+        }
+      },
+      {
+        "name": "a record a UI edit wrote, with its request ID",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "active",
+          "subject": "pr-review",
+          "origin": "explicit",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "act": "1",
+          "edit": "ui-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "name": "linked at Board's 256-character value limit",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "linked": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      {
+        "name": "a trigger at Board's 64-character key limit (a 56-character event)",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "trigger.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "1"
+        }
+      },
+      {
+        "name": "a used label at Board's 64-character key limit (a 59-character machine)",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "used.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": "2026-12-01"
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "a subject with markup",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "Pr <b>",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1"
+        }
+      },
+      {
+        "name": "act 0",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "act": "0"
+        }
+      },
+      {
+        "name": "a key outside the contract",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "note": "x"
+        }
+      },
+      {
+        "name": "a mig label that is not a Field Guide ID",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "mig.1": "g-0123"
+        }
+      },
+      {
+        "name": "a used label that is not a date",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "used.laptop": "yesterday"
+        }
+      },
+      {
+        "name": "a state outside the five",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "retired",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1"
+        }
+      },
+      {
+        "name": "an edit label that is not a UI request ID",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "edit": "g-0123"
+        }
+      },
+      {
+        "name": "linked over Board's 256-character value limit: two 128-character subjects",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "linked": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      {
+        "name": "a trigger key over Board's 64 characters: a 57-character event",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "trigger.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "1"
+        }
+      },
+      {
+        "name": "a used key over Board's 64 characters: a 60-character machine",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "used.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": "2026-12-01"
+        }
+      },
+      {
+        "name": "a used key with a capital, which no Board key holds",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "used.Laptop": "2026-12-01"
+        }
+      },
+      {
+        "name": "a rid that is a Field Guide ID: every record rid is g-<32 hex>, migrated records included",
+        "labels": {
+          "rid": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "state": "active",
+          "act": "1",
+          "subject": "release-notes",
+          "origin": "explicit",
+          "created": "2026-12-01"
+        }
+      },
+      {
+        "name": "a superseded-by that is not a record rid",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "superseded",
+          "act": "1",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "created": "2026-12-01",
+          "superseded-by": "todo-work-1"
+        }
+      }
+    ]
+  },
+  "bundles": {
+    "valid": [
+      {
+        "name": "a shared and a project record; the project record is over 400 characters, which migrate plan rewrites or rejects",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "scope": "shared",
+              "subject": "pr-review",
+              "text": "Run the full test suite before you open a pull request.",
+              "state": "active",
+              "origin": "explicit",
+              "created": "2026-12-01",
+              "triggers": [
+                "pre-commit"
+              ]
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "scope": "project",
+              "subject": "release-notes",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "state": "candidate",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "triggers": [],
+              "repo": "example/project"
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "a field outside the shape",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "scope": "shared",
+              "subject": "pr-review",
+              "text": "Run the full test suite before you open a pull request.",
+              "state": "active",
+              "origin": "explicit",
+              "created": "2026-12-01",
+              "triggers": [
+                "pre-commit"
+              ]
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "scope": "project",
+              "subject": "release-notes",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "state": "candidate",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "triggers": [],
+              "repo": "example/project"
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "exported": "2026-12-01"
+        }
+      },
+      {
+        "name": "a record field outside the shape",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "scope": "shared",
+              "subject": "pr-review",
+              "text": "Run the full test suite before you open a pull request.",
+              "state": "active",
+              "origin": "explicit",
+              "created": "2026-12-01",
+              "triggers": [
+                "pre-commit"
+              ],
+              "confidence": "high"
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      },
+      {
+        "name": "a project record without its repo",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "scope": "project",
+              "subject": "release-notes",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "state": "candidate",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "triggers": []
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      },
+      {
+        "name": "a shared record with a repo",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "scope": "shared",
+              "subject": "pr-review",
+              "text": "Run the full test suite before you open a pull request.",
+              "state": "active",
+              "origin": "explicit",
+              "created": "2026-12-01",
+              "triggers": [
+                "pre-commit"
+              ],
+              "repo": "example/project"
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      },
+      {
+        "name": "a repo with capitals",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "scope": "project",
+              "subject": "release-notes",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "state": "candidate",
+              "origin": "inferred",
+              "created": "2026-12-01",
+              "triggers": [],
+              "repo": "Example/Project"
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      },
+      {
+        "name": "an ID that is not a Field Guide ID",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "g-0123",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "scope": "shared",
+              "subject": "pr-review",
+              "text": "Run the full test suite before you open a pull request.",
+              "state": "active",
+              "origin": "explicit",
+              "created": "2026-12-01",
+              "triggers": [
+                "pre-commit"
+              ]
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      },
+      {
+        "name": "text over 4096 characters",
+        "bundle": {
+          "schema": 1,
+          "machine": "laptop",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "records": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "scope": "shared",
+              "subject": "pr-review",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "state": "active",
+              "origin": "explicit",
+              "created": "2026-12-01",
+              "triggers": [
+                "pre-commit"
+              ]
+            }
+          ],
+          "index": [
+            {
+              "id": "guidance:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b",
+              "fingerprint": "fingerprint:v1:505de6d1b61f42bf7571e0ab1465a99c48ff9444dbab04348ebf0f59bd19f00b"
+            },
+            {
+              "id": "guidance:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "fingerprint": "fingerprint:v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "channels": [
+    {
+      "name": "no repo: guide/global",
+      "repo": null,
+      "channel": "guide/global",
+      "refused": null
+    },
+    {
+      "name": "a mixed-case repo: lowercased",
+      "repo": "Example/Project",
+      "channel": "guide/gh/example/project",
+      "refused": null
+    },
+    {
+      "name": "an underscore is a Board channel character",
+      "repo": "example/my_project",
+      "channel": "guide/gh/example/my_project",
+      "refused": null
+    },
+    {
+      "name": "a dot in the repo name: refused, stays local",
+      "repo": "example/project.docs",
+      "channel": null,
+      "refused": "Board 0.56.1 channel segments hold only a-z, 0-9, _, and -, starting with a letter or digit: guidance for this repo stays local"
+    },
+    {
+      "name": "a repo name that starts with an underscore: refused, stays local",
+      "repo": "example/_project",
+      "channel": null,
+      "refused": "Board 0.56.1 channel segments hold only a-z, 0-9, _, and -, starting with a letter or digit: guidance for this repo stays local"
+    }
+  ],
+  "migration": {
+    "sourceList": {
+      "channel": "sys",
+      "query": [
+        "kind=migration-sources"
+      ],
+      "read": "Page through every /threads match (before = the page's older) and keep only roots (re null) that carry these labels themselves: Board's label filter also matches a thread by a reply's labels. Take the oldest. Read its replies page by page; each reply's text is one source ID; the list is one set for every plan.",
+      "replies": "GET /messages/<root id>?after=<root id>, then ?after=<last reply id>, until a page holds no replies"
+    },
+    "receipt": {
+      "channel": "sys",
+      "query": [
+        "kind=migration-receipt",
+        "plan=<sha256>"
+      ],
+      "labels": {
+        "kind": "migration-receipt",
+        "plan": "<sha256>",
+        "sources": "<count>",
+        "digest": "<sha256 of the list>",
+        "listed": "1",
+        "done": "1"
+      },
+      "read": "Page through every /threads match and keep only roots that carry these labels themselves; take the oldest. A plan's apply is complete when its receipt holds listed=1, done=1, and the digest of the plan's own list, and the board marker holds no migrating label. sources counts the plan's distinct source IDs.",
+      "digest": "SHA-256, in lowercase hex, of the distinct source IDs sorted by UTF-16 code unit (byte order for these ASCII IDs) and joined by a newline, with no trailing newline; an empty list hashes the empty string",
+      "digests": [
+        {
+          "name": "an empty list",
+          "ids": [],
+          "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "name": "one ID",
+          "ids": [
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001"
+          ],
+          "digest": "b82be2eddc01c31f7f01b6384c6e9b7adf29e81563d3dea151c6d98269df21f4"
+        },
+        {
+          "name": "order and repeats do not matter",
+          "ids": [
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000002",
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000002"
+          ],
+          "digest": "fc95d0da22a17c67a5e310efb3e4f7a057629cbadd382dc216b9781ec01ce7b1"
+        }
+      ],
+      "example": {
+        "kind": "migration-receipt",
+        "plan": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sources": "0",
+        "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "listed": "1",
+        "done": "1"
+      }
+    },
+    "collisions": {
+      "rule": "A plan whose outputs share a rid (migratedRid) is refused: filip-stack's migrate plan refuses it before the preview, and migrate apply before claim. The message names both lines and tells the user to merge them in the preview. migratedRid stays pure.",
+      "cases": [
+        {
+          "name": "two outputs that differ only in case, spacing, and trailing punctuation",
+          "outputs": [
+            {
+              "line": 3,
+              "planned": {
+                "scope": "shared",
+                "subject": "pr-review",
+                "text": "Run the tests before you open a pull request."
+              }
+            },
+            {
+              "line": 7,
+              "planned": {
+                "scope": "shared",
+                "subject": "pr-review",
+                "text": "  run the TESTS before you open a pull request! "
+              }
+            }
+          ],
+          "rid": "g-b0ad8d8d4f1044282a4b000c007f43b6",
+          "message": "lines 3 and 7 plan the same learning (g-b0ad8d8d4f1044282a4b000c007f43b6): merge them in the preview"
+        }
+      ]
+    },
+    "rids": [
+      {
+        "name": "a kept shared record: the rid a fresh capture of its text gets",
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the full test suite before you open a pull request."
+          }
+        ],
+        "planned": {
+          "scope": "shared",
+          "subject": "pr-review",
+          "text": "Run the full test suite before you open a pull request."
+        },
+        "edited": null,
+        "channel": "guide/global",
+        "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+      },
+      {
+        "name": "a kept record edited in preview keeps the rid of its planned text",
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the full test suite before you open a pull request."
+          }
+        ],
+        "planned": {
+          "scope": "shared",
+          "subject": "pr-review",
+          "text": "Run the full test suite before you open a pull request."
+        },
+        "edited": "Run the full test suite and the linter before you open a pull request.",
+        "channel": "guide/global",
+        "rid": "g-505de6d1b61f42bf7571e0ab1465a99c"
+      },
+      {
+        "name": "a kept project record maps to its lowercase project channel",
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000002",
+            "scope": "project",
+            "repo": "example/project",
+            "subject": "release-notes",
+            "text": "Name the migration in the release notes."
+          }
+        ],
+        "planned": {
+          "scope": "project",
+          "repo": "example/project",
+          "subject": "release-notes",
+          "text": "Name the migration in the release notes."
+        },
+        "edited": null,
+        "channel": "guide/gh/example/project",
+        "rid": "g-d40600b287d7c6d76414cecb64c31709"
+      },
+      {
+        "name": "a kept project record for a repo Board cannot name stays local",
+        "kind": "kept",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000003",
+            "scope": "project",
+            "repo": "example/project.docs",
+            "subject": "release-notes",
+            "text": "Name the migration in the release notes."
+          }
+        ],
+        "planned": {
+          "scope": "project",
+          "repo": "example/project.docs",
+          "subject": "release-notes",
+          "text": "Name the migration in the release notes."
+        },
+        "edited": null,
+        "channel": null,
+        "rid": null
+      },
+      {
+        "name": "a merged record gets the rid of its planned text, not of a source; a preview edit keeps it",
+        "kind": "merged",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000004",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the tests before you open a pull request."
+          },
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000005",
+            "scope": "shared",
+            "subject": "pr-review",
+            "text": "Run the linter before you open a pull request."
+          }
+        ],
+        "planned": {
+          "scope": "shared",
+          "subject": "pr-review",
+          "text": "Run the tests and the linter before you open a pull request."
+        },
+        "edited": "Run the tests and the linter before you push a branch for review.",
+        "channel": "guide/global",
+        "rid": "g-9527fadff6b07f64ad5590e3dfe1bd70"
+      },
+      {
+        "name": "a rewritten record gets the rid of its planned text, not of its source; a preview edit keeps it",
+        "kind": "rewritten",
+        "sources": [
+          {
+            "id": "guidance:v1:0000000000000000000000000000000000000000000000000000000000000006",
+            "scope": "project",
+            "repo": "example/project",
+            "subject": "release-notes",
+            "text": "When a release adds a schema migration, the release notes for it must name that migration."
+          }
+        ],
+        "planned": {
+          "scope": "project",
+          "repo": "example/project",
+          "subject": "release-notes",
+          "text": "Name each schema migration in its release notes."
+        },
+        "edited": "Name every schema migration in the release notes.",
+        "channel": "guide/gh/example/project",
+        "rid": "g-903f6c80121408675d5f4ae165e4ffab"
+      }
+    ]
+  }
+}

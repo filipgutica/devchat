@@ -84,7 +84,9 @@ test('board setup against vb serve', async (t) => {
     const names = results.map(({ name }) => name)
     for (const name of ['tailnet: reply in todos denied', 'tailnet: label write in work denied',
       'tailnet: reply and label in msg denied (no post to probe; grants explain)', 'tailnet: label-free post in inbox succeeds',
-      'tailnet: label write in inbox denied', 'plain: grant change denied']) {
+      'tailnet: label write in inbox denied', 'plain: grant change denied',
+      // sys holds the board marker, so these probe the marker itself: migrating and epoch stay the service account's.
+      'tailnet: post in sys denied', 'tailnet: reply in sys denied', 'tailnet: label write in sys denied']) {
       assert.ok(names.includes(name), name)
     }
   })

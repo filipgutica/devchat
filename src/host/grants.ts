@@ -123,9 +123,10 @@ async function ensureBoardMarker(handle: Board, log: Log) {
   }
 }
 
-async function serviceAccount(handle: Board) {
+/** The service account this handle acts as, or a refusal naming `what` needed it: only the loopback owner writes setup and `sys`. */
+export async function serviceAccount(handle: Board, what = 'board setup') {
   const { principal } = await handle.me()
-  if (!principal.startsWith('local:user:')) throw new Error(`board setup needs the loopback owner, not ${principal}`)
+  if (!principal.startsWith('local:user:')) throw new Error(`${what} needs the loopback owner (the service account), not ${principal}`)
   return principal.slice('local:user:'.length)
 }
 

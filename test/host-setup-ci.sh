@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The host-setup CI job: install --no-expose, verify from the runner's own account, then a rerun,
-# a board restart, an export, and uninstall. It changes system services: CI runners only.
+# the migrate writes in sys, a board restart, an export, and uninstall. It changes system services: CI runners only.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo 'host-setup-ci.sh installs system services: run it only in GitHub Actions' >&2; exit 1; }
 
@@ -96,6 +96,87 @@ grep -q 'Done: 0 change(s).' <<<"$kept"
 "$bin" install --no-expose "${settings[@]}" --t3-origin '' --push off --summary-time 07:30
 [ "$(blocks)" = '[{"enabled":false},null,{"projectId":"project-1","model":"model-1","summaryTime":"07:30"}]' ] || die "--t3-origin '' wrote $(blocks)"
 [ "$(sudo sha256sum "$backup")" = "$saved" ] || die 'a later install replaced the saved settings'
+
+section 'migrate: an apply resumes under its claim, a rerun posts nothing new, and its list cannot change'
+plan_a=$(printf 'a%.0s' {1..64}); plan_b=$(printf 'b%.0s' {1..64})
+source_ids() { for n in "$@"; do printf 'guidance:v1:%064x\n' "$n"; done; }
+source_ids 1 2 > "$RUNNER_TEMP/sources-half"
+source_ids 4 3 2 1 2 > "$RUNNER_TEMP/sources-all"
+source_ids 5 6 > "$RUNNER_TEMP/sources-other"
+: > "$RUNNER_TEMP/sources-none"
+# The digest a receipt must hold for a file, by guide.json's rule: SHA-256 of the distinct IDs,
+# sorted, joined by newlines, with no trailing newline.
+file_digest() { printf '%s' "$(LC_ALL=C sort -u "$1")" | sha256sum | cut -d' ' -f1; }
+# The board marker's migrating label, the source list's reply count, and each plan's receipt
+# (first 4 hex of its hash, then done, listed, or pending), as the service account reads sys.
+sys_state() { vb --json read sys | node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
+  const { threads } = JSON.parse(t)
+  const marker = threads.find(({ message }) => message.labels.epoch !== undefined)
+  const list = threads.find(({ message }) => message.labels.kind === "migration-sources")
+  const receipts = threads.filter(({ message }) => message.labels.kind === "migration-receipt").map(({ message: { labels } }) =>
+    `${labels.plan.slice(0, 4)}:${labels.done === "1" ? "done" : labels.listed === "1" ? "listed" : "pending"}`).sort()
+  console.log(`migrating=${marker.message.labels.migrating ?? "unset"} sources=${list ? list.replies : 0} receipts=${receipts.join(",") || "none"}`)
+})'; }
+# The digest label on a plan's receipt.
+receipt_digest() { vb --json read sys | PLAN=$1 node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
+  const receipt = JSON.parse(t).threads.find(({ message }) => message.labels.kind === "migration-receipt" && message.labels.plan === process.env.PLAN)
+  console.log(receipt?.message.labels.digest ?? "none")
+})'; }
+"$bin" migrate claim --plan "$plan_a"
+if out=$("$bin" migrate release --plan "$plan_a" 2>&1); then die 'release ran before sources'; fi
+grep -q "has no complete source list yet: run migrate sources first" <<<"$out" || die "release without sources: $out"
+out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
+grep -q 'applied: 4 source ID(s) added' <<<"$out" || die "sources did not add the plan's 4 distinct IDs: $out"
+[ "$(receipt_digest "$plan_a")" = "$(file_digest "$RUNNER_TEMP/sources-all")" ] || die "the receipt holds digest $(receipt_digest "$plan_a")"
+# The apply stops here, as if interrupted. Its rerun claims again, and sources posts nothing new.
+out=$("$bin" migrate claim --plan "$plan_a")
+grep -q "unchanged: migrating=$plan_a" <<<"$out" || die "a second claim with the same plan did not resume: $out"
+rerun=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
+grep -q 'Done: 0 change(s).' <<<"$rerun" || die "a rerun of sources changed something: $rerun"
+# Another list under the same plan is refused before it writes anything.
+if out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-half" 2>&1); then die 'sources accepted another list for the same plan'; fi
+grep -q "plan $plan_a's source list changed" <<<"$out" || die "a changed list was not refused by its digest: $out"
+[ "$(sys_state)" = "migrating=$plan_a sources=4 receipts=aaaa:listed" ] || die "after the reruns: $(sys_state)"
+"$bin" migrate release --plan "$plan_a"
+rerun=$("$bin" migrate release --plan "$plan_a")
+grep -q 'Done: 0 change(s).' <<<"$rerun" || die "a rerun of release changed something: $rerun"
+[ "$(sys_state)" = "migrating=unset sources=4 receipts=aaaa:done" ] || die "after release: $(sys_state)"
+
+section 'migrate: a write waits for the host lock another migrate write holds'
+as_devchat flock /var/lib/devchat/migrate.lock sleep 5 & holder=$!
+sleep 1
+started=$(date +%s)
+"$bin" migrate claim --plan "$plan_b"
+waited=$(( $(date +%s) - started ))
+wait "$holder"
+[ "$waited" -ge 3 ] || die "the claim did not wait for the host lock (${waited}s)"
+"$bin" migrate sources --plan "$plan_b" --file "$RUNNER_TEMP/sources-none"
+[ "$(receipt_digest "$plan_b")" = "$(file_digest "$RUNNER_TEMP/sources-none")" ] || die "an empty list's receipt holds digest $(receipt_digest "$plan_b")"
+"$bin" migrate release --plan "$plan_b"
+
+section 'migrate: two late bundles claim at once, and exactly one holds the board'
+plan_d=$(printf 'd%.0s' {1..64}); plan_e=$(printf 'e%.0s' {1..64})
+"$bin" migrate claim --plan "$plan_d" > "$RUNNER_TEMP/claim-d" 2>&1 & pid_d=$!
+"$bin" migrate claim --plan "$plan_e" > "$RUNNER_TEMP/claim-e" 2>&1 & pid_e=$!
+rc_d=0; wait "$pid_d" || rc_d=$?
+rc_e=0; wait "$pid_e" || rc_e=$?
+if [ "$rc_d" = 0 ] && [ "$rc_e" != 0 ]; then winner=$plan_d; loser=$plan_e; loser_log=$RUNNER_TEMP/claim-e
+elif [ "$rc_e" = 0 ] && [ "$rc_d" != 0 ]; then winner=$plan_e; loser=$plan_d; loser_log=$RUNNER_TEMP/claim-d
+else cat "$RUNNER_TEMP/claim-d" "$RUNNER_TEMP/claim-e"; die "two claims at once exited $rc_d and $rc_e: exactly one must hold the board"; fi
+grep -q "another plan holds the board: migrating=$winner" "$loser_log" || die "the losing claim did not name the holder: $(cat "$loser_log")"
+[ "$(sys_state | cut -d' ' -f1)" = "migrating=$winner" ] || die "after two claims: $(sys_state)"
+
+section 'migrate: a different plan cannot post sources or release; it claims once the holder releases'
+if "$bin" migrate sources --plan "$loser" --file "$RUNNER_TEMP/sources-other"; then die 'sources ran under another plan'; fi
+if "$bin" migrate release --plan "$loser"; then die 'release let go of another plan'; fi
+[ "$(sys_state | cut -d' ' -f1,2)" = "migrating=$winner sources=4" ] || die "a refused plan changed sys: $(sys_state)"
+"$bin" migrate sources --plan "$winner" --file "$RUNNER_TEMP/sources-all"
+"$bin" migrate release --plan "$winner"
+"$bin" migrate claim --plan "$loser"
+"$bin" migrate sources --plan "$loser" --file "$RUNNER_TEMP/sources-all"
+"$bin" migrate release --plan "$loser"
+# Every plan has its own receipt, though B, D, and E listed the same or no sources.
+[ "$(sys_state)" = "migrating=unset sources=4 receipts=aaaa:done,bbbb:done,dddd:done,eeee:done" ] || die "at the end: $(sys_state)"
 
 section 'a board restart mints a new owner token, and the app keeps working'
 app_pid=$(main_pid devchat-app.service)
