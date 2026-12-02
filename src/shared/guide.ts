@@ -129,6 +129,21 @@ export function captureTextRefusal(text: string, guard: (text: string) => string
   return guard(text)
 }
 
+/**
+ * Why Board 0.56.1 would not store `text` as written, or null. Board settles each mention when a
+ * message is written: an `@handle` naming one actor it can see becomes `@[actor-id]`, which can
+ * lengthen the text past 400 code units and change its fingerprint, and `@[…]` names an actor.
+ * Board reads a mention where an `@` follows no word character, `@`, `.`, or `-` and starts a name
+ * or `[`, outside code spans and fences (its `src/contract/mentions.ts`). This refuses every such
+ * `@`, a superset of what Board rewrites, so guidance a UI edit writes is stored as the user wrote it.
+ * The pattern keeps Board's flags, `i` without `u`: with both, `\w` also matches the Kelvin sign
+ * (U+212A) and long s (U+017F), so `\u212A@user` would pass here while Board rewrites its mention.
+ */
+export function mentionRefusal(text: string): string | null {
+  const prose = text.replace(/```[\s\S]*?```/gu, ' ').replace(/`[^`\n]*`/gu, ' ')
+  return /(?<![\w@.-])@(?:\[|[a-z0-9])/i.test(prose) ? 'holds an @mention, which the board would rewrite' : null
+}
+
 const retiredStates: ReadonlySet<GuideState> = new Set(['superseded', 'withdrawn', 'archived'])
 
 /**
@@ -184,7 +199,8 @@ type EditedRecord = { channel: string; labels: LifecycleLabels & { rid: string; 
  *    an edit back to an older wording finds the record the earlier edit superseded.
  * 2. `supersede`, the edited record superseded by the rid.
  * A retry of the same request rereads both records: a write that landed is not repeated, and once
- * both have, it is `unchanged`. A `conflict` writes nothing: the edited record's `act` moved since
+ * both have, it is `unchanged`. A retry whose replacement is no longer active (another writer
+ * retired it after this request wrote it) is a `conflict`, so the edited record stays in force. A `conflict` writes nothing: the edited record's `act` moved since
  * the user saw it (another write, or a later edit, came first), or the existing record's text is
  * another learning than the edit's (a migrated record that a preview edit reworded keeps its
  * planned rid). Refused: an edit of a record that is not active or a candidate, text a capture
@@ -211,6 +227,11 @@ export function uiEdit({ request, edited, text, existing, created, guard }: {
     return { outcome: 'conflict', message: `${rid} holds other wording than this edit: nothing is written` }
   }
   if (labels.edit === request.id && labels.state === 'superseded' && labels['superseded-by'] === rid) return { outcome: 'unchanged', rid }
+  // A retry after this request's first write: its replacement must still be in force. Another
+  // writer may have retired it since, and superseding the edited record then would leave neither.
+  if (existing !== null && existing.labels.edit === request.id && existing.labels.state !== 'active') {
+    return { outcome: 'conflict', message: `${rid} is ${existing.labels.state} since this edit wrote it: nothing is written` }
+  }
   if ((labels.act ?? null) !== request.act) {
     return { outcome: 'conflict', message: `${labels.rid} changed since the edit began (act ${labels.act ?? 'unset'}, the edit saw ${request.act ?? 'unset'}): nothing is written` }
   }

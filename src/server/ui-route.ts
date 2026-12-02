@@ -2,20 +2,21 @@ import type { Board, MessageView } from '@vercel/board'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import type { Settings } from '../host/settings.ts'
-import { channels, rid, uiRid, userWriteSchema, type UserWrite } from '../shared/layout.ts'
+import { channels, rid, uiRid, userWriteSchema, type GuideWrite, type UserWrite } from '../shared/layout.ts'
 import type { Bridge } from './bridge.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { Guard } from './guard.ts'
+import { guideChannels, guideRecords, isListedGuideChannel, writeGuide, type GuideRecord } from './guide-ui.ts'
 import { pushEndpointSchema, pushSubscriptionSchema, type Push } from './push.ts'
 import { approvalCode, T3ConnectError, type T3Mcp } from './t3-mcp.ts'
 import type { T3Status } from './t3-port.ts'
 import { allThreads, findOwn, readWholeThread, withTurn, type StateWriter, type UserWriteRefusal } from './writer.ts'
 
 export type UiRouteOptions = {
-  settings: Pick<Settings, 'login' | 'host' | 'httpsPort'>
+  settings: Pick<Settings, 'login' | 'host' | 'httpsPort' | 'allowlist'>
   /** The server's text guard. Without it the route refuses every write (§5, §12). */
   guard: Guard | undefined
-  writer: Pick<StateWriter, 'writeUser'>
+  writer: Pick<StateWriter, 'writeUser' | 'serialize'>
   openBoard: () => Board
   /** Runs after each write the route made: main wakes the ingest loop (§12). */
   onWrite?: () => void
@@ -46,6 +47,11 @@ const isViewChannel = (value: string | null): value is ViewChannel => viewChanne
 
 /** The HTTP status of each reason the writer refuses a UI write. */
 const refusalStatus: Record<UserWriteRefusal, number> = { repo: 400, root: 404, re: 400, invalid: 400, conflict: 409 }
+/** The HTTP status of each reason a guidance write is refused: see `GuideWriteResult`. */
+const guideRefusalStatus = { record: 404, stale: 409, state: 409, wording: 409, text: 400, taken: 409, invalid: 400, incomplete: 409 } as const
+const isGuideWrite = (write: UserWrite): write is GuideWrite => write.kind.startsWith('guide-')
+/** A record as the Guidance tab reads it: the root's ID, text, labels, and creation time. */
+const recordView = ({ message }: GuideRecord) => ({ id: message.id, channel: message.channel, text: message.text, labels: message.labels, createdAt: message.createdAt })
 const maxBody = 64 * 1024
 const openPageSize = 50
 /** Search returns at most this many threads from each view channel, newest activity first. */
@@ -190,7 +196,8 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
  * write and resends the same body with it on a retry. A retry of a write the app already made
  * answers 200 with the same `{rid, state}` and writes nothing; a new write answers 201. The same rid
  * with another body answers 409 `conflict`. Refusals: 400 for an invalid body, `repo`, `re`, or
- * `invalid`; 404 `root`; 422 `guard`; 503 while the guard is missing.
+ * `invalid`; 404 `root`; 422 `guard`; 503 while the guard is missing. A guidance write (`guide-*`)
+ * is the exception: it binds no rid, and its replay is found on the record (see `guideWrite`).
  *
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.
@@ -250,11 +257,45 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       json(response, outcome === 'stopped' ? 201 : 200, { rid: parsed.write.rid, delivery: parsed.write.delivery, state: outcome })
       return void onWrite?.()
     }
+    if (isGuideWrite(parsed.write)) return guideWrite(parsed.write, guard, response)
     const result = await writer.writeUser(parsed.write)
     if ('refused' in result) return json(response, refusalStatus[result.refused], { error: 'refused', refused: result.refused })
     const { replayed, ...written } = result
     json(response, replayed ? 200 : 201, written)
     onWrite?.()
+  }
+
+  /**
+   * A write on a guidance record (D3.2): only in a listed channel, `guide/global` or a project channel
+   * whose owner is allowlisted, and in the writer's queue. `201` with `{rid, record}` once written;
+   * `200` with the same for a replay; refusals carry `refused`, and `stale` and `state` the record as
+   * it is now, so the page shows what changed.
+   */
+  async function guideWrite(write: GuideWrite, textGuard: Guard, response: ServerResponse) {
+    if (!isListedGuideChannel(write.channel, settings.allowlist)) {
+      return json(response, 400, { error: 'not a guidance channel devchat lists', refused: 'channel' })
+    }
+    const result = await writer.serialize(() => writeGuide(createBoardPort(openBoard()), write, textGuard))
+    if (result.outcome === 'refused') {
+      const { refused, message, record, replacement } = result
+      return json(response, guideRefusalStatus[refused], {
+        error: message, refused, ...(record ? { record: recordView(record) } : {}), ...(replacement ? { replacement: recordView(replacement) } : {}),
+      })
+    }
+    json(response, result.outcome === 'written' ? 201 : 200, { rid: write.rid, record: recordView(result.record) })
+    onWrite?.()
+  }
+
+  /**
+   * The Guidance tab's read (D3.2): the guidance channels the UI lists and one channel's records,
+   * the oldest root of each `rid` only. `channel` defaults to `guide/global`; a channel the list does
+   * not hold is refused.
+   */
+  async function guide(port: BoardPort, query: URLSearchParams): Promise<[number, unknown]> {
+    const listed = await guideChannels(port, settings.allowlist)
+    const channel = query.get('channel') ?? channels.guideGlobal
+    if (!listed.includes(channel)) return [400, { error: 'channel must be a guidance channel devchat lists' }]
+    return [200, { channels: listed, channel, records: (await guideRecords(port, channel)).map(recordView) }]
   }
 
   /**
@@ -367,7 +408,7 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       if (request.method !== 'POST' && request.method !== 'DELETE') return void response.writeHead(405, { Allow: 'POST, DELETE' }).end()
       return subscription(request, response)
     }
-    const read = name === 'deliveries' ? deliveries : name === 'push' ? pushInfo : name === 't3' ? t3Info : Object.hasOwn(reads, name) ? reads[name] : undefined
+    const read = name === 'deliveries' ? deliveries : name === 'guide' ? guide : name === 'push' ? pushInfo : name === 't3' ? t3Info : Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     // Only the devchat origin's own page reads through the user's browser (devchat#6): another

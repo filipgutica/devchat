@@ -8,7 +8,7 @@ Status: under construction. The client CLI ships as the `devchat` plugin in [fil
 
 ## Web UI
 
-The app serves the web UI at `/` on the devchat origin: Needs you, a channel for #global and each repo with items, the Todos and Work tabs, search, and a thread pane to answer and resolve. It builds from `ui/` with Vite into `dist/ui`, which the package ships. The page polls every 15 s, says so when the host is unreachable, and queues nothing.
+The app serves the web UI at `/` on the devchat origin: Needs you, a channel for #global and each repo with items, the Todos and Work tabs, search, a thread pane to answer and resolve, and Guidance, where the user edits, retires, restores, and pins guidance records. It builds from `ui/` with Vite into `dist/ui`, which the package ships. The page polls every 15 s, says so when the host is unreachable, and queues nothing.
 
 To work on it, run it against a local board with sample items. It needs no sudo and no host install:
 

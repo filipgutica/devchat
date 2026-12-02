@@ -46,7 +46,8 @@ function keptChannel(): ChannelPlace {
 /**
  * The app's navigation around its content. Wider screens show the sidebar. Phones show the app bar
  * (the view's name and search) on top and the bottom bar below the content: Needs you, the last
- * channel visited, and Channels, which opens the drawer that lists every channel.
+ * channel visited, and Channels, which opens the drawer that lists every view and channel. Guidance
+ * lives in the drawer, beside Needs you, not in the bottom bar: it is occasional upkeep, not triage.
  */
 export function AppNavigation({ view, repos, waiting, navigate, children }: NavigationProps) {
   const [query, setQuery] = useState(view.kind === 'search' ? view.q : '')
@@ -109,6 +110,7 @@ export function AppNavigation({ view, repos, waiting, navigate, children }: Navi
 
   const title = view.kind === 'channel' ? channelName(view.repo, repos)
     : view.kind === 'search' ? 'Search'
+    : view.kind === 'guidance' ? 'Guidance'
     : view.kind === 'not-found' ? 'Not found' : 'Needs you'
   const channelRoute = (repo: string | null): Route => ({
     view: { kind: 'channel', repo, tab: view.kind === 'channel' ? view.tab : 'todos', resolved: false },
@@ -119,6 +121,9 @@ export function AppNavigation({ view, repos, waiting, navigate, children }: Navi
       <nav className="navlist" aria-label="Views">
         <a href={routeHref({ view: { kind: 'needs-you' }, thread: null })} aria-current={view.kind === 'needs-you' ? 'page' : undefined}>
           Needs you{waiting > 0 && <span className="count">{waiting}</span>}
+        </a>
+        <a href={routeHref({ view: { kind: 'guidance', channel: null }, thread: null })} aria-current={view.kind === 'guidance' ? 'page' : undefined}>
+          Guidance
         </a>
       </nav>
       <nav className="navlist" aria-label="Channels">

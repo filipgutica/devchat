@@ -10,6 +10,7 @@ import { AuthorsInView } from './message.tsx'
 import { parseRoute, routeHref, type Route, type View } from './route.ts'
 import { T3Notice } from './t3-notice.tsx'
 import { ThreadPane } from './thread-pane.tsx'
+import { GuidanceView } from './guidance.tsx'
 import { ChannelView, NeedsYouView, NotFoundView, SearchView } from './views.tsx'
 
 /** The open page reads the board again this often (§12); nothing uses watchers. */
@@ -32,7 +33,7 @@ function undelivered(open: (Message | null | undefined)[], listed: (Message | nu
 }
 
 async function readList(view: View): Promise<ThreadSummary[] | null> {
-  if (view.kind === 'needs-you' || view.kind === 'not-found') return null
+  if (view.kind === 'needs-you' || view.kind === 'not-found' || view.kind === 'guidance') return null
   if (view.kind === 'channel') return readChannel(view)
   if (!view.q) return []
   return (await read<{ threads: ThreadSummary[] }>(`search?q=${encodeURIComponent(view.q)}`)).threads
@@ -58,8 +59,8 @@ function WrongHostText({ hosts }: { hosts: string[] }) {
 }
 
 /**
- * The devchat web UI (§12): Needs you, the channels with their Messages, Todos, and Work tabs, search, and the
- * thread pane. It polls every 15 s. When the host can't be reached it says so, keeps what it has
+ * The devchat web UI (§12): Needs you, the channels with their Messages, Todos, and Work tabs, search,
+ * Guidance (D3.2), and the thread pane. It polls every 15 s. When the host can't be reached it says so, keeps what it has
  * shown, and queues nothing.
  */
 export function App() {
@@ -240,6 +241,7 @@ export function App() {
                 {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
                 {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
                 {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
+                {view.kind === 'guidance' && <GuidanceView key={view.channel ?? ''} channel={view.channel} offline={offline} refreshed={loadedAt} onSaved={onSaved} />}
                 {view.kind === 'not-found' && <NotFoundView />}
               </main>
               {route.thread && (

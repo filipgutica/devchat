@@ -2173,3 +2173,362 @@ test.describe('the T3 connection notice, mode denied', () => {
     await expect(notice.getByRole('textbox')).toHaveCount(0)
   })
 })
+
+// The Guidance tab (D3.2), over the seed's guidance records.
+
+/** The live guidance roots in a channel, by their text. */
+async function guidance(host: UiHost, channel: string) {
+  const { threads } = await host.owner.threads({ channel, limit: 100 })
+  return new Map(threads.map(({ message }) => message).filter((message) => !message.deleted && message.re === null).map((message) => [message.text, message.labels]))
+}
+const guideList = (page: Page, name = 'Guidance in Global') => page.getByRole('list', { name, exact: true }).locator(':scope > li')
+const guideItem = (page: Page, text: string) => page.locator('.guide-record').filter({ has: page.getByText(text, { exact: true }) })
+
+test('Guidance opens from the sidebar and from the phone drawer; its picker lists Global and allowlisted repos only; an empty one says so', async ({ page, host }) => {
+  await host.seedGuidance()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await open(page, host, '#/needs-you')
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Guidance' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Guidance' })).toBeVisible()
+  await expect(guideList(page)).toHaveCount(4)
+  // Pinned first, then newest first; retired records below, replaced ones folded away.
+  await expect(guideList(page).first()).toContainText('Run the full test suite before you open a pull request.')
+  await expect(guideList(page, 'Retired guidance in Global')).toHaveCount(2)
+  await expect(page.getByRole('list', { name: 'Replaced guidance in Global' })).toBeHidden()
+  await page.getByText('Replaced by an edit · 1').click()
+  await expect(guideList(page, 'Replaced guidance in Global')).toContainText('Keep pull request descriptions under ten lines.')
+  const picker = page.getByRole('combobox', { name: 'Scope' })
+  await expect(picker.locator('option')).toHaveText(['Global', 'example/annoterm', 'example/devchat'])
+  await picker.selectOption('guide/gh/example/devchat')
+  await expect(page).toHaveURL(/#\/guidance\?channel=guide%2Fgh%2Fexample%2Fdevchat$/)
+  await expect(guideList(page, 'Guidance in example/devchat')).toHaveCount(2)
+  await picker.selectOption('guide/gh/example/annoterm')
+  await expect(page.getByText('No guidance in example/annoterm yet.')).toBeVisible()
+  // On a phone the drawer holds Guidance beside Needs you; the bottom bar keeps its three items.
+  await page.setViewportSize({ width: 375, height: 812 })
+  await open(page, host, '#/needs-you')
+  await expect(page.getByRole('navigation', { name: 'Switch view' }).locator(':scope > *')).toHaveCount(3)
+  await page.getByRole('button', { name: 'Channels', exact: true }).click()
+  await page.getByRole('dialog', { name: 'devchat' }).getByRole('link', { name: 'Guidance' }).click()
+  await expect(page.getByRole('dialog', { name: 'devchat' })).toBeHidden()
+  await expect(page.locator('.appbar h1')).toHaveText('Guidance')
+  await expect(guideList(page)).toHaveCount(4)
+})
+
+test('Edit saves the edited text as a new explicit record and keeps the old one as replaced; the 400 limit and [confirmed] keep Save off', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const old = 'Write the commit subject in the imperative mood.'
+  const next = 'Write the commit subject in the imperative mood, under 60 characters.'
+  await guideItem(page, old).getByRole('button', { name: 'Edit' }).click()
+  const field = page.getByRole('textbox', { name: 'Edit guidance' })
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue(old)
+  await expect(page.getByText(`${old.length} of 400 characters`)).toBeVisible()
+  const save = page.getByRole('button', { name: 'Save' })
+  await field.fill('a'.repeat(401))
+  await expect(field).toHaveAttribute('aria-invalid', 'true')
+  await expect(page.getByText('401 of 400 characters: shorten it by 1.')).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Over the 400-character limit' })).toBeAttached()
+  await expect(save).toBeDisabled()
+  await field.fill(`${next} [confirmed]`)
+  await expect(page.getByText('Guidance can’t hold the marker [confirmed]. Remove it to save.')).toBeVisible()
+  await expect(save).toBeDisabled()
+  const before = host.writes.length
+  await field.fill(next)
+  await save.click()
+  await expect(field).toBeHidden()
+  await expect(guideItem(page, next)).toContainText('Set by you')
+  await expect(page.locator(`#${await guideItem(page, next).locator('.guide-text').getAttribute('id')}`)).toBeFocused()
+  await expect(page.getByRole('status').filter({ hasText: 'Saved the edit as a new record' })).toBeAttached()
+  // The board: a new active explicit record, and the old one superseded by it.
+  const records = await guidance(host, 'guide/global')
+  const written = records.get(next)!
+  expect([written.state, written.origin, written.act]).toEqual(['active', 'explicit', '1'])
+  expect(written.rid).toMatch(/^g-[0-9a-f]{32}$/)
+  expect([records.get(old)!.state, records.get(old)!['superseded-by']]).toEqual(['superseded', written.rid])
+  // One write, which carried no label, `by`, or marker.
+  const sent = host.writes.slice(before).map((body) => JSON.parse(body) as Record<string, unknown>)
+  expect(sent).toHaveLength(1)
+  expect(Object.keys(sent[0]!).sort()).toEqual(['act', 'channel', 'kind', 'rid', 'target', 'text'])
+  await page.getByText('Replaced by an edit · 2').click()
+  await expect(guideList(page, 'Replaced guidance in Global').filter({ hasText: old })).toContainText('Replaced')
+})
+
+test('Retire moves a record to Retired and Undo restores it; Pin and Unpin keep act; each write is the board’s', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  await guideItem(page, text).getByRole('button', { name: 'Pin' }).click()
+  await expect(guideItem(page, text).getByText('Pinned')).toBeVisible()
+  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ pin: '1', act: '1', state: 'active' })
+  await guideItem(page, text).getByRole('button', { name: 'Unpin' }).click()
+  await expect(guideItem(page, text).getByRole('button', { name: 'Pin' })).toBeVisible()
+  expect((await guidance(host, 'guide/global')).get(text)?.pin).toBeUndefined()
+  await guideItem(page, text).getByRole('button', { name: 'Retire' }).click()
+  await expect(guideList(page, 'Retired guidance in Global').filter({ hasText: text })).toContainText('Retired')
+  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ state: 'withdrawn', act: '2' })
+  await guideItem(page, text).getByRole('button', { name: 'Undo' }).click()
+  await expect(guideList(page).filter({ hasText: text })).toBeVisible()
+  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ state: 'active', act: '3' })
+})
+
+test('A write the board finds stale reloads the record and says so; an open edit keeps its draft', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  await expect(guideItem(page, text)).toBeVisible()
+  // Every read of the page's first load has finished, so the records stay as read until a write.
+  await page.waitForLoadState('networkidle')
+  // Another device retires the record and restores it, after the page read it at act 1.
+  const id = (await host.owner.threads({ channel: 'guide/global', text, limit: 5 })).threads[0]!.message.id
+  await host.owner.label(id, { set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } })
+  await host.owner.label(id, { set: { state: 'active', act: '3' }, if: { state: 'withdrawn', act: '2' } })
+  await guideItem(page, text).getByRole('button', { name: 'Retire' }).click()
+  await expect(guideItem(page, text).locator('.alert')).toHaveText('Not saved: this guidance changed since it loaded. It now shows the current version.')
+  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ state: 'active', act: '3' })
+  // Now at act 3, the same Retire goes through.
+  await guideItem(page, text).getByRole('button', { name: 'Retire' }).click()
+  await expect(guideList(page, 'Retired guidance in Global').filter({ hasText: text })).toBeVisible()
+  // An edit begun before another write: Save is refused, the draft stays, and the record shows its new state.
+  const other = 'Run the full test suite before you open a pull request.'
+  await guideItem(page, other).getByRole('button', { name: 'Edit' }).click()
+  await page.getByRole('textbox', { name: 'Edit guidance' }).fill('Run the whole test suite before every pull request.')
+  const otherId = (await host.owner.threads({ channel: 'guide/global', text: other, limit: 5 })).threads[0]!.message.id
+  await host.owner.label(otherId, { set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } })
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(guideItem(page, other).locator('.alert')).toContainText('Not saved: this guidance changed since it loaded.')
+  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toHaveValue('Run the whole test suite before every pull request.')
+  await expect(guideItem(page, other).getByText('Retired', { exact: true })).toBeVisible()
+  expect([...(await guidance(host, 'guide/global')).keys()]).not.toContain('Run the whole test suite before every pull request.')
+})
+
+test('A failed guidance read shows why; a link to a channel devchat does not list offers Global', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance?channel=guide/gh/other/tools')
+  await expect(page.getByRole('alert')).toContainText("devchat doesn't list this guidance channel")
+  await page.getByRole('link', { name: 'Show Global guidance' }).click()
+  await expect(guideList(page)).toHaveCount(4)
+  await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"board unreachable"}' }))
+  await open(page, host, '#/guidance?channel=guide/gh/example/devchat')
+  await expect(page.getByRole('alert')).toContainText('devchat refused a read (500): board unreachable')
+})
+
+test('Guidance on a board with none yet says so', async ({ page, host }) => {
+  await open(page, host, '#/guidance')
+  await expect(page.getByText('No guidance in Global yet.')).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Scope' }).locator('option')).toHaveText(['Global'])
+})
+
+test('A stale answer that carries the replacement record leaves the draft on the edited record’s act', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
+  await page.getByRole('textbox', { name: 'Edit guidance' }).fill('Write the commit subject in the imperative mood, briefly.')
+  // The first save meets a replacement another writer changed: the answer carries that record, at act 7.
+  let first = true
+  await page.route('**/api/ui/posts', async (route) => {
+    if (!first) return route.continue()
+    first = false
+    const body = { error: 'changed', refused: 'stale', record: { id: '99', channel: 'guide/global', text: 'Another record.', labels: { rid: 'g-77777777777777777777777777777777', state: 'active', act: '7', subject: 'commit-messages', origin: 'explicit', created: '2026-12-01' }, createdAt: '2026-12-01T00:00:00.000Z' } }
+    await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify(body) })
+  })
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(guideItem(page, text).locator('.alert')).toContainText('changed since it loaded')
+  // Saved again, the edit still holds on the edited record's act 1, and goes through.
+  const before = host.writes.length
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  expect((JSON.parse(host.writes[before]!) as { act: string | null }).act).toBe('1')
+})
+
+test('While Save is in flight the edit field is read-only, so a keystroke then cannot be lost', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  const draft = 'Write the commit subject in the imperative mood, briefly.'
+  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
+  const field = page.getByRole('textbox', { name: 'Edit guidance' })
+  await field.fill(draft)
+  let release = () => {}
+  const held = new Promise<void>((done) => { release = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(field).toHaveAttribute('readonly', '')
+  await field.press('End')
+  await page.keyboard.type(' More.')
+  await expect(field).toHaveValue(draft)
+  release()
+  await expect(field).toBeHidden()
+  expect([...(await guidance(host, 'guide/global')).keys()]).toContain(draft)
+})
+
+test('While a Guidance save is in flight every other action waits, so its answer cannot close a draft opened since', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  const other = guideItem(page, 'Run the full test suite before you open a pull request.')
+  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
+  await page.getByRole('textbox', { name: 'Edit guidance' }).fill('Write the commit subject in the imperative mood, briefly.')
+  let release = () => {}
+  const held = new Promise<void>((done) => { release = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.getByRole('button', { name: 'Save' }).click()
+  for (const name of ['Edit', 'Retire', 'Unpin']) await expect(other.getByRole('button', { name })).toBeDisabled()
+  await expect(guideItem(page, 'Ask before running a database migration.').getByRole('button', { name: 'Undo' })).toBeDisabled()
+  release()
+  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  // Once the save answers, the other record's actions come back, and a draft opened there stays open.
+  await other.getByRole('button', { name: 'Edit' }).click()
+  await expect(other.getByRole('textbox', { name: 'Edit guidance' })).toHaveValue('Run the full test suite before you open a pull request.')
+})
+
+test('While a Guidance save is in flight, Cancel and Escape wait, so a save that fails keeps its draft', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  const draft = 'Use an imperative verb in the commit subject.'
+  const field = edited.getByRole('textbox', { name: 'Edit guidance' })
+  await field.fill(draft)
+  let fail = () => {}
+  const held = new Promise<void>((done) => { fail = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    await held
+    await route.abort()
+  })
+  await edited.getByRole('button', { name: 'Save' }).click()
+  await expect(edited.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  await field.press('Escape')
+  await expect(field).toBeVisible()
+  fail()
+  await expect(edited.getByRole('status').filter({ hasText: "Not saved: devchat can't be reached." })).toBeVisible()
+  await expect(field).toHaveValue(draft)
+  await expect(edited.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+})
+
+test('A Guidance save that never answers times out: the actions come back, and Save again sends the same request ID', async ({ page, host }) => {
+  await host.seedGuidance()
+  await page.clock.install()
+  await open(page, host, '#/guidance')
+  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
+  const other = guideItem(page, 'Run the full test suite before you open a pull request.')
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill('Use an imperative verb in the commit subject.')
+  let end = () => {}
+  const never = new Promise<void>((done) => { end = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    await never
+    await route.abort()
+  }, { times: 1 })
+  const first = page.waitForRequest('**/api/ui/posts')
+  await edited.getByRole('button', { name: 'Save' }).click()
+  const sent = (await first).postDataJSON() as { rid: string }
+  await expect(other.getByRole('button', { name: 'Edit' })).toBeDisabled()
+  await page.clock.runFor(30_000)
+  await expect(edited.getByRole('status').filter({ hasText: "Not saved: devchat didn't answer in time." })).toBeVisible()
+  await expect(other.getByRole('button', { name: 'Edit' })).toBeEnabled()
+  const again = page.waitForRequest('**/api/ui/posts')
+  await edited.getByRole('button', { name: 'Save' }).click()
+  expect(((await again).postDataJSON() as { rid: string }).rid).toBe(sent.rid)
+  await expect(edited.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  end()
+})
+
+test('An edit that saved only in part says so, closes its editor, shows both records, and keeps the draft to copy', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const text = 'Write the commit subject in the imperative mood.'
+  const draft = 'Use an imperative verb in the commit subject.'
+  const edited = guideItem(page, text)
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill(draft)
+  // The edit lands; another device retires its replacement before the app's read, which answers incomplete.
+  await page.route('**/api/ui/posts', async (route) => {
+    const landed = await route.fetch()
+    const { record } = await landed.json() as { record: { id: string; labels: Record<string, string> } }
+    const act = Number(record.labels.act)
+    await host.owner.label(record.id, { set: { state: 'withdrawn', act: String(act + 1) }, if: { state: 'active', act: String(act) } })
+    const now = (await host.owner.threads({ channel: 'guide/global', text, limit: 5 })).threads[0]!.message
+    await route.fulfill({ status: 409, json: { error: 'incomplete', refused: 'incomplete', record: { ...now, createdAt: now.createdAt } } })
+  }, { times: 1 })
+  await edited.getByRole('button', { name: 'Save' }).click()
+  const notice = edited.getByRole('status').filter({ hasText: 'Saved only in part: check both records below.' })
+  await expect(notice).toBeVisible()
+  await expect(notice).toContainText(`Your edit: “${draft}”`)
+  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  // Both records show as they are: the edited one under Replaced, opened for its notice; the replacement under Retired.
+  await expect(edited.getByText('Replaced', { exact: true })).toBeVisible()
+  await expect(guideItem(page, draft).getByText('Retired', { exact: true })).toBeVisible()
+})
+
+test('While a Guidance save is in flight, a script submitting the form sends no second request', async ({ page, host }) => {
+  await host.seedGuidance()
+  await open(page, host, '#/guidance')
+  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
+  await edited.getByRole('button', { name: 'Edit' }).click()
+  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill('Use an imperative verb in the commit subject.')
+  const sent: string[] = []
+  let release = () => {}
+  const held = new Promise<void>((done) => { release = done })
+  await page.route('**/api/ui/posts', async (route) => {
+    sent.push((route.request().postDataJSON() as { rid: string }).rid)
+    await held
+    await route.continue()
+  })
+  await edited.getByRole('button', { name: 'Save' }).click()
+  await expect.poll(() => sent.length).toBe(1)
+  await edited.locator('form.guide-edit').evaluate((form: HTMLFormElement) => form.requestSubmit())
+  // Give a second request time to reach the route before the first one answers.
+  await page.waitForTimeout(300)
+  release()
+  await expect(edited.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
+  expect(sent).toHaveLength(1)
+})
+
+test('A Guidance read that fails alone says so, and keeps the records it already showed', async ({ page, host }) => {
+  await host.seedGuidance()
+  await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))
+  await open(page, host, '#/guidance')
+  await expect(page.getByRole('alert')).toContainText("devchat can't be reached")
+  await expect(page.getByText('Loading…')).toBeHidden()
+  await page.unroute('**/api/ui/guide*')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(guideList(page)).toHaveCount(4)
+  await expect(page.getByRole('alert')).toBeHidden()
+  await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByRole('alert')).toContainText("devchat can't be reached")
+  await expect(guideList(page)).toHaveCount(4)
+})
+
+test('The scope picker fills the phone toolbar, and a record’s alert is as wide as its edit field', async ({ page, host }) => {
+  await host.seedGuidance()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await open(page, host, '#/guidance?channel=guide/gh/example/annoterm')
+  const picker = page.getByRole('combobox', { name: 'Scope' })
+  const toolbar = (await page.locator('.toolbar').boundingBox())!
+  const select = (await picker.boundingBox())!
+  // The select runs to the toolbar's end padding (16px), past its own content.
+  expect(toolbar.x + toolbar.width - (select.x + select.width)).toBeLessThanOrEqual(17)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await open(page, host, '#/guidance')
+  await page.waitForLoadState('networkidle')
+  const text = 'Write the commit subject in the imperative mood.'
+  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
+  const id = (await host.owner.threads({ channel: 'guide/global', text, limit: 5 })).threads[0]!.message.id
+  await host.owner.label(id, { set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } })
+  await host.owner.label(id, { set: { state: 'active', act: '3' }, if: { state: 'withdrawn', act: '2' } })
+  await page.getByRole('button', { name: 'Save' }).click()
+  const alert = guideItem(page, text).locator('.alert')
+  await expect(alert).toBeVisible()
+  const field = page.getByRole('textbox', { name: 'Edit guidance' })
+  expect((await alert.boundingBox())!.width).toBeCloseTo((await field.boundingBox())!.width, 0)
+})

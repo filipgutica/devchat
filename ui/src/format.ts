@@ -15,6 +15,12 @@ export function when(iso: string) {
   return `${day} ${clockFormat.format(date)}`
 }
 
+/** A calendar day, `YYYY-MM-DD`, as "20 Nov", read in local time so it never shifts a day. */
+export function calendarDay(day: string) {
+  const [year, month, date] = day.split('-').map(Number)
+  return dateFormat.format(new Date(year!, month! - 1, date!))
+}
+
 /** A day divider's label. */
 export function dayLabel(iso: string) {
   const date = new Date(iso)

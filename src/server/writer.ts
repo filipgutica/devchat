@@ -488,6 +488,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   return {
     pass: () => exclusive(runPass),
     writeUser: (write: UserPostWrite) => exclusive(() => writeUserPost(write)),
+    /** Runs another UI write, such as a guidance write, in the same queue, so it never interleaves with a pass or a post. */
+    serialize: <T>(task: () => Promise<T>) => exclusive(task),
     stats: () => ({ inboxSchedulesCanceled }),
   }
 }
