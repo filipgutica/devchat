@@ -98,6 +98,7 @@ The reads `GET /api/ui/needs-you`, `channels`, `threads?channel=todos|work|msg[&
 - `@filipgutica/devchat/fixtures/guard.json` contains cases with `name`, `text`, and two expectations: `general`, for the guard every new text passes (Field Guide's new-text patterns), and `workLane`, for the stricter work-lane guard of release 3, which also refuses URLs, file paths, code spans, and ticket keys. The fixture contains synthetic input.
 - `@filipgutica/devchat/fixtures/intents.json` contains `allowlist`, the `board` the cases start from (posts with `channel` or `parent`, client `id`, `text`, and `labels`), `commands`, the client command behind each intent kind, and `cases`. A case has `name`, `intent`, and one outcome: `post`, the canonical post (`channel`, `root` as the root's `rid` or null, `text`, `labels` without `digest`), with `rootLabels` when the root changes; `record`, a delivery record's labels after an ack; or `refused`, the reason.
 - `@filipgutica/devchat/fixtures/delivery.json` contains delivery IDs (`ids.valid`, `ids.invalid`), `records` (builder input and the record it gives), `envelope` (line 1 for an ID), and `verify` cases. A `verify` case has the `posts` to seed, the `delivery`, the caller's `thread` (null outside T3), this machine's `outbox` state for an ack (`none`, `queued`, `sent` and not decided by `applied`, or `refused`), `claimed` and `resume`, and the outcome: `exit`, the `reason` on exit 1, and on exit 0 the values `prints` names.
+- `@filipgutica/devchat/fixtures/guide.json` contains the guidance contract (see Guidance): `contract.minimum`, `fingerprints` (input, channel, scope string, fingerprint, `rid`), `capture` (a record and its first observation, text refusals, recapture refusals), `promotion`, `sources` (`src`, `counts`), `observations` (client IDs), `lifecycle` (`steps` on one record with `before`, `change`, and `after`, and `refused` steps), `lanes` (each lane request's field set and an example), `recordLabels`, and `bundles`, each with valid and invalid examples.
 - `@filipgutica/devchat/fixtures/fold.json` contains cases with `name`, `channel`, and ordered `steps`. Each step has a canonical `post` with `text` and Board `labels`. The first post is the root and later posts are replies to it. After each post, compare the full root label map against `rootLabels`. A key absent from that map must be unset.
 
 An agent note opens a thread and clears `ask` and `turn`. An agent question opens an ask and points `turn` at the question. With `block=1`, it sets `status=blocked`. A user reply sets `ask=answered` and points `turn` at the reply; it leaves `status` as it is, unless the thread is resolved. While that answer is pending, an agent note or question changes the root only when its `re` equals `turn`. A resolve also needs that reference while an answer is pending.
@@ -105,6 +106,62 @@ An agent note opens a thread and clears `ask` and `turn`. An agent question open
 A resolve clears `ask` and `turn` and sets `status` to `done` or `dropped`. The next note, question, or user reply reopens the thread before the app applies that post's state changes.
 
 A morning summary root (`kind=summary`) starts as `status=done`. The coordinator's queue on a user's message root with no `ask` sets `ask=answered`, points `turn` at the root, sets `dest` as the queue post has it, and reopens a `done` or `dropped` root, since the queued work is still to do; the pending guard skips a queue while `ask=answered`. A worker's note with `re` naming the root clears `ask` and leaves `dest`. A reaction the app accepted is stored as `kind=answer` and folds as a user reply; any other reaction is `kind=react` and changes no root label.
+
+## Guidance
+
+From release 3 a client posts and labels in `guide/*` itself, as the tailnet login; no app writes there. It does so only while `/devchat.json` reports `contract` 3 or more, and it queues a work-lane todo only then too. `@filipgutica/devchat/fixtures/guide.json` pins every rule below with examples, and `src/shared/guide.ts` is the code it is checked against.
+
+**Channels.** `guide/global`, and `guide/gh/<owner>/<repo>` for an allowlisted repo. A project channel's name is the repo lowercased, so the case of a remote URL never splits a scope.
+
+**Record.** A root whose client ID is its `rid` and whose text is the learning, at most 400 characters (code points). Labels:
+
+| Label | Value |
+| --- | --- |
+| `rid` | `g-` and the first 32 hex characters of the fingerprint for a capture; `ui-<uuid>` for a UI edit; a migrated record's `rid` as `migrate apply` gives it |
+| `state` | `candidate`, `active`, `superseded`, `withdrawn`, or `archived` |
+| `act` | A positive integer; unset reads as 0. A new active record has `act=1`; a candidate has none. |
+| `subject` | A lowercase slug, `[a-z0-9]+(-[a-z0-9]+)*`, at most 128 characters |
+| `origin` | `explicit` or `inferred` |
+| `generic` | `1`, or unset |
+| `created` | `YYYY-MM-DD` |
+| `linked` | Up to 16 distinct subject slugs, comma-separated |
+| `trigger.<event>` | `1`, with `<event>` a subject slug |
+| `superseded-by` | The `rid` of the record that replaced it |
+| `pin` | `1`, or unset |
+| `used.<machine>` | `YYYY-MM-DD`, the last day the machine showed it |
+| `mig.<n>` | The Field Guide ID (`guidance:v1:<64 hex>`) of the n-th migrated source |
+
+**Fingerprint.** Field Guide's formula: the SHA-256, in hex, of `JSON.stringify([1, <scope string>, <subject>, <normalized learning>])`. The scope string is `shared` for `guide/global`, and `project:remote:github.com/<owner>/<repo>`, lowercased, for a project channel. Normalizing applies NFC, lowercases, collapses whitespace to one space, trims, and strips trailing `.`, `!`, and `?`. Migration hashes an old record with the same scope string, its repo lowercased, so a migrated record and a fresh capture of the same learning get the same fingerprint.
+
+**Capture.** A capture is refused when its text is over 400 characters, holds the literal `[confirmed]`, is empty once normalized, or fails the strict `general` guard (`fixtures/guard.json`). When no record has its `rid`, it posts the root, then its first observation. When one does, it adds an observation and changes `state` only as promotion says. A record that is `withdrawn`, `superseded`, or `archived` stays so: the capture is refused, and the refusal names `devchat guide undo <rid>`.
+
+**Promotion,** in Field Guide's order: an active record stays active; an explicit capture is active at once, also when it refines or contradicts another; any other refine or contradict stays a candidate. An inferred project record turns active with 2 counted observations from distinct `src`; an inferred global record needs `generic` and counted observations from 2 distinct `ctx`. A counted observation is a `support` with `counts=1`.
+
+**Observation.** A reply under its record. Labels: `signal` (`support` or `miss`), `src`, `ctx` (the lowercase repo, or `work` from a work lane), and `counts`. `src` is the first 32 hex characters of the SHA-256 of `JSON.stringify([1, "devchat-src", <kind>, ...identity])`: for a harness session (the router's session key), kind `session` and identity `<harness>, <session id>`, with `counts=1`; with no session key, kind `manual` and identity the source label after NFC, trim, and lowercase, with `counts=0`. Its client ID is `obs-` and the first 32 hex characters of the SHA-256 of `JSON.stringify([1, <record rid>, <signal>, <src>])`, so one source counts once per record and signal, and a rerun replays. A miss has the fixed text `miss`.
+
+**Lifecycle.** Each step is one label write with Board's `if`, which holds on the labels the writer read; a write from a stale read answers 409 `label_conflict` and changes nothing.
+
+| Step | From `state` | `set` | `unset` | `if` |
+| --- | --- | --- | --- | --- |
+| Promote | `candidate` | `state=active`, `act=<act+1>` | | `state`, `act` as read (`null` when unset) |
+| Retire | `active`, `candidate` | `state=withdrawn`, `act=<act+1>` | | the same |
+| Undo | `withdrawn`, `superseded`, `archived` | `state=active`, `act=<act+1>` | `superseded-by` when set | the same |
+| Supersede | `active`, `candidate` | `state=superseded`, `superseded-by=<rid>`, `act=<act+1>` | | the same |
+| Pin, unpin | any | `pin=1` | `pin` | none: a pin grants nothing and leaves `act` |
+
+**Work lanes** (§5). From a non-allowlisted repo on a machine with lanes on, a client sends only these, with these fields and no others: a `guide/global` record with the labels `rid`, `state`, `act`, `subject`, `origin`, `generic`, `created`, `linked`, `trigger.<event>`; its observation with `ctx=work`; a `used.<machine>` label write; a miss reply; and a todo intent with `v`, `rid`, `kind`, `channel`, `text`, `by`, and `work: 1`. The client runs the work guard and the term list over every string it sends, `subject` and `linked` included.
+
+**Migration.** `migrate collect` writes one bundle per machine: `{schema: 1, machine, digest, records, index}` and nothing else. A record is `{id, fingerprint, scope, subject, text, state, origin, created, triggers, repo?}`: `id` and `fingerprint` as Field Guide stores them, `scope` `shared` or `project`, `repo` (lowercase `<owner>/<repo>`) exactly on a project record, and `text` the old learning, which may be over 400 characters until `migrate plan` rewrites or rejects it. `index` lists `{id, fingerprint}`. `digest` hashes the ID, fingerprint, and state of every record in the old store; the client computes and compares it.
+
+`devchat-host migrate` makes the three `sys` writes of §9 as the service account, each behind `sudo`:
+
+| Command | Does | Refuses (exit 1) |
+| --- | --- | --- |
+| `devchat-host migrate claim --plan <sha256>` | Sets `migrating=<sha256>` on the board marker, on the condition that `migrating` is unset. Exits 0 also when the marker already holds this hash, so an interrupted apply resumes. | Another hash holds the marker |
+| `devchat-host migrate sources --plan <sha256> --file <ids>` | Posts the root with client ID `migration` in `sys`, then one reply per line, with client ID `migration:<Field Guide ID>` and the ID as its text. A rerun replays every post and writes nothing new. | The marker does not hold this hash; any line is not a Field Guide ID (nothing is posted) |
+| `devchat-host migrate release --plan <sha256>` | Unsets `migrating`, on the condition that it holds this hash. Exits 0 when it is already unset. | Another hash holds the marker |
+
+The source list is one set for every plan: a reply names only a source ID, so a later plan that lists the same source replays its post. The tailnet login still only reads `sys`.
 
 ## Deliveries
 

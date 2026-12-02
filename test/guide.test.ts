@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { board } from '@vercel/board'
+import { z } from 'zod'
+import { setupBoard } from '../src/host/grants.ts'
+import { guardReason } from '../src/server/guard.ts'
+import {
+  captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
+  observationId, observationPost, observationSource, pinChange, promotedState, recaptureRefusal, type ObservationSource,
+} from '../src/shared/guide.ts'
+import {
+  guideChannel, guideRecordLabels, guideStates, intentSchema, migrationBundle, observationLabels, rid as ridSchema,
+} from '../src/shared/layout.ts'
+import { startBoardServer } from '../src/testing/index.ts'
+
+const read = (name: string): unknown => JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'))
+const labels = z.record(z.string(), z.string())
+const change = z.strictObject({ set: labels.optional(), unset: z.array(z.string()).optional(), if: z.record(z.string(), z.string().nullable()).optional() })
+const source: z.ZodType<ObservationSource> = z.union([
+  z.strictObject({ kind: z.literal('session'), harness: z.string(), sessionId: z.string() }),
+  z.strictObject({ kind: z.literal('manual'), label: z.string() }),
+])
+const post = z.strictObject({ channel: z.string().optional(), id: z.string(), text: z.string(), labels })
+const state = z.enum(guideStates)
+const lifecycleName = z.enum(['promote', 'retire', 'undo', 'supersede'])
+
+/** `fixtures/guide.json`, the guidance contract shared with filip-stack (docs/layout.md). */
+const fixture = z.strictObject({
+  contract: z.strictObject({ minimum: z.number(), note: z.string() }),
+  fingerprints: z.array(z.strictObject({
+    name: z.string(), repo: z.string().nullable(), subject: z.string(), text: z.string(),
+    channel: z.string(), scope: z.string(), fingerprint: z.string(), rid: z.string(),
+  })),
+  capture: z.strictObject({
+    record: z.strictObject({
+      input: z.strictObject({
+        channel: z.string(), subject: z.string(), text: z.string(), state: z.enum(['candidate', 'active']),
+        origin: z.enum(['explicit', 'inferred']), generic: z.boolean(), created: z.string(), triggers: z.array(z.string()),
+      }),
+      post,
+      observation: z.strictObject({
+        input: z.strictObject({ rid: z.string(), signal: z.literal('support'), text: z.string(), source, ctx: observationLabels.shape.ctx }),
+        post,
+      }),
+    }),
+    text: z.array(z.strictObject({ name: z.string(), text: z.string(), refused: z.string().nullable() })),
+    recapture: z.array(z.strictObject({ name: z.string(), existing: z.strictObject({ rid: z.string(), state }), refused: z.string().nullable() })),
+  }),
+  promotion: z.array(z.strictObject({
+    name: z.string(), current: z.enum(['candidate', 'active']).nullable(), explicit: z.boolean(),
+    relationship: z.enum(['reinforces', 'refines', 'contradicts']).nullable(), channel: z.string(), generic: z.boolean(),
+    observations: z.array(observationLabels), state: z.enum(['candidate', 'active']),
+  })),
+  sources: z.array(z.strictObject({ name: z.string(), source, src: z.string(), counts: z.enum(['0', '1']) })),
+  observations: z.array(z.strictObject({ name: z.string(), rid: z.string(), signal: z.enum(['support', 'miss']), src: z.string(), id: z.string() })),
+  lifecycle: z.strictObject({
+    steps: z.array(z.strictObject({
+      name: z.string(), transition: z.union([lifecycleName, z.enum(['pin', 'unpin'])]), replacement: z.string().optional(),
+      before: labels, change, after: labels,
+    })),
+    refused: z.array(z.strictObject({ name: z.string(), transition: lifecycleName, labels: z.strictObject({ state, act: z.string().optional() }) })),
+  }),
+  lanes: z.strictObject({
+    record: z.strictObject({ channel: z.literal('guide/global'), labels: z.array(z.string()), example: post }),
+    observation: z.strictObject({ labels: z.array(z.string()), ctx: z.literal('work'), example: post }),
+    used: z.strictObject({ label: z.literal('used.<machine>'), value: z.literal('YYYY-MM-DD'), example: change }),
+    miss: z.strictObject({ text: z.literal('miss'), labels: z.array(z.string()), example: post }),
+    todo: z.strictObject({ fields: z.array(z.string()), example: z.record(z.string(), z.unknown()) }),
+  }),
+  recordLabels: z.strictObject({
+    valid: z.array(z.strictObject({ name: z.string(), labels })),
+    invalid: z.array(z.strictObject({ name: z.string(), labels })),
+  }),
+  bundles: z.strictObject({
+    valid: z.array(z.strictObject({ name: z.string(), bundle: z.unknown() })),
+    invalid: z.array(z.strictObject({ name: z.string(), bundle: z.unknown() })),
+  }),
+}).parse(read('guide.json'))
+
+const applyChange = (before: Record<string, string>, { set = {}, unset = [] }: z.infer<typeof change>) =>
+  Object.fromEntries(Object.entries({ ...before, ...set }).filter(([key]) => !unset.includes(key)))
+
+for (const c of fixture.fingerprints) {
+  test(`guide.json fingerprint: ${c.name}`, () => {
+    assert.equal(guideChannelFor(c.repo ?? undefined), c.channel)
+    assert.ok(guideChannel.safeParse(c.channel).success, c.channel)
+    assert.equal(fingerprintScope(c.channel), c.scope)
+    assert.equal(guideFingerprint(c), c.fingerprint)
+    assert.equal(guideRid(c.fingerprint), c.rid)
+    // A rid is a Board client ID and a label value: the rid pattern, at most 196 characters, no `@`.
+    assert.ok(ridSchema.safeParse(c.rid).success && !c.rid.includes('@'), c.rid)
+  })
+}
+
+test('guide.json capture: the record root and its first observation', () => {
+  const { input, post: root, observation } = fixture.capture.record
+  assert.deepEqual(captureRecord(input), root)
+  assert.deepEqual(guideRecordLabels.parse(root.labels), root.labels)
+  assert.equal(root.id, guideRid(guideFingerprint(input)))
+  assert.deepEqual(observationPost(observation.input), observation.post)
+  assert.deepEqual(observationLabels.parse(observation.post.labels), observation.post.labels)
+})
+
+for (const c of fixture.capture.text) {
+  test(`guide.json capture text: ${c.name}`, () => assert.equal(captureTextRefusal(c.text, guardReason), c.refused))
+}
+
+for (const c of fixture.capture.recapture) {
+  test(`guide.json: ${c.name}`, () => {
+    assert.equal(recaptureRefusal(c.existing), c.refused)
+    if (c.refused !== null) assert.match(c.refused, new RegExp(`devchat guide undo ${c.existing.rid}$`))
+  })
+}
+
+for (const c of fixture.promotion) {
+  test(`guide.json promotion: ${c.name}`, () => assert.equal(promotedState(c), c.state))
+}
+
+for (const c of fixture.sources) {
+  test(`guide.json source: ${c.name}`, () => assert.deepEqual(observationSource(c.source), { src: c.src, counts: c.counts }))
+}
+
+for (const c of fixture.observations) {
+  test(`guide.json observation ID: ${c.name}`, () => assert.equal(observationId(c), c.id))
+}
+
+test('guide.json lifecycle: each label write is the one the code gives, and a refused step gives none', () => {
+  for (const step of fixture.lifecycle.steps) {
+    const before = guideRecordLabels.parse(step.before)
+    const expected = step.transition === 'pin' ? pinChange(true)
+      : step.transition === 'unpin' ? pinChange(false)
+        : step.transition === 'supersede' ? guideLifecycle.supersede(before, step.replacement ?? '')
+          : guideLifecycle[step.transition](before)
+    assert.deepEqual(step.change, expected, step.name)
+    assert.deepEqual(applyChange(step.before, step.change), step.after, step.name)
+    assert.deepEqual(guideRecordLabels.parse(step.after), step.after, step.name)
+  }
+  for (const { name, transition, labels: current } of fixture.lifecycle.refused) {
+    const result = transition === 'supersede' ? guideLifecycle.supersede(current, 'g-0') : guideLifecycle[transition](current)
+    assert.equal(result, null, name)
+  }
+})
+
+test('guide.json lifecycle on a real board, as the tailnet login: promote, retire, undo, and supersede each raise act, and a stale write changes nothing', async (t) => {
+  const server = await startBoardServer()
+  t.after(server.stop)
+  process.env.BOARD_URL = server.url
+  process.env.XDG_CONFIG_HOME = server.configHome
+  await setupBoard(board(), 'user@example.com', () => {})
+  const request = server.tailnet.request
+  const message = z.object({ message: z.object({ id: z.string(), labels: labels }) })
+  const { post: root, observation } = fixture.capture.record
+
+  const created = await request('/messages', { method: 'POST', body: { channel: root.channel, id: root.id, text: root.text, labels: root.labels } })
+  assert.equal(created.status, 201, created.body)
+  const { id } = message.parse(JSON.parse(created.body)).message
+  const labelsNow = async () => (await board().thread(id)).message.labels
+  // The observation's derived ID makes a repeat a replay: one reply, however often it is posted.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const reply = await request('/messages', { method: 'POST', body: { re: id, ...observation.post } })
+    assert.ok(reply.status === 200 || reply.status === 201, reply.body)
+  }
+  assert.equal((await board().thread(id)).replies.length, 1)
+
+  for (const step of fixture.lifecycle.steps) {
+    assert.deepEqual(await labelsNow(), step.before, step.name)
+    const write = await request(`/messages/${id}/labels`, { method: 'POST', body: step.change })
+    assert.equal(write.status, 200, `${step.name}: ${write.body}`)
+    assert.deepEqual(await labelsNow(), step.after, step.name)
+    if (step.change.if === undefined) {
+      assert.equal(step.after.act, step.before.act, `${step.name}: a pin leaves act`)
+      continue
+    }
+    assert.equal(Number(step.after.act), Number(step.before.act ?? '0') + 1, `${step.name}: act is raised by one`)
+    // The same write again holds on the state and act it read, which are gone: 409, nothing changes.
+    const stale = await request(`/messages/${id}/labels`, { method: 'POST', body: step.change })
+    assert.equal(stale.status, 409, `${step.name}: ${stale.body}`)
+    assert.match(stale.body, /label_conflict/)
+    assert.deepEqual(await labelsNow(), step.after, step.name)
+  }
+
+  // A project channel takes the same writes; its name is the lowercase repo.
+  const project = captureRecord({ ...fixture.capture.record.input, channel: guideChannelFor('Example/Project') })
+  const projectPost = await request('/messages', { method: 'POST', body: { channel: project.channel, id: project.id, text: project.text, labels: project.labels } })
+  assert.equal(projectPost.status, 201, projectPost.body)
+  const projectId = message.parse(JSON.parse(projectPost.body)).message.id
+  assert.equal((await board().thread(projectId)).message.channel, 'guide/gh/example/project')
+})
+
+test('guide.json lanes: each request holds only the fields the fixture names', async () => {
+  const { record, observation, used, miss, todo } = fixture.lanes
+  const named = (list: readonly string[], key: string) => list.includes(key) || list.some((pattern) => pattern.endsWith('<event>') && key.startsWith(pattern.slice(0, -'<event>'.length)))
+  assert.ok(guideChannel.safeParse(record.channel).success)
+  assert.equal(record.example.channel, record.channel)
+  guideRecordLabels.parse(record.example.labels)
+  for (const key of Object.keys(record.example.labels)) assert.ok(named(record.labels, key), key)
+  for (const example of [observation.example, miss.example]) {
+    assert.deepEqual(Object.keys(observationLabels.parse(example.labels)).sort(), [...observation.labels].sort())
+    assert.equal(example.labels.ctx, observation.ctx)
+  }
+  assert.deepEqual(miss.labels, observation.labels)
+  assert.equal(miss.example.text, miss.text)
+  assert.deepEqual(Object.keys(used.example.set ?? {}).map((key) => key.replace(/^used\.[^.]+$/, used.label)), [used.label])
+  assert.deepEqual(Object.keys(used.example).sort(), ['set'])
+  guideRecordLabels.parse({ ...record.example.labels, ...used.example.set })
+  // The work-lane todo is the intents.json case the app accepts, with exactly these fields.
+  assert.deepEqual(Object.keys(intentSchema.parse(todo.example)).sort(), [...todo.fields].sort())
+  const intents = z.object({ cases: z.array(z.object({ intent: z.record(z.string(), z.unknown()), refused: z.string().optional() })) }).parse(read('intents.json'))
+  const accepted = intents.cases.find(({ intent, refused }) => intent.work === 1 && refused === undefined)
+  assert.deepEqual(accepted?.intent, todo.example)
+})
+
+test('guide.json record labels and bundles: valid examples parse, invalid ones are refused', () => {
+  for (const { name, labels: valid } of fixture.recordLabels.valid) assert.deepEqual(guideRecordLabels.parse(valid), valid, name)
+  for (const { name, labels: invalid } of fixture.recordLabels.invalid) assert.equal(guideRecordLabels.safeParse(invalid).success, false, name)
+  for (const { name, bundle } of fixture.bundles.valid) assert.deepEqual(migrationBundle.parse(bundle), bundle, name)
+  for (const { name, bundle } of fixture.bundles.invalid) assert.equal(migrationBundle.safeParse(bundle).success, false, name)
+})
+
+test('guide.json contract: guidance writes need the contract the app reports', async () => {
+  const { appInfo } = await import('../src/host/verify.ts')
+  assert.equal(fixture.contract.minimum, 3)
+  // test/app.test.ts proves the app reports contract 3; devchat-host verify accepts it.
+  assert.equal(appInfo.shape.contract.safeParse(fixture.contract.minimum).success, true)
+})

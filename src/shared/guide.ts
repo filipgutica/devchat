@@ -1,0 +1,180 @@
+import { createHash } from 'node:crypto'
+import { guideTextMax, type GuideRecordLabels, type GuideState, type ObservationLabels } from './layout.ts'
+
+/**
+ * The guidance contract of release 3 (§2, §4, §6, §9) as code: how a capture names its record, when
+ * a record is active, and the label writes of each lifecycle step. Clients post and label in
+ * `guide/*` themselves; `fixtures/guide.json` pins every rule here, and filip-stack's tests run it.
+ */
+
+const sha256 = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+/** Field Guide's normalization of a learning before it is hashed. */
+export const normalizeLearning = (text: string) => text
+  .normalize('NFC')
+  .toLowerCase()
+  .replace(/\s+/gu, ' ')
+  .trim()
+  .replace(/[.!?]+$/u, '')
+
+/** The channel of a capture: `guide/global`, or the project channel of an allowlisted repo, lowercased. */
+export const guideChannelFor = (repo?: string) => (repo === undefined ? 'guide/global' : `guide/gh/${repo.toLowerCase()}`)
+
+/**
+ * Field Guide's scope string for a guidance channel: `shared` for `guide/global`, and
+ * `project:remote:github.com/<owner>/<repo>` for a project channel, lowercased, since a repo's
+ * identity compares without case. Migration hashes an old record with the same string.
+ */
+export function fingerprintScope(channel: string) {
+  if (channel === 'guide/global') return 'shared'
+  if (!channel.startsWith('guide/gh/')) throw new Error(`not a guidance channel: ${channel}`)
+  return `project:remote:github.com/${channel.slice('guide/gh/'.length).toLowerCase()}`
+}
+
+/** Field Guide's fingerprint formula, in hex: the same learning in the same scope and subject gets the same one. */
+export const guideFingerprint = ({ channel, subject, text }: { channel: string; subject: string; text: string }) =>
+  sha256([1, fingerprintScope(channel), subject, normalizeLearning(text)])
+
+/** A captured record's `rid` and client ID: `g-` and the first 32 hex characters of its fingerprint. */
+export const guideRid = (fingerprint: string) => `g-${fingerprint.slice(0, 32)}`
+
+/**
+ * Where an observation comes from: a harness session (the router's session key), which promotion
+ * counts once, or a manual source with no session key, which it never counts (Field Guide's manual pointer).
+ */
+export type ObservationSource =
+  | { kind: 'session'; harness: string; sessionId: string }
+  | { kind: 'manual'; label: string }
+
+/** `src` and `counts` of an observation. `src` hashes the source key, so no session ID reaches the board. */
+export function observationSource(source: ObservationSource): Pick<ObservationLabels, 'src' | 'counts'> {
+  const identity = source.kind === 'session'
+    ? [source.harness, source.sessionId]
+    : [source.label.normalize('NFC').trim().toLowerCase()]
+  return { src: sha256([1, 'devchat-src', source.kind, ...identity]).slice(0, 32), counts: source.kind === 'session' ? '1' : '0' }
+}
+
+/** An observation's client ID: one per record, signal, and source, so a source counts once and a rerun replays. */
+export const observationId = ({ rid, signal, src }: { rid: string } & Pick<ObservationLabels, 'signal' | 'src'>) =>
+  `obs-${sha256([1, rid, signal, src]).slice(0, 32)}`
+
+/** An observation reply under the record `rid`. A miss has the fixed text `miss` and no other words. */
+export function observationPost(input: { rid: string; source: ObservationSource; ctx: ObservationLabels['ctx'] }
+  & ({ signal: 'support'; text: string } | { signal: 'miss' })) {
+  const { src, counts } = observationSource(input.source)
+  return {
+    id: observationId({ rid: input.rid, signal: input.signal, src }),
+    text: input.signal === 'miss' ? 'miss' : input.text,
+    labels: { signal: input.signal, src, ctx: input.ctx, counts } satisfies ObservationLabels,
+  }
+}
+
+/**
+ * The state a capture gives its record, in Field Guide's order: an active record stays active; an
+ * explicit capture is active at once, a refine or contradict among them; any other refine or
+ * contradict stays a candidate. Otherwise an inferred project record needs 2 counted observations
+ * from distinct sources, and an inferred global one `generic` and counted observations from 2 `ctx`.
+ */
+export function promotedState({ current, explicit, relationship, channel, generic, observations }: {
+  current: 'candidate' | 'active' | null
+  explicit: boolean
+  relationship: 'reinforces' | 'refines' | 'contradicts' | null
+  channel: string
+  generic: boolean
+  observations: readonly ObservationLabels[]
+}): 'candidate' | 'active' {
+  if (current === 'active' || explicit) return 'active'
+  if (relationship === 'refines' || relationship === 'contradicts') return 'candidate'
+  const counted = observations.filter(({ signal, counts }) => signal === 'support' && counts === '1')
+  if (channel !== 'guide/global') return new Set(counted.map(({ src }) => src)).size >= 2 ? 'active' : 'candidate'
+  return generic && new Set(counted.map(({ ctx }) => ctx)).size >= 2 ? 'active' : 'candidate'
+}
+
+/**
+ * Why a capture's text is refused, or null: over 400 characters (code points), the reserved
+ * marker `[confirmed]` (§6), nothing left after normalization, or the strict `general` guard.
+ */
+export function captureTextRefusal(text: string, guard: (text: string) => string | null): string | null {
+  if ([...text].length > guideTextMax) return `over ${guideTextMax} characters`
+  if (text.includes('[confirmed]')) return 'holds the reserved marker [confirmed]'
+  if (normalizeLearning(text) === '') return 'no learning in the text'
+  return guard(text)
+}
+
+const retiredStates: ReadonlySet<GuideState> = new Set(['superseded', 'withdrawn', 'archived'])
+
+/**
+ * Why a capture whose `rid` names an existing record is refused, or null when it adds an
+ * observation instead. A retired record stays retired: a capture never undoes a user's or the
+ * nightly pass's retirement (§6), and the message names the command that does.
+ */
+export function recaptureRefusal({ rid, state }: { rid: string; state: GuideState }): string | null {
+  if (!retiredStates.has(state)) return null
+  return `${rid} is ${state}, and a capture does not restore it. To restore it: devchat guide undo ${rid}`
+}
+
+/** The root a capture posts, with client ID equal to its `rid`. `state` comes from `promotedState`. */
+export function captureRecord({ channel, subject, text, state, origin, generic, created, linked = [], triggers = [] }: {
+  channel: string
+  subject: string
+  text: string
+  state: 'candidate' | 'active'
+  origin: 'explicit' | 'inferred'
+  generic: boolean
+  created: string
+  linked?: readonly string[]
+  triggers?: readonly string[]
+}) {
+  const rid = guideRid(guideFingerprint({ channel, subject, text }))
+  const labels: GuideRecordLabels = {
+    rid,
+    state,
+    ...(state === 'active' ? { act: '1' } : {}),
+    subject,
+    origin,
+    ...(generic ? { generic: '1' } : {}),
+    created,
+    ...(linked.length > 0 ? { linked: linked.join(',') } : {}),
+    ...Object.fromEntries(triggers.map((event) => [`trigger.${event}`, '1'])),
+  }
+  return { channel, id: rid, text, labels }
+}
+
+/**
+ * A Board label write. `if` holds the labels as the writer read them, a value or null for unset,
+ * so a write from a stale read answers 409 `label_conflict` and changes nothing.
+ */
+export type GuideLabelChange = { set?: Record<string, string>; unset?: string[]; if?: Record<string, string | null> }
+
+type LifecycleLabels = { state: GuideState; act?: string | undefined; 'superseded-by'?: string | undefined }
+
+/** Each lifecycle write raises `act` by one, from the value it read, and holds on `state` and `act` (§6, §7). */
+function lifecycleWrite(labels: LifecycleLabels, set: Record<string, string>, unset: string[] = []): GuideLabelChange {
+  return {
+    set: { ...set, act: String(Number(labels.act ?? '0') + 1) },
+    ...(unset.length > 0 ? { unset } : {}),
+    if: { state: labels.state, act: labels.act ?? null },
+  }
+}
+
+/**
+ * The label write of each lifecycle step, or null when the record's state does not allow it.
+ * - `promote`: candidate to active.
+ * - `retire`: active or candidate to withdrawn.
+ * - `undo`: a retired record (superseded, withdrawn, archived) back to active, without `superseded-by`.
+ * - `supersede`: active or candidate to superseded, with `superseded-by` naming the replacement.
+ */
+export const guideLifecycle = {
+  promote: (labels: LifecycleLabels) => (labels.state === 'candidate' ? lifecycleWrite(labels, { state: 'active' }) : null),
+  retire: (labels: LifecycleLabels) =>
+    (labels.state === 'active' || labels.state === 'candidate' ? lifecycleWrite(labels, { state: 'withdrawn' }) : null),
+  undo: (labels: LifecycleLabels) => (retiredStates.has(labels.state)
+    ? lifecycleWrite(labels, { state: 'active' }, labels['superseded-by'] === undefined ? [] : ['superseded-by'])
+    : null),
+  supersede: (labels: LifecycleLabels, replacement: string) => (labels.state === 'active' || labels.state === 'candidate'
+    ? lifecycleWrite(labels, { state: 'superseded', 'superseded-by': replacement })
+    : null),
+} as const
+
+/** A pin or unpin: no `act` change and no condition, since a pin grants nothing (§6). */
+export const pinChange = (pin: boolean): GuideLabelChange => (pin ? { set: { pin: '1' } } : { unset: ['pin'] })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isGithubRepo } from './github.ts'
 
 export const channels = {
   inbox: 'inbox',
@@ -189,6 +190,102 @@ export const intentSchema = z.discriminatedUnion('kind', [
 ])
 
 export type Intent = z.infer<typeof intentSchema>
+
+// Release 3: guidance on the board (§2, §6, §9). Clients post and label in `guide/*` themselves,
+// only under `contract` 3; `fixtures/guide.json` pins every shape below with examples.
+
+/** A guidance record's lifecycle states, Field Guide's five (§2). */
+export const guideStates = ['candidate', 'active', 'superseded', 'withdrawn', 'archived'] as const
+export type GuideState = typeof guideStates[number]
+/** The longest learning a guidance record holds (§2). */
+export const guideTextMax = 400
+/** A Field Guide guidance ID: `mig.<n>` labels and the migration source list name records by it (§9). */
+export const fieldGuideId = z.string().regex(/^guidance:v1:[0-9a-f]{64}$/, 'A Field Guide ID is guidance:v1:<64 hex>')
+/** A subject key, Field Guide's portable slug. The hook renders it, so it holds no markup (§6). */
+export const subjectKey = z.string().max(128).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'A subject is a lowercase slug')
+const day = z.string().refine(isCalendarDate, 'A date is YYYY-MM-DD')
+const counter = z.string().regex(/^[1-9][0-9]{0,8}$/, 'act is a positive integer')
+/** An allowlisted repo as guidance names it: GitHub's `<owner>/<repo>`, lowercased, so its case never splits a scope. */
+const guideRepo = z.string().refine((repo) => isGithubRepo(repo) && repo === repo.toLowerCase(), 'A guidance repo is a lowercase <owner>/<repo>')
+/** `guide/global`, or `guide/gh/<owner>/<repo>` with the repo lowercased. */
+export const guideChannel = z.union([
+  z.literal('guide/global'),
+  z.string().refine((channel) => channel.startsWith('guide/gh/') && guideRepo.safeParse(channel.slice('guide/gh/'.length)).success,
+    'A project guidance channel is guide/gh/<owner>/<repo>, lowercased'),
+])
+
+/** The labels with a key prefix, and the value each takes. */
+const guidePrefixedLabels = [
+  { prefix: 'trigger.', key: subjectKey, value: z.literal('1') },
+  { prefix: 'used.', key: labelValue, value: day },
+  { prefix: 'mig.', key: z.string().regex(/^[1-9][0-9]{0,3}$/), value: fieldGuideId },
+] as const
+const guideRecordFixedLabels = {
+  rid,
+  state: z.enum(guideStates),
+  // Unset reads as 0; every write that sets `state=active`, and every later lifecycle write, raises it by one (§2, §6).
+  act: counter.optional(),
+  subject: subjectKey,
+  origin: z.enum(['explicit', 'inferred']),
+  generic: z.literal('1').optional(),
+  created: day,
+  // Linked subject keys, comma-separated, as Field Guide's linkedSubjects (at most 16).
+  linked: z.string().refine((value) => {
+    const subjects = value.split(',')
+    return subjects.length <= 16 && new Set(subjects).size === subjects.length && subjects.every((subject) => subjectKey.safeParse(subject).success)
+  }, 'linked is up to 16 distinct subject keys, comma-separated').optional(),
+  'superseded-by': rid.optional(),
+  pin: z.literal('1').optional(),
+}
+/** A guidance record root's labels (§2): the fixed keys above, plus `trigger.<event>`, `used.<machine>`, and `mig.<n>`. */
+export const guideRecordLabels = z.looseObject(guideRecordFixedLabels).superRefine((labels, context) => {
+  for (const [key, value] of Object.entries(labels)) {
+    if (Object.hasOwn(guideRecordFixedLabels, key)) continue
+    const prefixed = guidePrefixedLabels.find(({ prefix }) => key.startsWith(prefix))
+    if (!prefixed || !prefixed.key.safeParse(key.slice(prefixed.prefix.length)).success || !prefixed.value.safeParse(value).success) {
+      context.addIssue({ code: 'custom', path: [key], message: `${key} is not a guidance label` })
+    }
+  }
+})
+export type GuideRecordLabels = z.infer<typeof guideRecordLabels>
+
+/**
+ * An observation's labels (§2, §4): `src`, the hash of its source key; `ctx`, the lowercase repo it
+ * came from or `work` from a work lane; `counts=1` when promotion counts it (a session key), else 0.
+ */
+export const observationLabels = z.strictObject({
+  signal: z.enum(['support', 'miss']),
+  src: z.string().regex(/^[0-9a-f]{32}$/, 'src is 32 lowercase hex characters'),
+  ctx: z.union([z.literal('work'), guideRepo]),
+  counts: z.enum(['0', '1']),
+})
+export type ObservationLabels = z.infer<typeof observationLabels>
+
+/**
+ * One machine's migration bundle (§9), a copy of its old Field Guide store, and nothing else. A
+ * record's `text` is the old learning, which may be over 400 characters: `migrate plan` rewrites or
+ * rejects those. `digest` hashes the ID, fingerprint, and state of every record in the old store,
+ * bundled or not; the client computes and compares it.
+ */
+export const migrationBundle = z.strictObject({
+  schema: z.literal(1),
+  machine: labelValue,
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+  records: z.array(z.strictObject({
+    id: fieldGuideId,
+    fingerprint: z.string().regex(/^fingerprint:v1:[0-9a-f]{64}$/),
+    scope: z.enum(['shared', 'project']),
+    subject: subjectKey,
+    text: z.string().min(1).max(4096),
+    state: z.enum(guideStates),
+    origin: z.enum(['explicit', 'inferred']),
+    created: day,
+    triggers: z.array(subjectKey),
+    repo: guideRepo.optional(),
+  }).refine((record) => (record.scope === 'project') === (record.repo !== undefined), 'A project record names its repo; a shared one does not')),
+  index: z.array(z.strictObject({ id: fieldGuideId, fingerprint: z.string().regex(/^fingerprint:v1:[0-9a-f]{64}$/) })),
+})
+export type MigrationBundle = z.infer<typeof migrationBundle>
 
 /**
  * A write the user makes in the web UI, as the UI route takes it (§12). The browser makes the
