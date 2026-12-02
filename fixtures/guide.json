@@ -2058,6 +2058,20 @@
         }
       },
       {
+        "name": "a record a UI edit wrote, with its request ID",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "active",
+          "subject": "pr-review",
+          "origin": "explicit",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "act": "1",
+          "edit": "ui-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
         "name": "linked at Board's 256-character value limit",
         "labels": {
           "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
@@ -2172,6 +2186,19 @@
           "generic": "1",
           "created": "2026-12-01",
           "trigger.pre-commit": "1"
+        }
+      },
+      {
+        "name": "an edit label that is not a UI request ID",
+        "labels": {
+          "rid": "g-505de6d1b61f42bf7571e0ab1465a99c",
+          "state": "candidate",
+          "subject": "pr-review",
+          "origin": "inferred",
+          "generic": "1",
+          "created": "2026-12-01",
+          "trigger.pre-commit": "1",
+          "edit": "g-0123"
         }
       },
       {
