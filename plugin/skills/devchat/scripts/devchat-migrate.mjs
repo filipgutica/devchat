@@ -7,7 +7,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { captureTextRefusal, globalChannel, guideRepoRefusal, isDay, isGithubRepo, isLabelValue, isSubject, maxGuideText, migratedRid, recordLabels } from './devchat-guide.mjs'
+import {
+  captureTextRefusal, globalChannel, guideRepoRefusal, isDay, isGithubRepo, isGuideChannel, isGuideRecordLabels, isLabelValue, isSubject, maxGuideText, migratedRid, recordLabels,
+} from './devchat-guide.mjs'
 import { laneTextRefusal } from './devchat-lanes.mjs'
 
 const hex = (text) => createHash('sha256').update(text).digest('hex')
@@ -69,18 +71,38 @@ export const bundleProblem = (bundle) => {
 // The strings of a record that a guard reads: its text, subject, and triggers.
 const textStrings = ({ text, subject, triggers }) => [text, subject, ...triggers]
 
+const isAllowlisted = ({ channel, allowlist }) => channel === globalChannel || allowlist.some((owner) => owner.toLowerCase() === channel.split('/')[2])
+
+// The labels a record would post with, `mig.1` included, as a late apply posts it.
+const postedLabels = (record) => ({
+  ...recordLabels({ rid: migratedRid(record).rid, subject: record.subject, state: record.state, origin: record.origin, created: record.created, triggers: record.triggers }),
+  'mig.1': record.id,
+})
+
+// The host's checks of a valid bundle's records, in order: each returns the first record it refuses.
+const hostRecordChecks = [
+  [(record, index, records) => records.findIndex(({ id }) => id === record.id) !== index, 'appears more than once in the bundle'],
+  [(record, index, records, { guardReason }) => textStrings(record).some((text) => guardReason(text) !== null), 'holds text the guard refuses'],
+  [(record) => migratedRid(record).channel === undefined, 'is for a repo with no board channel'],
+  [(record, index, records, { allowlist }) => !isAllowlisted({ channel: migratedRid(record).channel, allowlist }), "is for a repo whose owner is not on this machine's allowlist"],
+  [(record) => !isGuideRecordLabels(postedLabels(record)), 'would carry labels a guidance record cannot, such as a trigger key over 64 characters'],
+]
+
 /**
  * Why a bundle the user copied to the host cannot be planned, or null: not the bundle shape, a
- * text, subject, or trigger the host's guard refuses, or a project repo with no board channel. A
- * refused record is named by its ID.
+ * machine name the host's guard refuses, an ID twice, a text, subject, or trigger the guard
+ * refuses, a project repo with no board channel or whose owner is not on `allowlist`, or labels
+ * the record could not post with. A refused record is named by its ID.
  */
-export const hostBundleProblem = ({ bundle, guardReason }) => {
+export const hostBundleProblem = ({ bundle, guardReason, allowlist }) => {
   const shape = bundleProblem(bundle)
   if (shape) return shape
-  const refused = bundle.records.find((record) => textStrings(record).some((text) => guardReason(text) !== null))
-  if (refused) return `record ${refused.id} holds text the guard refuses`
-  const local = bundle.records.find((record) => migratedRid(record).channel === undefined)
-  return local ? `record ${local.id} is for a repo with no board channel` : null
+  if (guardReason(bundle.machine) !== null) return 'its machine name holds text the guard refuses'
+  for (const [refuses, reason] of hostRecordChecks) {
+    const refused = bundle.records.find((record, index) => refuses(record, index, bundle.records, { guardReason, allowlist }))
+    if (refused) return `record ${refused.id} ${reason}`
+  }
+  return null
 }
 
 // Field Guide's store: the JSON block after the last marker in `memory.md` (Field Guide's canonical
@@ -197,27 +219,35 @@ const projectPlace = ({ identity, allowlisted }) => {
 export const personalPlace = ({ record, allowlisted, guardReason }) => {
   const place = record.scope === 'project' ? projectPlace({ identity: record.identity, allowlisted }) : {}
   if (place.held) return place
-  if (record.text.length > maxBundleText) return { held: 'too-long' }
+  if (isTooLong(record)) return { held: 'too-long' }
   return textStrings(record).some((text) => guardReason(text) !== null) ? { held: 'guard' } : place
 }
 
 const indexKey = ({ id, fingerprint }) => `${id} ${fingerprint}`
 
+/** Whether the host's bundle index holds a record, by its ID and fingerprint: the first collect's index. */
+export const inHostIndex = (index) => {
+  const held = new Set(index.map(indexKey))
+  return (record) => held.has(indexKey(record))
+}
+
 /**
  * The work path's first two steps (plan §4) over this machine's shared records: `indexed`, those
- * whose ID and fingerprint the host's bundle index holds, and `candidates`, every other one that
- * passes the guard, the work guard, and the term list over its text, subject, and triggers. With
- * no usable term list (`terms` null) no record is a candidate. Project records stay here.
+ * the host already holds (`onHost`), and `candidates`, every other one that passes the guard, the
+ * work guard, and the term list over its text, subject, and triggers. With no usable term list
+ * (`terms` null) no record is a candidate. Project records stay here.
  */
-export const workCandidates = ({ records, index, terms, guardReason }) => {
-  const onHost = new Set(index.map(indexKey))
+export const workCandidates = ({ records, onHost, terms, guardReason }) => {
   const shared = records.filter((record) => record.scope === 'shared')
-  const passes = (record) => terms !== null && record.text.length <= maxBundleText && laneTextRefusal({ strings: textStrings(record), terms, guardReason }) === null
+  const passes = (record) => terms !== null && !isTooLong(record) && laneTextRefusal({ strings: textStrings(record), terms, guardReason }) === null
   return {
-    indexed: shared.filter((record) => onHost.has(indexKey(record))),
-    candidates: shared.filter((record) => !onHost.has(indexKey(record)) && passes(record)),
+    indexed: shared.filter((record) => onHost(record) && !isTooLong(record)),
+    candidates: shared.filter((record) => !onHost(record) && passes(record)),
   }
 }
+
+/** Whether a record's text is too long for a bundle: it stays on its machine as `held:too-long`. */
+export const isTooLong = (record) => record.text.length > maxBundleText
 
 /**
  * The work path's last step: the records whose every string passes the guard, the work guard, and
@@ -483,6 +513,7 @@ export const resolvePlan = ({ plan, items }) => {
 // against the guard. A refusal names the line and the rule, never the text.
 const resolvedProblem = ({ records, guardReason }) => {
   for (const { line, text, labels } of records) {
+    if (!isGuideRecordLabels(labels)) return `line ${line}: the record would carry labels a guidance record cannot, such as a trigger key over 64 characters`
     const textReason = captureTextRefusal(text, guardReason)
     if (textReason) return `line ${line}: the record is refused: ${textReason}`
     const subjectReason = guardReason(labels.subject)
@@ -565,3 +596,146 @@ export const previewLines = ({ plan, resolved, frozen, caps, show }) => [
   `source list: ${frozen.list.length} ID(s), digest ${sourceListDigest(frozen.list)}`,
   `plan ${frozen.hash}`,
 ]
+
+// Apply (R3.4b). The board is read live, as `board` here: `records`, every guidance root of every
+// state (`{channel, rid, labels}`), and `listed`, the source list's IDs.
+
+/**
+ * What the board already holds of the migration, as a late plan and a work machine's late collect
+ * read it: `mapped`, every Field Guide ID in a `mig.<n>` label; `listed`, the source list; and
+ * `standing`, each record's channel and rid.
+ */
+export const boardIndexOf = ({ records, listed }) => ({
+  mapped: new Set(records.flatMap(({ labels }) => Object.entries(labels).filter(([key]) => key.startsWith('mig.')).map(([, id]) => id))),
+  listed: new Set(listed),
+  standing: new Set(records.map(({ channel, rid }) => `${channel} ${rid}`)),
+})
+
+/** Whether the board already holds a shared record of this machine, for a work machine's late collect. */
+export const onBoard = (index) => (record) => index.mapped.has(record.id) || index.listed.has(record.id)
+  || index.standing.has(`${globalChannel} ${migratedRid({ scope: 'shared', subject: record.subject, text: record.text }).rid}`)
+
+/** H of a late plan: the SHA-256 of `[1, "late", <SHA-256 of the bundle file>]`. */
+export const lateHash = (bundleText) => hex(JSON.stringify([1, 'late', hex(bundleText)]))
+
+const planKeys = ['schema', 'kind', 'hash', 'bundles', 'outputs', 'records', 'list']
+const frozenRecordKeys = ['line', 'channel', 'rid', 'text', 'labels']
+
+// The checks of a frozen record after its shape, in order. Each refusal names the record's line.
+const frozenRecordChecks = [
+  [({ record, allowlist }) => isAllowlisted({ channel: record.channel, allowlist }), "is for a channel whose owner is not on this machine's allowlist"],
+  [({ record }) => isGuideRecordLabels(record.labels) && record.labels.rid === record.rid && typeof record.text === 'string', "carries labels that are not a guidance record's"],
+  [({ record: { labels } }) => ['active', 'candidate'].includes(labels.state) && (labels.state === 'active' ? labels.act === '1' : labels.act === undefined), 'is not a new active or candidate record'],
+  [({ record, guardReason }) => !captureTextRefusal(record.text, guardReason) && [record.labels.subject, ...Object.keys(record.labels).filter((key) => key.startsWith('trigger.')).map((key) => key.slice('trigger.'.length))].every((slug) => guardReason(slug) === null), 'holds text a capture refuses'],
+]
+
+// Why a frozen record cannot be posted, or null: its shape, its channel, its labels and state, or
+// its text, subject, or a trigger.
+const frozenRecordProblem = ({ record, guardReason, allowlist }) => {
+  if (!hasExactly(record, frozenRecordKeys) || !Number.isSafeInteger(record.line) || !isGuideChannel(record.channel)) return 'holds a record that is not the frozen shape'
+  const failed = frozenRecordChecks.find(([passes]) => !passes({ record, guardReason, allowlist }))
+  return failed ? `holds a record that ${failed[1]} (line ${record.line})` : null
+}
+
+const normalPlanProblem = ({ frozen, guardReason, allowlist }) => {
+  if (!hasExactly(frozen, planKeys) || !Array.isArray(frozen.records) || !Array.isArray(frozen.list) || !frozen.list.every((id) => matches(fieldGuideIdPattern, id))) return 'is not a frozen plan'
+  if (planHash(frozen) !== frozen.hash) return 'does not hash to its plan hash: it changed after plan --from'
+  return frozen.records.map((record) => frozenRecordProblem({ record, guardReason, allowlist })).find(Boolean) ?? collisionProblem(frozen.records)
+}
+
+const latePlanProblem = ({ frozen, guardReason, allowlist }) => {
+  if (!hasExactly(frozen, ['schema', 'kind', 'hash', 'bundle']) || typeof frozen.bundle !== 'string') return 'is not a frozen late plan'
+  if (lateHash(frozen.bundle) !== frozen.hash) return 'does not hash to its plan hash: it changed after plan --late'
+  let bundle
+  try {
+    bundle = JSON.parse(frozen.bundle)
+  } catch {
+    return 'holds a bundle that is not JSON'
+  }
+  return hostBundleProblem({ bundle, guardReason, allowlist })
+}
+
+/**
+ * Why a frozen plan file cannot be applied as `hash`, or null: its kind, its shape, a hash that
+ * does not recompute, or a record that the client would refuse; for a normal plan also two records
+ * with one rid (guide.json `migration.collisions`), checked again before the claim.
+ */
+export const frozenPlanProblem = ({ frozen, hash, guardReason, allowlist }) => {
+  if (!isPlainObject(frozen) || frozen.schema !== 1 || frozen.hash !== hash) return 'is not the frozen plan of this hash'
+  if (frozen.kind === 'late') return latePlanProblem({ frozen, guardReason, allowlist })
+  return frozen.kind === 'plan' ? normalPlanProblem({ frozen, guardReason, allowlist }) : 'is not a frozen plan'
+}
+
+/**
+ * The channels and states over their caps once the board's records and the plan's are counted,
+ * for each channel and state the plan adds a record to. A plan record whose rid already stands
+ * counts once and adds nothing, so a resumed apply does not count its own posts twice.
+ */
+export const capOverflows = ({ records, board, caps }) => {
+  const standing = new Set(board.records.map(({ channel, rid }) => `${channel} ${rid}`))
+  const added = records.filter(({ channel, rid }) => !standing.has(`${channel} ${rid}`)).map(({ channel, labels }) => ({ channel, state: labels.state }))
+  const entries = [...board.records.map(({ channel, labels }) => ({ channel, state: labels.state })), ...added]
+  const touched = new Set(added.map(({ channel, state }) => `${channel} ${state}`))
+  return capCounts({ entries, caps }).filter(({ channel, state, over }) => over && touched.has(`${channel} ${state}`))
+}
+
+/**
+ * The plan records whose rid already stands on the board without every Field Guide ID the record
+ * maps (`mig.<n>`): adopting that record would leave those sources unmapped.
+ */
+export const unmappedStanding = ({ records, board }) => {
+  const standing = new Map(board.records.map((record) => [`${record.channel} ${record.rid}`, record]))
+  return records.filter((record) => {
+    const held = standing.get(`${record.channel} ${record.rid}`)
+    return held !== undefined && !carriesSources({ held, record })
+  })
+}
+
+/** Whether the standing record `held` maps every Field Guide ID that `record` maps. */
+export const carriesSources = ({ held, record }) => {
+  const mapped = new Set(Object.entries(held.labels).filter(([key]) => key.startsWith('mig.')).map(([, id]) => id))
+  return Object.entries(record.labels).filter(([key]) => key.startsWith('mig.')).every(([, id]) => mapped.has(id))
+}
+
+const countOf = ({ counts, channel, state }) => counts.get(`${channel} ${state}`) ?? 0
+
+// The rows of the late table (plan §1), in order: the first whose test holds decides the record.
+// A row with `list` adds the record to the plan's source list; `post` posts it.
+const lateRows = [
+  { test: ({ record, index }) => index.mapped.has(record.id), outcome: 'mapped' },
+  { test: ({ record }) => isRetired(record.state), outcome: 'listed', list: true },
+  { test: ({ record, index }) => index.listed.has(record.id), outcome: 'retired' },
+  { test: ({ planned, index }) => index.standing.has(`${planned.channel} ${planned.rid}`), outcome: 'same learning' },
+  { test: ({ record }) => record.text.length > maxGuideText, outcome: 'over 400' },
+  { test: ({ record, guardReason }) => captureTextRefusal(record.text, guardReason) !== null, outcome: 'refused' },
+  { test: ({ record, planned, counts, caps }) => countOf({ counts, channel: planned.channel, state: record.state }) >= caps[planned.channel === globalChannel ? 'global' : 'project'][record.state], outcome: 'at its cap' },
+  { test: () => true, outcome: 'posted', post: true },
+]
+
+/**
+ * Resolves a late bundle against the board as it is under the claim (plan §1, late bundle): each
+ * record, in ID order, is mapped, listed, skipped as retired or as the same learning, kept on its
+ * machine (over 400, refused, or at its cap), or posted with `mig.1=<id>`. The source list is the
+ * retired records not mapped, so a rerun lists the same IDs. Returns `{records, list, outcomes}`.
+ */
+export const resolveLate = ({ bundle, board, caps, guardReason }) => {
+  const index = boardIndexOf(board)
+  const counts = new Map()
+  for (const { channel, labels } of board.records) counts.set(`${channel} ${labels.state}`, countOf({ counts, channel, state: labels.state }) + 1)
+  const records = []
+  const list = []
+  const outcomes = []
+  for (const [position, record] of [...bundle.records].sort(byId).entries()) {
+    const planned = migratedRid(record)
+    const row = lateRows.find(({ test }) => test({ record, planned, index, counts, caps, guardReason }))
+    outcomes.push({ id: record.id, outcome: row.outcome })
+    if (row.list) list.push(record.id)
+    if (!row.post) continue
+    const labels = { ...recordLabels({ rid: planned.rid, subject: record.subject, state: record.state, origin: record.origin, created: record.created, triggers: record.triggers }), 'mig.1': record.id }
+    records.push({ line: position + 1, channel: planned.channel, rid: planned.rid, text: record.text, labels })
+    // A later record of this bundle that plans the same learning, or fills the same slot, sees this one.
+    index.standing.add(`${planned.channel} ${planned.rid}`)
+    counts.set(`${planned.channel} ${record.state}`, countOf({ counts, channel: planned.channel, state: record.state }) + 1)
+  }
+  return { records, list, outcomes }
+}

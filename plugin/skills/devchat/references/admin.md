@@ -165,12 +165,14 @@ Sync checks each lane write again at flush, and each capture again right before 
 
 ## Moving guidance from Field Guide
 
-Release 3 moves each machine's Field Guide guidance to the board in steps. This release ships the first two, `migrate collect` and `migrate plan`. They read files and write only under `migrate/` in the state directory, all mode 600. They open no network connection, write nothing to the board, and leave the switch flag alone, so Field Guide keeps the guidance on every machine.
+Release 3 moves each machine's Field Guide guidance to the board in steps. This release ships the first three, `migrate collect`, `migrate plan`, and `migrate apply`. `collect` and `plan` write only under `migrate/` in the state directory, all mode 600, and write nothing to the board; only a work machine's `collect --late` reads it. `apply` posts the plan to the board. None of them touches the switch flag, so Field Guide keeps the guidance on every machine until `migrate local` runs.
 
 ```text
 devchat migrate collect [--guide-root <path>] [--index <host bundle>] [--late] [--lines <all|none|1,3-5> --yes <digest>]
 devchat migrate plan --items --machines <a,b,...>
 devchat migrate plan --from <plan.json>
+devchat migrate plan --late <bundle>
+devchat migrate apply --plan <hash> [--host-bin <path>]
 ```
 
 **Collect, on every machine, the host first.** `collect` reads Field Guide's store in `~/.field-guide` (`memory.md` and `annotations.json`; `--guide-root` names another) and writes `migrate/bundle-<machine>.json`, the bundle to copy to the host, and `migrate/collected.json`, this machine's manifest, which never leaves it.
@@ -179,7 +181,7 @@ devchat migrate plan --from <plan.json>
 - It prints the count of each disposition: `bundled`, or `held:<class>`, where the class is `guard`, `too-long`, `off-allowlist`, `no-channel`, `not-github`, or `work`. No line quotes a held record. A held record stays in Field Guide's files on this machine.
 - A shared record leaves when the guard passes its text, subject, and triggers. A project record leaves only for a github.com repo whose owner is on the allowlist and whose lowercase name has a board channel.
 - A bundle carries each record's ID, fingerprint, scope, repo, subject, text, state, origin, created date, and triggers, and the digest of the whole store. Retired records go too, so the plan can list them. Confirmations stay: the count line says how many to confirm again after the switch.
-- A rerun refuses. Run `collect --late` after the store changed. It places every late record again, earlier ones too, with the store and config as they are now, so a record the allowlist or the guard now refuses leaves `bundle-<machine>-late.json`. It records each changed or removed record in the manifest, removes a late bundle that ends up empty, and writes nothing when nothing changed. It refuses on a machine whose first collect ran on the work path.
+- A rerun refuses. Run `collect --late` after the store changed. It places every late record again, earlier ones too, with the store and config as they are now, so a record the allowlist or the guard now refuses leaves `bundle-<machine>-late.json`. It records each changed or removed record in the manifest, removes a late bundle that ends up empty, and writes nothing when nothing changed. A machine whose first collect ran on the work path stays on it (see below).
 - A machine name must be a board label value: 1 to 256 characters with no control character or lone surrogate. `collect` refuses another before it writes anything.
 
 **A work machine** is one with a term list or `"lanes": "on"`. On one, `collect` refuses without `--index`, the host's own bundle copied to this machine. With `--index`, `collect` reads `terms.txt` whenever it exists, with the lanes on or off, and refuses when the list cannot be read safely (see Work lanes for its rules). Then:
@@ -188,11 +190,12 @@ devchat migrate plan --from <plan.json>
 - Every other shared record is offered only when it passes the guard, the work guard, and the term list. `collect` prints each offered record whole, as the JSON the bundle would carry, on a numbered line, then a `candidate digest`, and asks which to bundle: `all`, `none`, or lines such as `1,3-5`. No answer bundles none. An agent shows the user the lines, then runs `collect --lines <answer> --yes <digest>` with that digest. A different digest writes nothing.
 - With no term list nothing is offered.
 - After the answer, `collect` reads the term list again. Every string of every bundled record passes the work guard and that list once more, and a record that fails stays here. A machine name that fails refuses the run. Project records stay here.
-- No output or file names a term or quotes a record a check refused, and a refused `--yes` value is not printed back. `collect --late` on a work machine is not available yet.
+- No output or file names a term or quotes a record a check refused, and a refused `--yes` value is not printed back.
+- `collect --late` on a work machine takes the board as its index, read with GETs only, so it needs mode `read` or `readwrite` and refuses `--index`. A new shared record goes into the late bundle when the board holds it: a `mig.<n>` label names its ID, the source list holds its ID, or a `guide/global` record has the rid of its learning. Every other new shared record is offered as above. A record too long for a bundle stays here as `held:too-long`. An earlier late record that was bundled goes through the last check again.
 
 **Plan, on the host.** Copy each machine's bundle into the host's `migrate/bundles/`, under any name that ends in `.json`; the host reads the machine from the file.
 
-- `plan --items --machines <a,b,...>` refuses unless `bundles/` holds exactly one valid bundle per named machine and none of another, every text, subject, and trigger passes the host's guard, every project repo has a board channel, and no source ID stands for two different learnings. It prints each item (the records of every machine that plan the same learning in the same channel), with its rid, channel, state, subject, every wording with its machines, and its source IDs. Then it prints the counts against the caps and the plan file's shape, and records the bundles' hashes in `migrate/items.json`. The first machine named wins the wording, so name the host first.
+- `plan --items --machines <a,b,...>` refuses unless `bundles/` holds exactly one valid bundle per named machine and none of another, each bundle's machine name and every text, subject, and trigger pass the host's guard, no bundle names an ID twice, every project repo has a board channel and an owner on the host's allowlist, every record's labels fit a guidance record (a trigger key is at most 64 characters), and no source ID stands for two different learnings. It prints each item (the records of every machine that plan the same learning in the same channel), with its rid, channel, state, subject, every wording with its machines, and its source IDs. Then it prints the counts against the caps and the plan file's shape, and records the bundles' hashes in `migrate/items.json`. The first machine named wins the wording, so name the host first.
 - The agent session writes `plan.json`: one output per line, `keep`, `rewrite`, `merge`, `retire`, or `ask`. The CLI calls no model.
 - `plan --from plan.json` checks the plan, and on any refusal names lines or IDs and writes nothing. It refuses a source that is not a Field Guide ID, or is in no bundle; a source no output names, or one named twice; an output that names part of an item; any action but `retire` on a retired item; a `keep` of several items or of one over 400 characters; a `rewrite` of several items; a `merge` or `ask` across channels; a `state` key; an `ask` with no `side`; a text or edit a capture would refuse, and any record it would post whose text a capture would refuse or whose subject the guard refuses; two outputs that plan the same rid (`lines <a> and <b> plan the same learning (<rid>): merge them in the preview`); and bundles that changed since `plan --items`.
 - It then freezes the plan in `migrate/plans/<hash>.json`, with the plan's outputs, the records it would post, and the sources it lists, all of which the hash covers, writes the preview beside it, and prints it: one numbered line per record it would post, with its rid, channel, state, subject, and text; one per source it lists as retired; the counts per channel against the caps, with `OVER` where one is exceeded; the source list's digest; and `plan <hash>`.
@@ -200,3 +203,28 @@ devchat migrate plan --from <plan.json>
 - A record's rid is the rid a fresh capture of its planned text gets; an edit changes only its text. Each record carries its sources as `mig.<n>` labels.
 
 `caps` in the config sets the record caps: `{"global": {"active": 60, "candidate": 20}, "project": {"active": 20, "candidate": 10}}` by default, any of the four numbers overridable. `guide/global` counts against `global`, and each project channel against `project`. A plan over a cap still freezes, so the preview shows it.
+
+**Apply, on the host.** `apply --plan <hash>` posts a frozen plan to the board, in mode `readwrite` only. It runs `devchat-host migrate` three times, found on `PATH` or at `--host-bin`, each with the terminal attached for its `sudo` prompt: `claim` puts the plan's hash in the board marker's `migrating` label, `sources` writes the source list and this plan's receipt in `sys`, and `release` marks the receipt done and clears `migrating`. Between `sources` and `release` it posts each record the board lacks to its `guide/*` channel, under its rid as client ID and the profile `migrate`.
+
+- Before any write it refuses when the frozen plan no longer hashes to its name, when two of its records plan the same rid, when a record is not a new active or candidate guidance record in a channel of the allowlist, when the board epoch differs from this machine's last sync, when the board's app is older than intent contract 3, when the board holds a receipt for this plan with another source list, when a record's rid already stands without every source the record maps, or when a channel and state the plan adds to would go over its cap, counting the records already on the board. Each refusal names channels, lines, or rids, never a record's text.
+- After the claim it reads this machine's board again and stops unless that board holds the claim: `devchat-host` writes the host's own board, so this machine must point at the same one.
+- Under the claim it reads the board again and checks the caps again. When a record landed in between and a channel is now over its cap, it stops with the claim held: retire records there, then run the same command.
+- When a post meets a record another machine captured under the same rid, it reads the record back and counts it as on the board when it maps every source of the plan's record. A record without them, or a rid that something other than a guidance record holds in that channel, stops the apply.
+- After any failure past the claim, run the same command again: it resumes under the same claim, posts only what the board lacks, and lists each source once. A rerun of a finished plan makes no write and runs no `devchat-host` step.
+- It prints the records it posted, those already on the board, and the sources it listed, then `Then run devchat migrate local on every machine.` The receipt carries the source list's digest, which `migrate local` reads from the board.
+- A rerun of a late plan whose receipt is done stays applied, even after a later plan mapped a source it listed.
+
+**A late bundle.** A machine that collects after the host applied its plan gives a late bundle. Copy it to the host and run `plan --late <bundle>`: it checks the bundle as `plan --items` checks one, prints its machine name with control characters escaped, freezes the file whole in `migrate/plans/<hash>.json`, and prints `plan <hash>`. The hash is the SHA-256 of `[1, "late", <SHA-256 of the bundle file>]`. `apply --plan <hash>` then resolves each record, in ID order, against the board under the claim:
+
+| The record | What apply does |
+| --- | --- |
+| Its ID is in a `mig.<n>` label | Skips it (`mapped`) |
+| It is retired | Adds it to the source list (`listed`) |
+| Its ID is on the source list | Skips it (`retired`) |
+| A record with the rid of its learning stands | Skips it (`same learning`) |
+| Its text is over 400 characters | Leaves it on its machine (`over 400`) |
+| A capture would refuse its text | Leaves it on its machine (`refused`) |
+| Its channel is at the cap for its state | Leaves it on its machine (`at its cap`) |
+| Otherwise | Posts it with `mig.1=<its ID>` (`posted`) |
+
+`apply` prints the count of each outcome and names each record that stays on its machine by its ID. Two late bundles that reach for the last slot under a cap fill it once: while one plan holds the board, another's `claim` fails and it writes nothing, and once the first releases, a rerun of the second finds the slot taken.

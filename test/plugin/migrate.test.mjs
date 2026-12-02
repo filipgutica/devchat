@@ -5,7 +5,6 @@
 // Run alone with `node --test test/plugin/migrate.test.mjs`.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +18,7 @@ import {
 } from '../../plugin/skills/devchat/scripts/devchat-migrate.mjs'
 import { storeCaptures, storeTriggers } from './field-guide/cases.mjs'
 import { guardReason } from '../../plugin/skills/devchat/scripts/devchat.mjs'
+import { bundleRecord, fid, idOf, sha256, shared, storeFingerprintOf, tools, writeStore } from './fg-store.mjs'
 
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 const fixture = (name) => readJson(fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url)))
@@ -33,43 +33,6 @@ const term = 'zzcorpterm'
 // Assertions on values that may hold the term print only their label on failure.
 const quietTrue = (value, label) => assert.ok(value, label)
 const lacksTerm = (text, label) => quietTrue(!text.toLowerCase().includes(term), label)
-
-// A synthetic Field Guide store (S): memory.md with Field Guide's marker, and annotations.json.
-// Each record is `{scope, identity?, subject, text, status?, explicit?, created?, triggers?, confirmed?}`.
-const sha256 = (value) => createHash('sha256').update(value).digest('hex')
-const normalized = (text) => text.normalize('NFC').toLowerCase().replace(/\s+/gu, ' ').trim().replace(/[.!?]+$/u, '')
-const fingerprintOf = ({ scope, identity, subject, text }) => `fingerprint:v1:${sha256(JSON.stringify([1, scope === 'shared' ? 'shared' : `project:${identity}`, subject, normalized(text)]))}`
-const idOf = (record) => fingerprintOf(record).replace('fingerprint', 'guidance')
-let entries = 0
-const entryId = () => `annotation:v1:${String(entries += 1).padStart(64, '0')}`
-const writeStore = (dir, records) => {
-  mkdirSync(dir, { recursive: true })
-  const guidance = records.map(({ scope = 'shared', identity, subject = 'testing', text, status = 'active', explicit = false, created = '2026-11-01' }) => ({
-    id: idOf({ scope, identity, subject, text }),
-    fingerprint: fingerprintOf({ scope, identity, subject, text }),
-    scope: scope === 'shared' ? { kind: 'shared' } : { kind: 'project', repositoryIdentity: identity },
-    subjectKey: subject,
-    learning: text,
-    status,
-    confidence: 'high',
-    examples: [],
-    evidenceIds: [],
-    independentEvidenceCount: 0,
-    transitions: [{ from: null, to: status, reason: 'captured', source: explicit ? 'user' : 'observation', at: `${created}T10:00:00.000Z` }],
-    createdAt: `${created}T10:00:00.000Z`,
-    updatedAt: `${created}T10:00:00.000Z`,
-  }))
-  const memory = { schemaVersion: 1, revision: 1, guidance, evidence: [] }
-  writeFileSync(join(dir, 'memory.md'), `# Field Guide\n\n<!-- field-guide-memory-json:v1 -->\n\`\`\`json\n${JSON.stringify(memory, null, 2)}\n\`\`\`\n`)
-  const annotated = records.map((record, index) => [guidance[index].fingerprint, {
-    confirmations: record.confirmed ? [{ id: entryId(), at: '2026-11-01T10:00:00.000Z', seen: [] }] : [],
-    triggers: (record.triggers ?? []).map((trigger) => ({ id: entryId(), trigger, at: '2026-11-01T10:00:00.000Z' })),
-    acknowledged: [],
-    revocations: [],
-  }])
-  writeFileSync(join(dir, 'annotations.json'), JSON.stringify({ schemaVersion: 1, records: Object.fromEntries(annotated) }))
-  return dir
-}
 
 // One machine: a home with a config, a state directory, and a network log.
 let machines = 0
@@ -156,8 +119,6 @@ test('M0: a store built with the real Field Guide CLI reads as the synthetic one
   assert.equal(fromCli[0].origin, 'explicit')
 })
 
-const shared = (text, extra = {}) => ({ scope: 'shared', subject: 'pr-review', text, ...extra })
-const tools = (identity, text, extra = {}) => ({ scope: 'project', identity: `remote:github.com/${identity}`, subject: 'release-notes', text, ...extra })
 
 test('collect: a personal machine bundles shared and allowlisted project records and holds the rest by class', () => {
   const node = machine({ name: 'laptop', config: { allowlist: ['example-owner'] } })
@@ -295,10 +256,6 @@ test('M8: the guard.json workLane cases decide which absent records a work machi
 })
 
 // Pure plan fixtures: one bundle per machine, records as the bundle holds them.
-const bundleRecord = ({ id, scope = 'shared', repo, subject = 'pr-review', text, state = 'active', origin = 'inferred', created = '2026-11-01', triggers = [] }) => ({
-  id, fingerprint: id.replace('guidance', 'fingerprint'), scope, subject, text, state, origin, created, triggers, ...(repo ? { repo } : {}),
-})
-const fid = (n) => `guidance:v1:${String(n).padStart(64, '0')}`
 const planOf = (outputs) => ({ schema: 1, outputs })
 const check = ({ plan, items }) => planProblem({ plan, items, guardReason })
 
@@ -525,7 +482,7 @@ test('R5: a host index entry with no record in the host bundle needs an approval
   const clean = shared('Review the handoff before closing the thread.')
   const store = writeStore(join(root, 'store-r5'), [clean])
   const index = join(root, 'r5-index.json')
-  writeFileSync(index, JSON.stringify({ schema: 1, machine: 'host', digest: 'c'.repeat(64), records: [], index: [{ id: idOf(clean), fingerprint: fingerprintOf(clean) }] }))
+  writeFileSync(index, JSON.stringify({ schema: 1, machine: 'host', digest: 'c'.repeat(64), records: [], index: [{ id: idOf(clean), fingerprint: storeFingerprintOf(clean) }] }))
   ok(node.run(['migrate', 'collect', '--guide-root', store, '--index', index]))
   assert.deepEqual(bundledTexts(node), [])
 })
@@ -538,7 +495,7 @@ test('R9: a wrong --yes refusal prints no input', () => {
   lacksTerm(wrong.stderr, 'the refusal')
 })
 
-test('R2: a late collect refuses after a work collect, even with the lanes off and no term list', () => {
+test('R2: a late collect after a work collect stays on the work path, so with no board it refuses, even with the lanes off and no term list', () => {
   const node = machine({ name: 'r2' })
   const store = join(root, 'store-r2')
   writeStore(store, [shared('Run the tests before you open a pull request.')])
@@ -546,8 +503,10 @@ test('R2: a late collect refuses after a work collect, even with the lanes off a
   writeStore(store, [shared('Run the tests before you open a pull request.'), shared('See https://example.com/z first.')])
   const result = node.run(['migrate', 'collect', '--guide-root', store, '--late'])
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /work machine/u)
+  assert.equal(result.stderr, 'devchat: collect --late on a work machine reads the board: set mode read or readwrite. Nothing was written.\n')
   assert.equal(existsSync(join(node.migrateDir, 'bundle-r2-late.json')), false)
+  const indexed = node.run(['migrate', 'collect', '--guide-root', store, '--late', '--index', hostIndex])
+  assert.equal(indexed.stderr, 'devchat: collect --late reads the board as its index: run it without --index. Nothing was written.\n')
 })
 
 test('R3: a late collect places every late record again, and removes a late bundle left empty', () => {
@@ -603,8 +562,8 @@ test('R7: plan --items refuses one source ID that two bundles give different lea
   collect({ node: laptop, store: writeStore(join(root, 'store-r7-laptop'), [shared('Run the linter.')]) })
   moveBundles(host, [host])
   const forged = bundleOn(laptop)
-  forged.records[0] = { ...forged.records[0], id: idOf(same), fingerprint: fingerprintOf(same) }
-  forged.index[0] = { id: idOf(same), fingerprint: fingerprintOf(same) }
+  forged.records[0] = { ...forged.records[0], id: idOf(same), fingerprint: storeFingerprintOf(same) }
+  forged.index[0] = { id: idOf(same), fingerprint: storeFingerprintOf(same) }
   writeFileSync(join(host.migrateDir, 'bundles', 'laptop.json'), JSON.stringify(forged))
   const result = host.run(['migrate', 'plan', '--items', '--machines', 'host,laptop'])
   assert.equal(result.status, 1)
@@ -618,4 +577,10 @@ test('R9: plan refusals print no input: a source that is no Field Guide ID, and 
     quietTrue(typeof problem === 'string' && problem.startsWith('line 1: '), 'a line refusal, not a crash')
     lacksTerm(problem, 'the plan refusal')
   }
+})
+
+test('F4: plan --from refuses a record whose labels a guidance record cannot carry, naming its line', () => {
+  const record = { ...bundleRecord({ id: fid(901), text: 'Read the diff first.' }), triggers: ['t'.repeat(60)] }
+  const items = itemsOf([{ machine: 'host', records: [record] }])
+  assert.equal(check({ plan: planOf([{ action: 'keep', sources: [record.id] }]), items }), 'line 1: the record would carry labels a guidance record cannot, such as a trigger key over 64 characters')
 })
