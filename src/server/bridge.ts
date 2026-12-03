@@ -857,7 +857,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         const id = message.labels.rid ?? ''
         if (isCandidate(message) && left.delete(id)) {
           // A message with nowhere to go is never delivered (`recordFor`), so it has no state.
-          const root = message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
+          const root = coordinatorThread !== undefined || message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
           if (targeted(root)) found[id] = 'waiting'
         }
         if (left.size === 0) return
