@@ -910,3 +910,52 @@ test('A work root still replays, as an intent and as a UI write, after push mark
   assert.deepEqual((await host.messages('inbox')).filter(({ labels }) => labels.refused), [])
   assert.deepEqual(await writer.writeUser(item), { ...first, replayed: true })
 })
+
+test('A mirrored answer is the app\'s note with re, by, and via=t3, and folds as an agent\'s work note --re does; one that a reply already answers, or a root off the allowlist, writes nothing', async (t) => {
+  const host = await askedHost(t)
+  await host.userReply('work-1', { rid: ui(1), re: 'ask-1' }, 'Yes, ship it.')
+  await host.submit(work('work-2', { repo: 'other/project' }))
+  await host.writer().pass()
+  assert.deepEqual([(await host.rootLabels('work-1')).ask, (await host.rootLabels('work-1')).turn], ['answered', ui(1)])
+  const writer = host.writer()
+  const mirror = { root: 'work-1', re: ui(1), rid: 't3-1', by: 'laptop-codex', text: 'Shipped the draft.' }
+  assert.equal(await writer.mirror(mirror), 'written')
+  const note = await host.canonical('t3-1')
+  assert.deepEqual(note?.labels, { rid: 't3-1', by: 'laptop-codex', kind: 'note', re: ui(1), via: 't3' })
+  assert.equal(note?.text, 'Shipped the draft.')
+  assert.equal((await host.owner.posted('app:t3-1')).labels.digest, sha256('Shipped the draft.'))
+  // The fold as for a CLI note that answers the turn: the user's answer is no longer pending.
+  const labels = await host.rootLabels('work-1')
+  assert.equal(labels.status, 'open')
+  assert.equal(labels.ask, undefined)
+  assert.equal(labels.turn, undefined)
+  // A second call, with the same rid or another, finds the answer already there and writes nothing.
+  assert.equal(await writer.mirror({ ...mirror, text: 'Shipped the dra' }), 'answered')
+  assert.equal(await writer.mirror({ ...mirror, rid: 't3-2' }), 'answered')
+  assert.equal(await host.canonical('t3-2'), null)
+
+  // The thread's own CLI answer came first: nothing is mirrored.
+  await host.submit({ ...base, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'And the notes?' })
+  await host.writer().pass()
+  await host.userReply('work-1', { rid: ui(2), re: 'ask-2' }, 'Yes.')
+  await host.submit({ ...base, rid: 'note-cli', kind: 'note', root: 'work-1', re: ui(2), text: 'Wrote them.' })
+  await host.writer().pass()
+  assert.equal(await writer.mirror({ ...mirror, re: ui(2), rid: 't3-3' }), 'answered')
+  assert.equal(await host.canonical('t3-3'), null)
+
+  // Off the allowlist, gone, the user's own profile, or a rid another post holds: refused, nothing written.
+  assert.equal(await writer.mirror({ ...mirror, root: 'work-2', rid: 't3-4' }), 'refused')
+  assert.equal(await writer.mirror({ ...mirror, root: 'work-9', rid: 't3-5' }), 'refused')
+  assert.equal(await writer.mirror({ ...mirror, re: ui(3), rid: 't3-6', by: 'user' }), 'refused')
+  assert.equal(await writer.mirror({ ...mirror, re: ui(3), rid: 'note-1' }), 'refused')
+  for (const rid of ['t3-4', 't3-5', 't3-6']) assert.equal(await host.canonical(rid), null, rid)
+})
+
+test('No intent can carry via: the label is the app\'s own, for an answer it mirrored', async (t) => {
+  const host = await startHost(t)
+  await host.submit(work('work-1'))
+  await host.submit({ ...base, rid: 'note-1', kind: 'note', root: 'work-1', text: 'From T3.', via: 't3' })
+  await host.writer().pass()
+  assert.equal((await host.messages('inbox')).find(({ labels }) => labels.refused !== undefined)?.labels.refused, 'invalid')
+  assert.equal(await host.canonical('note-1'), null)
+})
