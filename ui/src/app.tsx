@@ -39,10 +39,21 @@ function undelivered(open: (Message | null | undefined)[], listed: (Message | nu
   return reads
 }
 
-/** The deliveries reads for `undelivered`'s batches, as one answer. */
-async function readAllDeliveries(batches: string[][]): Promise<DeliveryRead> {
-  const reads = await Promise.all(batches.map(readDeliveries))
-  return { deliveries: Object.assign({}, ...reads.map(({ deliveries }) => deliveries)), resends: Object.assign({}, ...reads.map(({ resends }) => resends)) }
+/**
+ * The deliveries reads for `undelivered`'s batches, as one update of the states shown: the messages
+ * of a batch whose read failed keep the states shown before, and every read that answered applies.
+ * Undefined when no read answered, so the page keeps what it shows.
+ */
+async function readAllDeliveries(batches: string[][]): Promise<((shown: DeliveryRead) => DeliveryRead) | undefined> {
+  const reads = await Promise.allSettled(batches.map(readDeliveries))
+  const answered = reads.flatMap((read) => (read.status === 'fulfilled' ? [read.value] : []))
+  if (answered.length === 0) return undefined
+  const failed = new Set(batches.filter((_, index) => reads[index]?.status === 'rejected').flat())
+  const kept = <T,>(shown: Record<string, T>) => Object.fromEntries(Object.entries(shown).filter(([rid]) => failed.has(rid)))
+  return (shown) => ({
+    deliveries: Object.assign(kept(shown.deliveries), ...answered.map(({ deliveries }) => deliveries)),
+    resends: Object.assign(kept(shown.resends), ...answered.map(({ resends }) => resends)),
+  })
 }
 
 async function readList(view: View): Promise<ThreadSummary[] | null> {
@@ -120,11 +131,11 @@ export function App() {
         opened,
       ])
       // Which delivery each shown message has, read after the lists that name the messages. A failed
-      // read keeps the states shown before, so the rest of the page still updates.
+      // read keeps the states shown before for the messages it asked about, so the rest of the page still updates.
       const states = coordinator.state === 'off' ? { deliveries: {}, resends: {} } : await readAllDeliveries(undelivered(
         [open?.root, ...(open?.replies ?? [])],
         [...needs.open, ...needs.answered, ...(threads ?? [])].flatMap(({ message, last, turn }) => [message, last, turn]),
-      )).catch(() => undefined)
+      ))
       // A newer read started meanwhile: its answer is the one to show.
       if (run !== latest.current) return
       if (states) setDeliveryRead(states)

@@ -2375,6 +2375,34 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
   })
 
+  test('A failed deliveries read of one batch keeps that batch\'s lines, and the batches read meanwhile still update', async ({ page, host }) => {
+    await host.seed()
+    await open(page, host, '#/global?tab=work&thread=seed-work-41')
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    const unsent = 'ui-00000000-0000-4000-8000-000000000041'
+    // 50 newer replies with no pass after them: the oldest reply goes in a second read of its own.
+    await page.evaluate(async () => {
+      for (let n = 0; n < 50; n++) {
+        const rid = `ui-00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`
+        const response = await fetch('/api/ui/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'answer', rid, root: 'seed-work-41', text: `Follow-up ${n}.` }) })
+        if (!response.ok) throw new Error(`write ${n}: ${response.status}`)
+      }
+    })
+    await page.reload()
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+    await expect(answer('Follow-up 49.')).not.toHaveText('Waiting for T3 to confirm')
+    // The read with the old reply fails; the other answers that every reply it asks about is sent.
+    await page.route('**/api/ui/deliveries?*', (route) => {
+      const rids = new URL(route.request().url()).searchParams.getAll('rid')
+      if (rids.includes(unsent)) return route.fulfill({ status: 500, json: { error: 'the board did not answer' } })
+      return route.fulfill({ json: { deliveries: Object.fromEntries(rids.map((rid) => [rid, 'confirming'])), resends: {} } })
+    })
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(answer('Follow-up 49.')).toHaveText('Waiting for T3 to confirm')
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+  })
+
   test('Once delivered, an answer says what came of the thread\'s turn: waiting for it, answered with the mirrored final message, ended, or no answer yet', async ({ page, host }) => {
     await host.seed()
     const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
