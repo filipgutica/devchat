@@ -108,9 +108,10 @@ type Attempt = BridgeState['attempts'][string]
 /**
  * What one message came to in a run. All but `settled` keep the later messages of its thread waiting.
  * `retry`: T3 refused its send; `model-unavailable`: T3 refused a launch's model. `offline` and `link-expired`: its origin thread's machine is not
- * reachable, so nothing was sent; `unlinked`: the links read failed, so the run could not tell.
+ * reachable, so nothing was sent; `unlinked`: the links read failed, so the run could not tell;
+ * `no-cutover`: its root's `env` is derived and the cutover file cannot be read, so the run cannot tell whether it is `unsent`.
  */
-type Outcome = 'settled' | 'retry' | 'model-unavailable' | 'held' | Unreachable | 'unlinked'
+type Outcome = 'settled' | 'retry' | 'model-unavailable' | 'held' | Unreachable | 'unlinked' | 'no-cutover'
 type Unreachable = 'offline' | 'link-expired'
 type Pending = BridgeState['pending'][number]
 /** The thread a send or read acts on, and the machine it is on when it is not the host's coordinator thread. */
@@ -157,6 +158,8 @@ async function readBridgeState(file: string): Promise<BridgeState | null> {
  * which a new board `epoch` starts again.
  */
 const cutoverSchema = z.object({ since: z.iso.datetime() })
+/** The cutover's `since` as read: undefined before it is recorded, null when its file cannot be read. */
+type Since = string | undefined | null
 /** Where the cutover of the bridge with this state file is kept. */
 export const cutoverFileOf = (stateFile: string) => join(dirname(stateFile), 'bridge-cutover.json')
 
@@ -363,22 +366,35 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     return thread !== undefined && env !== undefined ? { thread, env } : null
   }
 
+  /** Whether a message under this root goes to its own thread on a machine the map gives, as the root names no `env`. */
+  const derived = (root: MessageView) => root.labels.env === undefined && originOf(root) !== null
+
   /**
    * Whether `message` was written before the cutover (`since`) under a root whose `env` is derived: then devchat had nowhere to send it, so it is never sent now (`unsent`). The
    * user sends it again.
    */
-  const predates = (since: string | undefined, message: MessageView, root: MessageView) => since !== undefined
-    && root.labels.env === undefined && originOf(root) !== null && Date.parse(message.createdAt) < Date.parse(since)
+  const predates = (since: Since, message: MessageView, root: MessageView) => typeof since === 'string'
+    && derived(root) && Date.parse(message.createdAt) < Date.parse(since)
 
   const cutoverFile = cutoverFileOf(stateFile)
 
-  /** The cutover's `since`; undefined before `cutover` wrote it. */
-  async function readSince() {
+  /** Whether the bridge logged that it cannot read the cutover file, so it says so once, not on every run. */
+  let unreadableLogged = false
+
+  /**
+   * The cutover's `since`; undefined before `cutover` wrote it; null when the file is there but
+   * cannot be read as one, which is logged once. The file is read again each time, so a fixed one counts at once.
+   */
+  async function readSince(): Promise<Since> {
     try {
       return cutoverSchema.parse(JSON.parse(await readFile(cutoverFile, 'utf8'))).since
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw error
+      // The reason only: a parse error would quote the file.
+      const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof SyntaxError ? 'not JSON' : 'no since time')
+      if (!unreadableLogged) console.error(`devchat: bridge: cannot read ${cutoverFile} (${reason}); replies under a root without env wait until it is fixed`)
+      unreadableLogged = true
+      return null
     }
   }
 
@@ -387,9 +403,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * every message an earlier release took is older than `since` and every one this release takes is
    * not: `since` is a millisecond ahead of the clock, and the call returns once the clock reaches it.
    * It reads no Board, which may not answer yet while the host starts. Each run calls it too, so a
-   * bridge started without it still never sends an earlier release's message.
+   * bridge started without it still never sends an earlier release's message. A file it cannot read
+   * is left for the user to fix, and answers null: the app still starts, and only the messages the
+   * cutover decides wait (`no-cutover`).
    */
-  async function cutover() {
+  async function cutover(): Promise<string | null> {
     const recorded = await readSince()
     if (recorded !== undefined) return recorded
     const at = new Date(now().getTime() + 1)
@@ -401,7 +419,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   }
 
   /** The cutover's `since` for the run in progress, which `deliver` compares against. */
-  let runSince: string | undefined
+  let runSince: Since
 
   let status: T3Status = { state: 'not-connected' }
   /**
@@ -473,9 +491,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * is the root's own thread, read from the record (`to` equals its `thread`), so an existing record
    * keeps the target it was written with. Null when the record cannot be used; `untargeted` when no
    * record exists and the message has nowhere to go: its root names no thread and no coordinator is set;
-   * `unsent` when no record exists and the message `predates` this release under a derived `env`.
+   * `unsent` when no record exists and the message `predates` this release under a derived `env`;
+   * `no-cutover` when it could, but the cutover file cannot be read.
    */
-  async function recordFor(port: BoardPort, id: string, message: MessageView, root: MessageView, since: string | undefined) {
+  async function recordFor(port: BoardPort, id: string, message: MessageView, root: MessageView, since: Since) {
     const existing = await findOwn(port, `out:${id}`)
     if (existing) {
       const { to, thread, env } = existing.labels
@@ -483,6 +502,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return usable ? { id: existing.id, to, ...(to === thread && env !== undefined ? { env } : {}), undeliverable: existing.labels.undeliverable !== undefined } : null
     }
     if (!targeted(root, message)) return 'untargeted'
+    if (since === null && derived(root)) return 'no-cutover'
     if (predates(since, message, root)) return 'unsent'
     const origin = originOf(root)
     const date = localDate(now())
@@ -602,6 +622,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (live.shown === live.root && isLaunchRoot(live.root)) return launch(port, state, live.root)
     const record = await recordFor(port, id, live.shown, live.root, runSince)
     if (record === 'untargeted' || record === 'unsent') return 'settled'
+    if (record === 'no-cutover') return record
     if (!record) {
       console.error(`devchat: bridge: out:${id} is not a record the app can use; message ${id} is not forwarded`)
       return 'settled'
@@ -1299,9 +1320,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * under a Send work root is never `untargeted`: it waits for the thread its root starts. Reads the
    * root only when one of them could apply.
    */
-  async function unrecordedState(port: BoardPort, since: string | undefined, message: MessageView): Promise<DeliveryState | undefined> {
+  async function unrecordedState(port: BoardPort, since: Since, message: MessageView): Promise<DeliveryState | undefined> {
     if (!isCandidate(message)) return undefined
-    const old = since !== undefined && Date.parse(message.createdAt) < Date.parse(since)
+    const old = typeof since === 'string' && Date.parse(message.createdAt) < Date.parse(since)
     const answer = message.re !== null && message.channel === channels.work && coordinatorThread === undefined
     if (!old && !answer) return undefined
     const root = message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message

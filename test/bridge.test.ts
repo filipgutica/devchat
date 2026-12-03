@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1572,6 +1572,29 @@ for (const start of ['no bridge state', 'a new epoch'] as const) {
     assert.deepEqual(host.delivered('t-1'), [ui(1)])
   })
 }
+
+test('A cutover file devchat cannot read holds only the replies under a derived env, and the app still starts and takes writes', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'LAPTOP', 't-1'), ...originItem('work-2', 'laptop', 't-1'))
+  await writeFile(cutoverFileOf(host.stateFile), '{"since":')
+  // The app's start (`main.ts`): the cutover comes before it listens, and must not stop it.
+  const bridge = host.bridge()
+  await bridge.cutover()
+  const write = await startUiRoute(t, host, bridge)
+  assert.equal(await write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Under a derived env.' }), 201)
+  assert.equal(await write({ kind: 'answer', rid: ui(2), root: 'work-2', re: 'work-2-ask', text: 'Under its own env.' }), 201)
+  await bridge.run()
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(2)], 'only the reply that needs no cutoff goes')
+  assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(2)], 'the held one gets no record')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'waiting' })
+  assert.equal(await readFile(cutoverFileOf(host.stateFile), 'utf8'), '{"since":', 'the file is left for the user to fix')
+
+  // Fixed, with a cutover before the reply: the next run sends it.
+  await writeFile(cutoverFileOf(host.stateFile), JSON.stringify({ since: '2026-01-01T00:00:00.000Z' }))
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(2), ui(1)])
+})
 
 test('The pre-release rule holds only for a derived env: an older reply under a root with its own env still goes', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
