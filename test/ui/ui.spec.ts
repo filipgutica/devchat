@@ -1033,7 +1033,8 @@ test('Yes sends one answer on a double tap, then focus advances; No sends down a
 
   await page.getByRole('button', { name: 'No', exact: true }).click()
   const summary = page.locator('.answered summary')
-  await expect(summary).toHaveText('You answered 4 · waiting for the agents')
+  // The two this test answered, and the seed's four: a message and the work items on desktop, laptop, and server.
+  await expect(summary).toHaveText('You answered 6 · waiting for the agents')
   await expect(summary).toBeFocused()
   expect(host.writes).toHaveLength(2)
   expect(JSON.parse(host.writes[1]!)).toMatchObject({ kind: 'react', root: 'seed-work-2', re: 'seed-ask-2', react: 'down' })
@@ -2584,6 +2585,36 @@ test.describe('with T3 connected', () => {
     }
     await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
     await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · Docs preview deploys for pull requests')
+  })
+})
+
+test.describe('with T3 connected, answers to a root\'s own thread', () => {
+  test.use({ hostOptions: { t3: 'connected' } })
+
+  test('An answer in a work thread names the thread and machine it goes to: delivered, link expired, offline, and sending', async ({ page, host }) => {
+    await host.seed()
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
+      await expect(answer('Only for pull requests.')).toHaveText('Delivered to Docs preview deploys for pull requests on desktop')
+      await expect(answer('Only for pull requests.').locator('.icon')).toHaveCount(1)
+      await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-4')
+      await expect(answer('Into a fresh board, please.')).toHaveText('Not sent: the link to laptop expired')
+      await open(page, host, '#/global?tab=work&thread=seed-work-6')
+      await expect(answer('Yes, keep it for a month.')).toHaveText('Waiting: server is offline')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    }
+    expect(host.t3?.messages('4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28').map(({ text }) => text.split('\n', 1)[0]))
+      .toEqual(['[devchat delivery] id=ui-00000000-0000-4000-8000-000000000001'])
+    // A second reply waits behind the first, so the two arrive in order: it reads as sending.
+    const reply = page.getByRole('textbox', { name: /^Reply to / })
+    await reply.fill('And label it.')
+    await reply.press('Enter')
+    await host.pass()
+    await page.reload()
+    await expect(answer('And label it.')).toHaveText('Sending to Rotate the nightly backup on server…')
+    await expect(answer('Yes, keep it for a month.')).toHaveText('Waiting: server is offline')
   })
 })
 

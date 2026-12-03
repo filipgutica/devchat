@@ -37,11 +37,13 @@ type HostOptions = {
   summaryTime?: string
   /** Reads one reconciliation makes at most. */
   readPages?: number
+  /** Whether a coordinator is set; with `false` the bridge delivers only to the roots' own threads. */
+  coordinator?: boolean
 }
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime, readPages }: HostOptions = {}) {
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -49,7 +51,8 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   const clock = { now: new Date('2026-12-02T12:00:00Z') }
   const now = () => clock.now
   const writer = createStateWriter({
-    settings: { allowlist: ['example'], machines: { laptop: 'env-1' } },
+    // `desktop` is the host itself; `server` is a machine the host's T3 has no link to.
+    settings: { allowlist: ['example'], machines: { laptop: 'env-1', desktop: 'env-host', server: 'env-2' } },
     stateFile: join(dir, 'app-state.json'),
     openBoard: () => handle,
   })
@@ -73,7 +76,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     return labelled
   }
   const bridgeBoard = { ...handle, thread, label }
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), coordinatorThread, openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}) })
+  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}) })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -99,9 +102,12 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   return { handle, clock, writer, fake, coordinator, coordinatorThread, bridge, stateFile, submit, write, messages, posted, records, delivered }
 }
 
-/** A work item from an agent on `laptop`, in its T3 thread, with an open question. */
+/**
+ * A work item from an agent on `laptop` that names no T3 thread, as a CLI session's does, with an open
+ * question: the user's answers to it go to the coordinator. `originWork` is the same item from its T3 thread.
+ */
 const askedWork = [
-  { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the draft.', repo: 'example/project', machine: 'laptop', thread: 't3-thread-1' },
+  { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the draft.', repo: 'example/project', machine: 'laptop' },
   { ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Ship it now?' },
 ] as const satisfies Intent[]
 
@@ -134,7 +140,7 @@ test('The forward table: only the user\'s messages, answers, and accepted reacti
   const to = host.coordinator.get([...host.coordinator.keys()][0] ?? '') ?? ''
   assert.deepEqual(host.delivered(to), [ui(2), ui(4), ui(1), ui(5)], 'work before msg, each in log order')
   const records = await host.records()
-  const routing = { repo: 'example/project', machine: 'laptop', env: 'env-1', thread: 't3-thread-1' }
+  const routing = { repo: 'example/project', machine: 'laptop', env: 'env-1' }
   const nonce = (rid: string) => records.find((record) => record.rid === rid)?.nonce ?? ''
   const date = records[0]?.date ?? ''
   assert.deepEqual(records, [
@@ -1268,4 +1274,333 @@ test('A day without the summary sends none late, and its unsettled try is droppe
   assert.deepEqual(JSON.parse(await readFile(host.stateFile, 'utf8')).attempts, {})
   assert.equal(host.fake.accepted.send, 0)
   assert.deepEqual((await host.records()).map(({ rid }) => rid), ['summary@2026-12-02'])
+})
+
+// Delivery to the root's own thread (hub plan §3.1, §3.2, §3.5).
+
+/** A work item from an agent in its T3 thread on `machine`, with an open question, and a reply rid `ask`. */
+const originItem = (rid: string, machine: string, thread: string) => [
+  { ...agent, rid, kind: 'work', channel: 'work', text: `Item ${rid}.`, repo: 'example/project', machine, thread },
+  { ...agent, rid: `${rid}-ask`, kind: 'ask', root: rid, text: `Question on ${rid}?` },
+] as const satisfies Intent[]
+
+/** The host's link to a machine, as `t3_environment_links` lists it; it expires after the test clock. */
+const link = (environmentId: string, status: 'reachable' | 'unreachable' | 'expired' = 'reachable', expiresAt = '2027-01-01T00:00:00.000Z') =>
+  ({ environmentId, label: environmentId, status, access: 'full-access', expiresAt })
+
+/** A started host with origin threads `t-1` on `laptop` (env-1) and `t-host` on the host, and the cursor at each channel's head. */
+async function startOriginHost(t: TestContext, options: HostOptions = {}) {
+  const host = await startHost(t, options)
+  host.fake.addThread({ threadId: 't-1', title: 'Ship the draft PR', providerInstanceId: 'claudeAgent', environmentId: 'env-1' })
+  host.fake.addThread({ threadId: 't-host', title: 'Host work', providerInstanceId: 'codex', environmentId: 'env-host' })
+  host.fake.setLinks([link('env-1')])
+  await host.bridge().run()
+  return host
+}
+
+/** The sends the bridge made, as the thread and machine each went to. */
+const sends = (host: Awaited<ReturnType<typeof startHost>>) =>
+  host.fake.targets.filter(({ call }) => call === 'send').map(({ threadId, environmentId }) => ({ threadId, environmentId }))
+
+for (const coordinator of [false, true]) {
+  test(`An answer under a root with env and thread goes once to that thread on its machine, ${coordinator ? 'with' : 'without'} a coordinator, in the origin envelope`, async (t) => {
+    const host = await startOriginHost(t, { coordinator })
+    await host.submit(...originItem('work-1', 'laptop', 't-1'))
+    await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes, ship it.\nWith a test.' })
+    await host.bridge().run()
+
+    assert.deepEqual(sends(host), [{ threadId: 't-1', environmentId: 'env-1' }])
+    assert.equal(host.coordinator.size, 0, 'no coordinator thread is started')
+    const [record] = await host.records()
+    assert.deepEqual(record, {
+      rid: ui(1), kind: 'answer', src: ui(1), root: 'work-1', re: 'work-1-ask', date: record?.date, to: 't-1', nonce: record?.nonce,
+      repo: 'example/project', machine: 'laptop', env: 'env-1', thread: 't-1',
+    })
+    assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+    const [envelope] = host.fake.messages('t-1').map(({ text }) => text.split('\n'))
+    const key = /^devchat-attempt: ([0-9a-f]{32})$/.exec(envelope?.at(-1) ?? '')?.[1]
+    assert.ok(key, 'the attempt key is the last line')
+    assert.deepEqual(envelope, [
+      `[devchat delivery] id=${ui(1)}`,
+      'The user answered in devchat:',
+      'Yes, ship it.',
+      'With a test.',
+      '',
+      'For context, the question it answers:',
+      'Question on work-1?',
+      '',
+      `Answer with devchat work note work-1 --re ${ui(1)} "<text>"; use --ask only for a new question. Run devchat work done work-1 when the work is complete.`,
+      '',
+      attemptLine(key),
+    ])
+
+    // Delivered: a later run sends and reads nothing more, and needs no links.
+    await host.bridge().run()
+    assert.equal(host.fake.accepted.send, 1)
+    assert.equal(host.fake.calls.links, 1)
+  })
+}
+
+test('The origin envelope cuts the question at 2,000 characters and quotes the root when the answer names no question', async (t) => {
+  const host = await startOriginHost(t)
+  const long = `${'q'.repeat(2_000)}TAIL`
+  await host.submit(
+    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'The root.', repo: 'example/project', machine: 'laptop', thread: 't-1' },
+    { ...agent, rid: 'work-1-ask', kind: 'ask', root: 'work-1', text: long },
+  )
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  await host.bridge().run()
+  const lines = host.fake.messages('t-1')[0]?.text.split('\n') ?? []
+  assert.equal(lines[lines.indexOf('For context, the question it answers:') + 1], `${'q'.repeat(2_000)}…`)
+  // An accepted 👍 has no text of its own but its fixed line; a later answer names no open question.
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Also this.' })
+  await host.bridge().run()
+  const second = host.fake.messages('t-1')[1]?.text.split('\n') ?? []
+  assert.equal(second[second.indexOf('For context, the question it answers:') + 1], 'The root.')
+})
+
+test('The origin envelope quotes no question the server guard refuses, whole or cut: a fixed line says to read it in devchat', async (t) => {
+  const host = await startOriginHost(t)
+  // An agent's text reaches the board unguarded; the cut of the second passes whole but not with its `…`.
+  const held = 'Read /home/example/notes.md first?'
+  const cutHeld = `${'q'.repeat(1_995)} a:b? more`
+  await host.submit(
+    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'The root.', repo: 'example/project', machine: 'laptop', thread: 't-1' },
+    { ...agent, rid: 'work-1-ask', kind: 'ask', root: 'work-1', text: held },
+  )
+  assert.equal((await host.posted('work-1-ask')).text, held)
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  await host.bridge().run()
+  await host.submit({ ...agent, rid: 'work-1-ask-2', kind: 'ask', root: 'work-1', text: cutHeld })
+  assert.equal((await host.posted('work-1-ask-2')).text, cutHeld)
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'work-1-ask-2', text: 'Also yes.' })
+  await host.bridge().run()
+  const sent = host.fake.messages('t-1').map(({ text }) => text)
+  assert.equal(sent.length, 2)
+  assert.ok(sent.every((text) => !text.includes('/home/') && !text.includes('a:b?')), 'no guarded text is sent')
+  const quoted = sent.map((text) => {
+    const lines = text.split('\n')
+    return lines[lines.indexOf('For context, the question it answers:') + 1]
+  })
+  const fixed = 'The question is held by devchat\'s guard; read it in devchat.'
+  assert.deepEqual(quoted, [fixed, fixed])
+})
+
+test('Without a coordinator, nothing is delivered for a root without env or thread: a message root, a work item with no thread, one on a machine off the map', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(
+    ...askedWork,
+    ...originItem('work-2', 'phone', 't-phone'),
+    ...originItem('work-3', 'laptop', 't-1'),
+  )
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'A message for no one.' },
+    { kind: 'answer', rid: ui(2), root: ui(1), text: 'Still no one.' },
+    { kind: 'answer', rid: ui(3), root: 'work-1', re: 'ask-1', text: 'No thread to go to.' },
+    { kind: 'answer', rid: ui(4), root: 'work-2', re: 'work-2-ask', text: 'No machine on the map.' },
+    { kind: 'answer', rid: ui(5), root: 'work-3', re: 'work-3-ask', text: 'This one goes.' },
+  )
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [{ threadId: 't-1', environmentId: 'env-1' }])
+  assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(5)])
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3), ui(4)]), {})
+  for (const rid of [ui(1), ui(2), ui(3), ui(4)]) assert.equal((await host.posted(rid)).labels.fwd, undefined, rid)
+})
+
+test('Without a coordinator, a message past the cursor whose root names no thread reads no state, not waiting; one with a thread waits', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...askedWork, ...originItem('work-3', 'laptop', 't-1'))
+  const bridge = host.bridge()
+  await bridge.run()
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'A message for no one.' },
+    { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'No thread to go to.' },
+    { kind: 'answer', rid: ui(3), root: 'work-3', re: 'work-3-ask', text: 'This one goes next run.' },
+  )
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(2), ui(3)]), { [ui(3)]: 'waiting' })
+})
+
+test('With a coordinator, a message root and an answer under a root with no thread still go to the coordinator; an origin answer goes to its thread', async (t) => {
+  const host = await startOriginHost(t)
+  await host.submit(...askedWork, ...originItem('work-2', 'laptop', 't-1'))
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'For the coordinator.' },
+    { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'Also for the coordinator.' },
+    { kind: 'answer', rid: ui(3), root: 'work-2', re: 'work-2-ask', text: 'For the thread.' },
+  )
+  await host.bridge().run()
+  const to = [...host.coordinator.values()][0] ?? ''
+  assert.deepEqual(host.delivered(to), [ui(2), ui(1)])
+  assert.deepEqual(host.delivered('t-1'), [ui(3)])
+  assert.deepEqual(sends(host).map(({ environmentId }) => environmentId), [undefined, 'env-1', undefined], 'the coordinator thread is the host\'s, with no environmentId')
+})
+
+test('An offline machine, or one the host has no link to, gets no send or read: the answers read offline, and go once the link is back', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  host.fake.setLinks([link('env-1', 'unreachable')])
+  host.fake.addThread({ threadId: 't-2', title: 'On the server', providerInstanceId: 'codex', environmentId: 'env-2' })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'), ...originItem('work-2', 'server', 't-2'))
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'First.' },
+    { kind: 'answer', rid: ui(2), root: 'work-1', text: 'Second, in order.' },
+    { kind: 'answer', rid: ui(3), root: 'work-2', re: 'work-2-ask', text: 'To the server.' },
+  )
+  const reads = host.fake.calls.read
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [])
+  assert.equal(host.fake.calls.read, reads, 'nothing is read on a machine T3 cannot reach')
+  assert.equal(host.fake.calls.links, 1, 'the links are read once per run')
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), { [ui(1)]: 'offline', [ui(2)]: 'waiting', [ui(3)]: 'offline' })
+  // Each run checks again; still offline, still nothing sent.
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [])
+  assert.equal(host.fake.calls.links, 2)
+
+  host.fake.setLinks([link('env-1'), link('env-2')])
+  await host.bridge().run()
+  assert.deepEqual(host.delivered('t-1'), [ui(1), ui(2)])
+  assert.deepEqual(host.delivered('t-2'), [ui(3)])
+  assert.deepEqual(sends(host), [
+    { threadId: 't-1', environmentId: 'env-1' }, { threadId: 't-1', environmentId: 'env-1' }, { threadId: 't-2', environmentId: 'env-2' },
+  ])
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), {})
+})
+
+test('A link T3 says expired, or whose expiresAt passed, reads link-expired and sends nothing until the user links again', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  host.fake.addThread({ threadId: 't-2', title: 'On the server', providerInstanceId: 'codex', environmentId: 'env-2' })
+  host.fake.setLinks([link('env-1', 'expired'), link('env-2', 'reachable', '2026-12-01T00:00:00.000Z')])
+  await host.submit(...originItem('work-1', 'laptop', 't-1'), ...originItem('work-2', 'server', 't-2'))
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'One.' },
+    { kind: 'answer', rid: ui(2), root: 'work-2', re: 'work-2-ask', text: 'Two.' },
+  )
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [])
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(1)]: 'link-expired', [ui(2)]: 'link-expired' })
+  host.fake.setLinks([link('env-1'), link('env-2')])
+  await host.bridge().run()
+  assert.deepEqual([host.delivered('t-1'), host.delivered('t-2')], [[ui(1)], [ui(2)]])
+})
+
+test('The host\'s own machine needs no link: an answer under a root on it goes, in the host\'s environment', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  host.fake.setLinks([])
+  await host.submit(...originItem('work-1', 'desktop', 't-host'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'On the host.' })
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [{ threadId: 't-host', environmentId: 'env-host' }])
+  assert.deepEqual(host.delivered('t-host'), [ui(1)])
+})
+
+test('A links read that fails sends nothing that run, and the answer waits; the next run sends it', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  host.fake.failNext({ kind: 'definite' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(sends(host), [])
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'waiting' })
+  assert.equal(bridge.status().state, 'connected', 'a failed links read is not a lost connection')
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(1)])
+})
+
+test('An origin thread that is gone, as a read in its env confirms, is undeliverable; one T3 refuses, archived or above the token\'s level, pauses until Stop trying', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  host.fake.addThread({ threadId: 't-3', title: 'Refusing', providerInstanceId: 'codex', environmentId: 'env-1' })
+  host.fake.addThread({ threadId: 't-4', title: 'Above the level', providerInstanceId: 'codex', environmentId: 'env-1' })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'), ...originItem('work-3', 'laptop', 't-3'), ...originItem('work-4', 'laptop', 't-4'))
+  host.fake.removeThread('t-1')
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Gone.' },
+    { kind: 'answer', rid: ui(3), root: 'work-3', re: 'work-3-ask', text: 'Archived.' },
+    { kind: 'answer', rid: ui(4), root: 'work-4', re: 'work-4-ask', text: 'Above the level.' },
+  )
+  // The links read, the send to t-1 (gone), then T3 refuses t-3's send, and t-4's as mode-denied.
+  host.fake.failNext({ kind: 'ok' }, { kind: 'ok' }, { kind: 'ok' }, { kind: 'definite' }, { kind: 'ok' }, { kind: 'definite', state: 'mode-denied' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.equal(bridge.status().state, 'connected', 'a thread above the token\'s level stops neither the run nor the connection')
+  assert.deepEqual(host.fake.targets.filter(({ call, threadId }) => call === 'read' && threadId === 't-1').map(({ environmentId }) => environmentId), ['env-1'])
+  assert.equal((await host.records()).find(({ rid }) => rid === ui(1))?.undeliverable, 'to-missing')
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(3), ui(4)]), { [ui(1)]: 'undeliverable', [ui(3)]: 'refused', [ui(4)]: 'refused' })
+  assert.equal(await bridge.stop(ui(4), ui(900)), 'stopped')
+  assert.equal((await bridge.deliveries([ui(4)]))[ui(4)], 'given-up')
+  // A refused one is retried each run, in its env, and goes once T3 takes it.
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-3'), [ui(3)])
+  assert.deepEqual(host.delivered('t-4'), [])
+})
+
+test('A lost answer to an origin send is held; the reconciliation reads in the root\'s env find the key; while the machine is offline nothing is read', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+  assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
+
+  // Offline: the held delivery stays held, and no read times out on the machine.
+  host.fake.setLinks([link('env-1', 'unreachable')])
+  const reads = host.fake.calls.read
+  await host.bridge().run()
+  assert.equal(host.fake.calls.read, reads)
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+
+  host.fake.setLinks([link('env-1')])
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+  assert.equal(host.fake.accepted.send, 1, 'found by its key, never sent twice')
+  const read = host.fake.targets.filter(({ call }) => call === 'read')
+  assert.ok(read.length > 0 && read.every(({ threadId, environmentId }) => threadId === 't-1' && environmentId === 'env-1'), JSON.stringify(read))
+})
+
+test('Send again on a held origin delivery sends a new try to the same thread and env', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
+  await host.bridge().run()
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [{ threadId: 't-1', environmentId: 'env-1' }, { threadId: 't-1', environmentId: 'env-1' }])
+  assert.deepEqual(host.delivered('t-1'), [ui(1)])
+  assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+})
+
+test('Send again on a held origin delivery whose machine goes offline reads checking, since no read can check the earlier try, and Stop trying ends it', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+  await host.bridge().run()
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+  host.fake.setLinks([link('env-1', 'unreachable')])
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'checking' })
+  assert.equal(await host.bridge().stop(ui(1), ui(901)), 'stopped')
+  assert.equal((await host.records())[0]?.unconfirmed, '1')
+  assert.equal(host.fake.accepted.send, 1, 'only the lost try, which T3 took: the Send again never went')
+})
+
+test('A send that times out on a machine skips its other deliveries for the rest of the run: they wait, and go next run', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  host.fake.addThread({ threadId: 't-3', title: 'Second', providerInstanceId: 'codex', environmentId: 'env-1' })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'), ...originItem('work-3', 'laptop', 't-3'), ...originItem('work-host', 'desktop', 't-host'))
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Times out.' },
+    { kind: 'answer', rid: ui(3), root: 'work-3', re: 'work-3-ask', text: 'Waits for the next run.' },
+    { kind: 'answer', rid: ui(4), root: 'work-host', re: 'work-host-ask', text: 'Another machine goes on.' },
+  )
+  host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(sends(host), [{ threadId: 't-1', environmentId: 'env-1' }, { threadId: 't-host', environmentId: 'env-host' }])
+  assert.deepEqual(host.fake.targets.filter(({ environmentId }) => environmentId === 'env-1').length, 1, 'one call on the laptop this run')
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(3)]), { [ui(1)]: 'uncertain', [ui(3)]: 'waiting' })
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-3'), [ui(3)])
 })

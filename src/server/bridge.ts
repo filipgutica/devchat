@@ -5,7 +5,8 @@ import { z } from 'zod'
 import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, type DeliveryState } from '../shared/delivery.ts'
 import { boardMarker, channels, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
-import { T3Error, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
+import { guardReason } from './guard.ts'
+import { T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
 import { channelPages, findOwn, readWholeThread, setLabelsUnlessDeleted, withDigest } from './writer.ts'
 
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
@@ -29,6 +30,8 @@ const bridgeStateSchema = z.object({
     root: z.string(),
     /** T3 refused this message's send, as opposed to it waiting behind another in its thread. */
     refused: z.literal(true).optional(),
+    /** Its origin thread's machine was not reachable at the last try, so nothing was sent (hub plan §3.2). */
+    unreachable: z.enum(['offline', 'link-expired']).optional(),
   })).default([]),
   attempts: z.record(z.string(), z.object({
     /** The tries T3 may have taken, oldest first. Only a definite failure removes one. */
@@ -55,8 +58,32 @@ const bridgeStateSchema = z.object({
 type BridgeState = z.infer<typeof bridgeStateSchema>
 type Attempt = BridgeState['attempts'][string]
 
-/** What one message came to in a run: `held` and `retry` keep the later messages of its thread waiting. */
-type Outcome = 'settled' | 'retry' | 'held'
+/**
+ * What one message came to in a run. All but `settled` keep the later messages of its thread waiting.
+ * `retry`: T3 refused its send. `offline` and `link-expired`: its origin thread's machine is not
+ * reachable, so nothing was sent; `unlinked`: the links read failed, so the run could not tell.
+ */
+type Outcome = 'settled' | 'retry' | 'held' | Unreachable | 'unlinked'
+type Unreachable = 'offline' | 'link-expired'
+type Pending = BridgeState['pending'][number]
+/** The thread a send or read acts on, and the machine it is on when it is not the host's coordinator thread. */
+type Target = { threadId: string; environmentId?: string }
+
+/** The pending entry for a message whose delivery waits: what kept it, when anything did. */
+const pendingEntry = (rid: string, root: string, outcome: Outcome): Pending => ({
+  rid, root,
+  ...(outcome === 'retry' ? { refused: true as const } : {}),
+  ...(outcome === 'offline' || outcome === 'link-expired' ? { unreachable: outcome } : {}),
+})
+
+/**
+ * The T3 thread a message under this root is answered in (hub plan §3.1): the root's own `thread`,
+ * on the machine its `env` names. Null when the root lacks either, as a message root in `msg` does.
+ */
+const originOf = (root: MessageView) => {
+  const { thread, env } = root.labels
+  return thread !== undefined && env !== undefined ? { thread, env } : null
+}
 
 async function readBridgeState(file: string): Promise<BridgeState | null> {
   try {
@@ -114,6 +141,34 @@ const summaryEnvelope = (id: string, key: string) => [
   attemptLine(key),
 ].join('\n')
 
+/**
+ * The envelope for a delivery to the root's own thread (hub plan §3.2): line 1, the user's whole
+ * text, the question it answers as context (the post its `re` names, else the root), cut at 2,000
+ * characters, how to answer with the CLI the plugin skill teaches, and last the attempt line. Only
+ * line 1 and the last line are contract. The user's text passed the server guard when the UI route
+ * wrote it; an agent's question never did, so the guard checks it here, whole and as quoted, and a
+ * refused one is left out for a fixed line.
+ */
+function originEnvelope({ id, key, message, root, replies }: { id: string; key: string; message: MessageView; root: MessageView; replies: MessageView[] }) {
+  const re = message.labels.re
+  const question = (re === undefined ? undefined : replies.find((reply) => reply.labels.rid === re)) ?? root
+  const quoted = question.text.length > quoteLimit ? `${question.text.slice(0, quoteLimit)}…` : question.text
+  const guarded = guardReason(question.text) !== null || guardReason(quoted) !== null
+  const item = root.labels.rid ?? ''
+  return [
+    envelopeLine(id),
+    'The user answered in devchat:',
+    message.text,
+    '',
+    'For context, the question it answers:',
+    guarded ? 'The question is held by devchat\'s guard; read it in devchat.' : quoted,
+    '',
+    `Answer with devchat work note ${item} --re ${id} "<text>"; use --ask only for a new question. Run devchat work done ${item} when the work is complete.`,
+    '',
+    attemptLine(key),
+  ].join('\n')
+}
+
 /** Whether a delivery ID is a morning summary's, `summary@<date>`. */
 const isSummaryId = (id: string) => parseDeliveryId(id)?.kind === 'summary'
 
@@ -128,9 +183,9 @@ type BridgeOptions = {
   stateFile: string
   /**
    * The coordinator thread for a date, started when the day has none (§13, bridge step 2). S2.2
-   * starts it with the brief; a failed start is a `T3Error`. Without it the bridge delivers nothing
-   * (hub plan §3.6: the coordinator is off): a run checks the connection's state and stops, before
-   * it reads or writes its state file or the board, and Send again and Stop trying are refused, and no delivery has a state or a resend.
+   * starts it with the brief; a failed start is a `T3Error`. It is the `to` of a message whose root
+   * names no T3 thread. Without it (hub plan §3.6: the coordinator is off) such a message is not
+   * delivered, and the bridge delivers only to the roots' own threads.
    */
   coordinatorThread?: (date: string) => Promise<string>
   /**
@@ -154,9 +209,12 @@ const standingLimit = 100
 
 /**
  * The bridge (§13): one loop in the app, after the state writer's pass, that forwards the user's
- * messages to the coordinator. For each post in `work` and `msg` after its cursor, in log order, it
- * keeps the user's messages: a root in `msg` and a reply with `kind=answer`, a typed answer or an
- * accepted reaction, without `fwd`. For each it writes the delivery record `out:<rid>` once, sends
+ * messages. For each post in `work` and `msg` after its cursor, in log order, it keeps the user's
+ * messages: a root in `msg` and a reply with `kind=answer`, a typed answer or an accepted reaction,
+ * without `fwd`. A message under a root that names its T3 thread (`env` and `thread`) goes to that
+ * thread, on the root's machine, once the host's links show the machine reachable (hub plan §3.1,
+ * §3.2); any other goes to the day's coordinator thread, and only while a coordinator is set. For each
+ * it writes the delivery record `out:<rid>` once, sends
  * the envelope to the record's `to`, sets `fwd=<to>` on the message, and only then moves past it. A
  * message it cannot settle waits among the held attempts or the pending retries, and holds back the
  * later messages of its own thread, so two replies to one root arrive in order.
@@ -170,8 +228,9 @@ const standingLimit = 100
 export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500 }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
   /**
-   * The day's coordinator thread, the `to` of every record. Only a run that delivers reaches it, and
-   * without `coordinatorThread` no run delivers (`run`), so this throws only if that rule breaks.
+   * The day's coordinator thread, the `to` of a record whose root names no T3 thread. Only a message
+   * with such a root reaches it, and without `coordinatorThread` none is delivered (`recordFor`), so
+   * this throws only if that rule breaks.
    */
   const dayThread = (date: string) => {
     if (!coordinatorThread) throw new Error('the bridge has no coordinator thread to deliver to')
@@ -193,7 +252,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * gives none ends at an empty page. Only an intact message matches; with no match, a message sent
    * into the thread whose text T3 cut makes the read `unknown`, since it may be a try.
    */
-  async function sentSince(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
+  async function sentSince({ threadId, environmentId }: Target, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
     const keys = new Set(tries.map(({ key }) => attemptLine(key)))
     const shows = ({ role, text, truncated }: T3Message) => role === 'user' && !truncated && keys.has(text.split('\n').at(-1) ?? '')
     // A message sent into the thread whose text T3 cut may be one of the tries: without a match, the read proves nothing.
@@ -201,7 +260,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const absent = () => (cut ? 'unknown' : 'absent')
     let beforePosition: number | undefined
     for (let page = 0; page < readPages; page += 1) {
-      const { messages, earlierPosition } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }) })
+      const { messages, earlierPosition } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }), ...(environmentId === undefined ? {} : { environmentId }) })
       if (messages.some(shows)) return 'found'
       cut ||= messages.some(({ role, truncated }) => role === 'user' && truncated)
       if (earlierPosition === null) return absent()
@@ -219,25 +278,33 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * Whether T3 shows one of the tries: `found`, `absent`, `gone` when a read confirms the thread
    * does not exist, or `unknown` when the read failed otherwise. A lost connection throws.
    */
-  async function reconcile(threadId: string, tries: Try[]): Promise<'found' | 'absent' | 'gone' | 'unknown'> {
+  async function reconcile(target: Target, tries: Try[]): Promise<'found' | 'absent' | 'gone' | 'unknown'> {
     try {
-      return await sentSince(threadId, tries)
+      return await sentSince(target, tries)
     } catch (error) {
       if (!(error instanceof T3Error) || error.state) throw error
-      return error.kind === 'definite' && await threadMissing(threadId) ? 'gone' : 'unknown'
+      noteTimeout(target, error)
+      return error.kind === 'definite' && await threadMissing(target) ? 'gone' : 'unknown'
     }
   }
 
-  /** The delivery record for this message, written once with a new nonce; null when it cannot be delivered. */
+  /**
+   * The delivery record for this message, written once with a new nonce: `env` is set when its `to`
+   * is the root's own thread, read from the record (`to` equals its `thread`), so an existing record
+   * keeps the target it was written with. Null when the record cannot be used; `untargeted` when no
+   * record exists and the message has nowhere to go: its root names no thread and no coordinator is set.
+   */
   async function recordFor(port: BoardPort, id: string, message: MessageView, root: MessageView) {
     const existing = await findOwn(port, `out:${id}`)
     if (existing) {
-      const { to } = existing.labels
+      const { to, thread, env } = existing.labels
       const usable = !existing.deleted && existing.channel === channels.out && existing.re === null && to !== undefined
-      return usable ? { id: existing.id, to, undeliverable: existing.labels.undeliverable !== undefined } : null
+      return usable ? { id: existing.id, to, ...(to === thread && env !== undefined ? { env } : {}), undeliverable: existing.labels.undeliverable !== undefined } : null
     }
+    if (!targeted(root)) return 'untargeted'
+    const origin = originOf(root)
     const date = localDate(now())
-    const to = await dayThread(date)
+    const to = origin ? origin.thread : await dayThread(date)
     const { repo, machine, env, thread, dest } = root.labels
     const { channel, ...record } = deliveryRecord({
       id,
@@ -251,8 +318,51 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       ...Object.fromEntries(Object.entries({ repo, machine, env, thread, dest }).filter(([, value]) => value !== undefined)),
     })
     const posted = await port.post(channel, withDigest(record))
-    return { id: posted.id, to, undeliverable: false }
+    return { id: posted.id, to, ...(origin ? { env: origin.env } : {}), undeliverable: false }
   }
+
+  /**
+   * The host's links, read once per run when a delivery to a root's own thread first needs them
+   * (`reach`); `run` resets it. Null when the read failed in a way that says nothing of the connection.
+   */
+  let links: Promise<{ host: string; links: Map<string, T3Link> } | null> | undefined
+  /**
+   * The machines where a send or read ran out of time in this run (`run` resets it): one that links as
+   * reachable but does not answer then costs one timeout a run, not one per delivery, while the writer waits.
+   */
+  const timedOut = new Set<string>()
+  /** Notes a call on another machine that ran out of time; its other deliveries wait for the next run. */
+  const noteTimeout = ({ environmentId }: Target, error: T3Error) => {
+    if (environmentId !== undefined && error.reason === 'timeout') timedOut.add(environmentId)
+  }
+
+  /**
+   * Whether T3 can reach the machine `env` names now (hub plan §3.2), matched by environment ID,
+   * never by a machine's name: the host's own environment is reachable without a link; a link T3
+   * says expired, or whose `expiresAt` passed, is `link-expired`; any other link not `reachable`, or
+   * an environment the host neither is nor links to, is `offline`. `unlinked` when the links read
+   * failed, or a call there ran out of time earlier in this run; a lost connection throws, which ends the run.
+   */
+  async function reach(env: string): Promise<'reachable' | Unreachable | 'unlinked'> {
+    links ??= t3.links().then(
+      (read) => ({ host: read.environmentId, links: new Map(read.links.map((link) => [link.environmentId, link])) }),
+      (error: unknown) => {
+        if (!(error instanceof T3Error) || error.state) throw error
+        console.error('devchat: bridge: T3 did not list the host\'s links; deliveries to other machines wait for the next run')
+        return null
+      },
+    )
+    const known = await links
+    if (!known || timedOut.has(env)) return 'unlinked'
+    if (env === known.host) return 'reachable'
+    const link = known.links.get(env)
+    if (!link) return 'offline'
+    if (link.status === 'expired' || Date.parse(link.expiresAt) <= now().getTime()) return 'link-expired'
+    return link.status === 'reachable' ? 'reachable' : 'offline'
+  }
+
+  /** Whether a message under `root` has somewhere to go: its root's own thread, or the coordinator while one is set. */
+  const targeted = (root: MessageView) => coordinatorThread !== undefined || originOf(root) !== null
 
   /** Whether `message` may be a message to the coordinator, from its own labels alone. */
   const isCandidate = (message: MessageView) => !message.deleted && message.labels.by === 'user'
@@ -263,12 +373,13 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * Whether T3 confirms the thread is gone: a read that answers `thread-missing`. Any other
    * failure, a timeout among them, proves nothing; a connection failure ends the run.
    */
-  async function threadMissing(threadId: string) {
+  async function threadMissing({ threadId, environmentId }: Target) {
     try {
-      await t3.read({ threadId, limit: 1 })
+      await t3.read({ threadId, limit: 1, ...(environmentId === undefined ? {} : { environmentId }) })
       return false
     } catch (error) {
       if (!(error instanceof T3Error) || error.state) throw error
+      noteTimeout({ threadId, ...(environmentId === undefined ? {} : { environmentId }) }, error)
       return error.reason === 'thread-missing'
     }
   }
@@ -299,14 +410,16 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (!live) return 'settled'
     const id = message.labels.rid ?? ''
     const record = await recordFor(port, id, live.shown, live.root)
+    if (record === 'untargeted') return 'settled'
     if (!record) {
       console.error(`devchat: bridge: out:${id} is not a record the app can use; message ${id} is not forwarded`)
       return 'settled'
     }
     if (record.undeliverable) return 'settled'
+    const write = record.env === undefined ? envelope : originEnvelope
     return forward({
       port, state, id, record,
-      text: (key) => envelope({ id, key, message: live.shown, root: live.root, replies: live.replies }),
+      text: (key) => write({ id, key, message: live.shown, root: live.root, replies: live.replies }),
       mark: (to) => setLabelsUnlessDeleted(port, message.id, { set: { fwd: to } }),
     })
   }
@@ -317,10 +430,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * that T3 took it (`fwd`); `text` builds the envelope for an attempt key.
    */
   async function forward({ port, state, id, record, text, mark: setFwd }: {
-    port: BoardPort; state: BridgeState; id: string; record: { id: string; to: string }
+    port: BoardPort; state: BridgeState; id: string; record: { id: string; to: string; env?: string }
     text: (key: string) => string; mark: (to: string) => Promise<void>
   }): Promise<Outcome> {
-    const { to } = record
+    const { to, env } = record
+    const target: Target = { threadId: to, ...(env === undefined ? {} : { environmentId: env }) }
     const save = () => writeBridgeState(stateFile, state)
     const mark = async () => {
       await setFwd(to)
@@ -337,7 +451,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       await port.setLabels(record.id, { set: { undeliverable: 'to-missing', ...(unresolved ? { unconfirmed: '1' } : {}) } })
       delete state.attempts[id]
       await save()
-      console.error(`devchat: bridge: the coordinator thread of out:${id} is gone; it is not delivered`)
+      console.error(`devchat: bridge: the thread out:${id} goes to is gone; it is not delivered`)
       return 'settled' as const
     }
     const hold = async (attempt: Attempt) => {
@@ -347,12 +461,26 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return 'held' as const
     }
 
+    const attempt = state.attempts[id]
+    // A root's own thread on a machine T3 cannot reach now: nothing is sent or read there this run.
+    // A delivery the bridge already tried stays as it stands; a new one waits, and says why. Its
+    // earlier tries go unchecked, so a queued Send again reads `checking`, which Stop trying ends.
+    if (env !== undefined) {
+      const reached = await reach(env)
+      if (reached !== 'reachable') {
+        if (!attempt) return reached
+        if (attempt.tries.length > 0 && !attempt.unchecked) {
+          attempt.unchecked = true
+          await save()
+        }
+        return 'held'
+      }
+    }
     // Tries whose fate is unknown: a lost answer, or a run that died after recording one. Only a
     // try's key in the `to` thread marks the delivery; otherwise it is held and never sent again on
     // its own, since T3 may still show a try later. Each run reads again, before any send.
-    const attempt = state.attempts[id]
     if (attempt && attempt.tries.length > 0) {
-      const check = await reconcile(to, attempt.tries).catch(async (error: unknown) => {
+      const check = await reconcile(target, attempt.tries).catch(async (error: unknown) => {
         // A lost connection stops the run, and the check did not happen either way.
         attempt.unchecked = true
         await save()
@@ -364,7 +492,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       else delete attempt.unchecked
       if (check === 'unknown' || !attempt.resend) return hold(attempt)
     }
-    return sendTry({ id, to, text, state, attempt: attempt ?? { tries: [], resends: 0 }, mark, gone, hold })
+    return sendTry({ id, target, text, state, attempt: attempt ?? { tries: [], resends: 0 }, mark, gone, hold })
   }
 
   /**
@@ -372,8 +500,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * failure removes only this try: with earlier tries still unresolved, or a resend the user asked
    * for, the delivery stays held and the request stays queued; otherwise it is retried next run.
    */
-  async function sendTry({ id, to, text, state, attempt, mark, gone, hold }: {
-    id: string; to: string; text: (key: string) => string; state: BridgeState; attempt: Attempt
+  async function sendTry({ id, target, text, state, attempt, mark, gone, hold }: {
+    id: string; target: Target; text: (key: string) => string; state: BridgeState; attempt: Attempt
     mark: () => Promise<Outcome>; gone: () => Promise<Outcome>; hold: (attempt: Attempt) => Promise<Outcome>
   }): Promise<Outcome> {
     const resent = attempt.resend === true
@@ -384,9 +512,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     state.attempts[id] = attempt
     await writeBridgeState(stateFile, state)
     try {
-      await t3.send({ threadId: to, message: text(sent.key), clientRequestId: id })
+      await t3.send({ ...target, message: text(sent.key), clientRequestId: id })
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
+      noteTimeout(target, error)
       if (error.kind === 'uncertain') {
         delete attempt.refused
         await hold(attempt)
@@ -399,8 +528,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       const unresolved = resent || attempt.tries.length > 0
       if (!unresolved) delete state.attempts[id]
       await writeBridgeState(stateFile, state)
-      if (error.state) throw error
-      if (await threadMissing(to)) return gone()
+      // A root's own thread that runs above the token's level refuses only its own sends (hub plan
+      // §3.5): it pauses like any refused send, and the connection and the other threads go on.
+      const threadRefusal = error.state === 'mode-denied' && target.environmentId !== undefined
+      if (error.state && !threadRefusal) throw error
+      if (await threadMissing(target)) return gone()
       console.error(`devchat: bridge: T3 refused out:${id}; retrying next run: ${error.message}`)
       if (!unresolved) return 'retry'
       attempt.refused = true
@@ -459,8 +591,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         continue
       }
       blocked.add(root)
-      if (outcome === 'retry') {
-        state.pending.push({ rid: id, root, refused: true })
+      // Only a message whose attempt went waits among the pending; a held one stays an attempt.
+      if (outcome !== 'held') {
+        state.pending.push(pendingEntry(id, root, outcome))
         await writeBridgeState(stateFile, state)
       }
     }
@@ -473,9 +606,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       const message = await findOwn(port, `app:${item.rid}`)
       const outcome = message ? await deliver(port, state, message) : 'settled'
       if (outcome !== 'settled') blocked.add(item.root)
-      if (outcome === 'retry') item.refused = true
-      // Only a retry stays here; a held message waits among the attempts.
-      if (outcome !== 'retry') state.pending = state.pending.filter((other) => other !== item)
+      // A message that still waits stays here, with what keeps it now; a held one waits among the attempts.
+      state.pending = outcome === 'settled' || outcome === 'held'
+        ? state.pending.filter((other) => other !== item)
+        : state.pending.map((other) => (other === item ? pendingEntry(item.rid, item.root, outcome) : other))
       await writeBridgeState(stateFile, state)
     }
   }
@@ -488,7 +622,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
           const root = message.re ?? message.id
           const outcome = blocked.has(root) && isCandidate(message) ? 'behind' : await deliver(port, state, message)
           if (outcome !== 'settled') blocked.add(root)
-          if (outcome === 'retry' || outcome === 'behind') state.pending.push({ rid: message.labels.rid ?? '', root, ...(outcome === 'retry' ? { refused: true as const } : {}) })
+          if (outcome === 'behind') state.pending.push({ rid: message.labels.rid ?? '', root })
+          else if (outcome !== 'settled' && outcome !== 'held') state.pending.push(pendingEntry(message.labels.rid ?? '', root, outcome))
           state.cursor[channel] = message.id
           await writeBridgeState(stateFile, state)
         }
@@ -548,9 +683,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * order; other threads go on. A connection failure stops the run and keeps the cursor before the message.
    */
   async function run() {
-    if (!coordinatorThread) return checkStatus()
     const port = createBoardPort(openBoard())
     const state = await loadState(port)
+    links = undefined
+    timedOut.clear()
     try {
       status = await t3.status()
       if (status.state !== 'connected') return
@@ -569,18 +705,6 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (!(error instanceof T3Error)) throw error
     if (error.state) status = { state: error.state, ...(error.reason === 'unanswered' ? { reason: 'unanswered' as const } : {}) }
     console.error(`devchat: bridge: T3 ${error.kind === 'definite' ? 'refused' : 'did not answer'} a call; retrying next run: ${error.message}`)
-  }
-
-  /**
-   * A run that delivers nothing, while no coordinator is set: the token's state, for `/devchat.json`
-   * and the UI, and nothing more. No state file, no board read, no record, no send.
-   */
-  async function checkStatus() {
-    try {
-      status = await t3.status()
-    } catch (error) {
-      stopped(error)
-    }
   }
 
   // Runs and resend requests take turns, so neither writes the state file over the other.
@@ -602,7 +726,6 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * - `refused`: the delivery is not held, or the state file is from another epoch.
    */
   async function resend(delivery: string, request: string): Promise<'resend' | 'queued' | 'used' | 'sent' | 'conflict' | 'refused'> {
-    if (!coordinatorThread) return 'refused'
     const port = createBoardPort(openBoard())
     const state = await currentState(port)
     if (state && (boundElsewhere(state, request, delivery) || request in state.stops)) return 'conflict'
@@ -653,7 +776,6 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * - `refused`: the delivery is not refused, uncertain, or checking, or the state file is from another epoch.
    */
   async function stop(delivery: string, request: string): Promise<'stopped' | 'replay' | 'sent' | 'conflict' | 'refused'> {
-    if (!coordinatorThread) return 'refused'
     const port = createBoardPort(openBoard())
     const state = await currentState(port)
     if (state && stopConflicts(state, request, delivery)) return 'conflict'
@@ -674,7 +796,6 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /** How many Send again requests the bridge has sent per delivery still held, under the current epoch. */
   async function resends() {
-    if (!coordinatorThread) return {}
     const state = await currentState(createBoardPort(openBoard()))
     return Object.fromEntries(Object.entries(state?.attempts ?? {}).filter(([, attempt]) => attempt.resends > 0).map(([id, attempt]) => [id, attempt.resends]))
   }
@@ -720,11 +841,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   /**
    * Which unrecorded messages wait: a retry of it is pending, or it is past the cursor, where a run
    * that stopped early left it. The scan reads at most `scanLimit` posts per channel and stops once
-   * every message is found; a message beyond it gets no state, never `waiting`. While T3 is not
+   * every message is found; a message beyond it, or one with nowhere to go, gets no state, never `waiting`. While T3 is not
    * connected the UI shows no state, and runs leave the cursor behind, so no scan runs then.
    */
   async function waitingStates(port: BoardPort, state: BridgeState, unrecorded: string[], found: Record<string, DeliveryState>) {
-    const pending = new Map(state.pending.map(({ rid, refused }) => [rid, refused ? 'refused' as const : 'waiting' as const]))
+    const pending = new Map(state.pending.map(({ rid, refused, unreachable }): [string, DeliveryState] => [rid, refused ? 'refused' : unreachable ?? 'waiting']))
     const left = new Set(unrecorded.filter((id) => !pending.has(id)))
     for (const id of unrecorded) {
       const waits = pending.get(id)
@@ -734,7 +855,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     for (const channel of messageChannels) {
       for await (const message of pastCursor(port, channel, state.cursor[channel] ?? '0')) {
         const id = message.labels.rid ?? ''
-        if (isCandidate(message) && left.delete(id)) found[id] = 'waiting'
+        if (isCandidate(message) && left.delete(id)) {
+          // A message with nowhere to go is never delivered (`recordFor`), so it has no state.
+          const root = coordinatorThread !== undefined || message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
+          if (targeted(root)) found[id] = 'waiting'
+        }
         if (left.size === 0) return
       }
     }
@@ -781,7 +906,6 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /** Where each delivery stands, for the UI: see `DeliveryState`. A message the bridge never took up is left out. */
   async function deliveries(rids: string[]) {
-    if (!coordinatorThread) return {}
     const port = createBoardPort(openBoard())
     const state = await currentState(port)
     if (!state) return {}

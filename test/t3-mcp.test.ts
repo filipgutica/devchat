@@ -422,6 +422,36 @@ test('A send to an archived thread is a definite refusal: T3 refuses it before d
   await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'c' }), (error) => error instanceof T3Error && error.kind === 'uncertain')
 })
 
+/**
+ * T3's words, as of 0.1.14-nightly.20261202, for a linked machine that did not answer: `PeerLinks.resolve`
+ * with `transportFailure.unreachable`, `transportFailure.sessionNotStarted`, and `transportFailure.gateway`
+ * for a gateway timeout (504, Cloudflare's 524).
+ */
+const gatewayText = (status: number) => `The linked environment's address answered HTTP ${status} instead of T3 Code. That is usually a tunnel or proxy in front of it reporting that T3 Code there is down, restarting, or took too long. The call may still have run there.`
+const unansweredText = [
+  'laptop did not answer at https://laptop.example.ts.net. It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.',
+  'The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.',
+  gatewayText(504),
+  gatewayText(524),
+]
+
+test('A linked machine that did not answer, or a gateway timeout for it, in T3\'s words, plain or with its code, is a timeout there; a lost reply or another gateway status is not', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const timeout = (error: unknown) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === 'timeout' && error.state === undefined
+  for (const [n, message] of unansweredText.entries()) {
+    stub.toolError = message
+    await assert.rejects(client.send({ threadId: 't-1', message: 'x', clientRequestId: `a${n}`, environmentId: 'env-laptop' }), timeout)
+    stub.toolError = JSON.stringify({ code: 'orchestration_error', message })
+    await assert.rejects(client.read({ threadId: 't-1', limit: 1, environmentId: 'env-laptop' }), timeout)
+  }
+  // A lost reply, and a gateway that answered for a machine without a timeout, are not.
+  for (const [n, message] of ['The connection to the linked environment dropped before its reply arrived. The call may still have run there.', gatewayText(502)].entries()) {
+    stub.toolError = message
+    await assert.rejects(client.send({ threadId: 't-1', message: 'x', clientRequestId: `b${n}`, environmentId: 'env-laptop' }), (error) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === undefined)
+  }
+})
+
 test('An mcp-session-id sent twice, with a space or a character past ASCII, or over 1024 characters is refused, and no call goes out under it', async (t) => {
   const { stub, client } = await startClient(t)
   await client.connect('AUTO-FIRST0000001')
@@ -1111,7 +1141,7 @@ test('Without t3 there is no T3 connection; with t3, coordinator or not, buildin
   assert.deepEqual(info.t3, { state: 'off' })
 })
 
-test('With t3 and no coordinator, /devchat.json says connected, the bridge delivers nothing (no record, send, launch, fwd, or state file), and a root with env and thread gets its title from T3', async (t) => {
+test('With t3 and no coordinator, /devchat.json says connected, the user\'s answer goes to its root\'s own thread in the root\'s env, a message root goes nowhere, and the root gets its title from T3', async (t) => {
   const stub = await startStub(t)
   const { handle, close } = createMemoryBoard()
   t.after(close)
@@ -1119,9 +1149,7 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   t.after(() => rm(dir, { recursive: true, force: true }))
   const settings = { allowlist: ['example'], machines: { laptop: 'env-laptop' }, t3: { origin: stub.origin, access: 'auto' as const } }
   const writer = createStateWriter({ settings, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
-  // How often the connection, its bridge and origin fill, opened the board.
-  let opened = 0
-  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => (opened += 1, handle) })
+  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => handle })
   assert.ok(connection)
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: connection, every: 60_000 })
   t.after(() => loop.stop())
@@ -1132,8 +1160,12 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   const t3 = async () => (await (await globalThis.fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json() as { t3: unknown }).t3
 
   await connection.client.connect('AUTO-FIRST0000001')
-  // The work item's thread runs on the laptop, under Codex, though the client said Claude Code.
+  // The work item's thread runs on the laptop, under Codex, though the client said Claude Code; the host links to the laptop.
   stub.fake.addThread({ threadId: 't3-thread-1', title: 'Ship the draft PR', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  // The app runs on the wall clock, so the link expires a month after it, not on a fixed date.
+  stub.fake.setLinks([{ environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }])
+  // First enable: the bridge starts after every post on the board.
+  await loop.wake()
   // The user's message root, and the user's answer to an agent's question in a work item with a thread.
   assert.ok(!('refused' in await writer.writeUser({ kind: 'msg', rid: ui(1), text: 'A message.' })))
   const agent = { v: 1, by: 'laptop-claude' } as const
@@ -1150,22 +1182,22 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   assert.deepEqual(Object.keys(reported).sort(), ['access', 'expiresAt', 'origin', 'state'])
   assert.deepEqual([reported.state, reported.access, reported.origin], ['connected', 'auto', stub.origin])
   assert.ok(!JSON.stringify(reported).includes('secret'), 'the stub\'s tokens end in -secret')
-  // One read, in the root's env, for its title; nothing else but the status checks.
-  assert.deepEqual({ ...stub.fake.calls, status: 0 }, { launch: 0, send: 0, read: 1, status: 0, links: 0, projects: 0 })
-  assert.deepEqual(stub.tools(), ['initialize', 'notifications/initialized', 'ping', `tools/call:${t3Tools.read}`])
-  assert.deepEqual(stub.fake.targets, [{ call: 'read', threadId: 't3-thread-1', environmentId: 'env-laptop' }])
+  // One links read, one send of the answer, and one read for the title, each on the laptop; no launch.
+  assert.deepEqual({ ...stub.fake.calls, status: 0 }, { launch: 0, send: 1, read: 1, status: 0, links: 1, projects: 0 })
+  assert.deepEqual(stub.fake.targets, [
+    { call: 'send', threadId: 't3-thread-1', environmentId: 'env-laptop' },
+    { call: 'read', threadId: 't3-thread-1', environmentId: 'env-laptop' },
+  ])
+  assert.equal(stub.fake.messages('t3-thread-1')[0]?.text.split('\n')[0], `[devchat delivery] id=${ui(2)}`)
   const root = await handle.posted('app:work-1')
   assert.deepEqual([root.labels.title, root.labels.harness, root.labels.machine, root.labels.env], ['Ship the draft PR', 'codex', 'laptop', 'env-laptop'])
-  assert.deepEqual((await handle.channel('out').messages()).messages, [], 'no delivery record')
-  for (const rid of [ui(1), ui(2)]) assert.equal((await handle.posted(`app:${rid}`)).labels.fwd, undefined, `${rid} carries no fwd`)
-  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
-  await assert.rejects(stat(join(dir, 'coordinator-state.json')), { code: 'ENOENT' })
-  // Send again and Stop trying are refused, and no delivery has a state or a resend, with no board read.
-  const before = opened
+  assert.equal((await handle.posted(`app:${ui(2)}`)).labels.fwd, 't3-thread-1')
+  // The message root has no thread to go to: no record, no fwd, no state, and Send again and Stop trying are refused.
+  assert.deepEqual((await handle.channel('out').messages()).messages.map(({ labels }) => labels.rid), [ui(2)])
+  assert.equal((await handle.posted(`app:${ui(1)}`)).labels.fwd, undefined)
   assert.equal(await connection.bridge.resend(ui(1), ui(3)), 'refused')
   assert.equal(await connection.bridge.stop(ui(1), ui(4)), 'refused')
   assert.deepEqual(await connection.bridge.deliveries([ui(1), ui(2)]), {})
   assert.deepEqual(await connection.bridge.resends(), {})
-  assert.equal(opened, before, 'the bridge opened no board')
-  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(dir, 'coordinator-state.json')), { code: 'ENOENT' })
 })

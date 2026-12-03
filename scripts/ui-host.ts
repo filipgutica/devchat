@@ -10,7 +10,7 @@ import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
 import { createOriginFill } from '../src/server/origins.ts'
 import { approvalCode, T3ConnectError } from '../src/server/t3-mcp.ts'
-import { T3Error } from '../src/server/t3-port.ts'
+import { T3Error, type T3Link } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { createPush, type PushSend } from '../src/server/push.ts'
 import { createBoardPort } from '../src/server/board-port.ts'
@@ -79,8 +79,8 @@ export async function startUiHost({
   process.env.XDG_CONFIG_HOME = server.configHome
   await setupBoard(board(), login, () => {})
   const stateDir = await mkdtemp(join(directory, 'app-'))
-  // The seed's two machines, so a root from either gets `env`, and with `t3` its thread's title.
-  const writer = createStateWriter({ settings: { allowlist, machines: { desktop: 'env-desktop', laptop: 'env-laptop' } }, stateFile: join(stateDir, 'app-state.json') })
+  // The seed's machines, so a root from any gets `env`, and with `t3` its thread's title and its answers' delivery.
+  const writer = createStateWriter({ settings: { allowlist, machines: { desktop: 'env-desktop', laptop: 'env-laptop', server: 'env-server' } }, stateFile: join(stateDir, 'app-state.json') })
   // The coordinator: one T3 thread a day, as S2.2 will start it with the brief.
   const fake = createT3Fake()
   /** What every T3 call fails with, until the UI connects again. */
@@ -104,6 +104,8 @@ export async function startUiHost({
   const refusing = new Set<string>()
   /** Threads where every send and read times out, so a check of an earlier send never finishes. */
   const stalled = new Set<string>()
+  /** The machines the host's T3 links to, which `seed` sets. */
+  let links: T3Link[] = []
   const t3Port: typeof fake.port = {
     ...fake.port,
     async send(input) {
@@ -114,6 +116,12 @@ export async function startUiHost({
     async read(input) {
       if (stalled.has(input.threadId)) throw new T3Error('the read timed out', { kind: 'uncertain' })
       return fake.port.read(input)
+    },
+    // Apart from the fake's queued failures, which the seed aims at one send each: every run that
+    // has an answer for another machine lists the links first.
+    async links() {
+      if (failing !== null) throw new T3Error('T3 refused the call', { kind: 'definite', state: failing })
+      return { environmentId: 'env-host', links }
     },
     async status() {
       // As the T3 client reports a ping T3 does not answer: not connected, the token kept.
@@ -258,7 +266,9 @@ export async function startUiHost({
      * could confirm it, one T3 refuses (paused, with Stop trying), one the user stopped trying, one
      * whose send timed out (Delivery uncertain, with Send again and Stop trying), one sent again whose check of the
      * earlier send keeps timing out (checking, with Stop trying), and the rest
-     * sent to the coordinator, one with its reply and one an answer in a work thread. It seeds the
+     * sent to the coordinator, one with its reply. Answers in work threads go to each root's own T3
+     * thread (hub plan §3.5): one delivered on desktop, one waiting while the host's link to laptop
+     * has expired, and one waiting while server is offline. It seeds the
      * guidance records of `seedGuidance` too.
      */
     async seed() {
@@ -280,6 +290,12 @@ export async function startUiHost({
         // and seed-work-4's harness becomes Claude Code, as T3 runs it, over the T3 Code it claimed.
         fake.addThread({ threadId: '4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28', title: 'Docs preview deploys for pull requests', providerInstanceId: 'codex', environmentId: 'env-desktop' })
         fake.addThread({ threadId: 'a3f81c0e-2d7b-4c95-8e61-0b4f7a2d9c53', title: 'Restore the board from a backup', providerInstanceId: 'claudeAgent', environmentId: 'env-laptop' })
+        fake.addThread({ threadId: '9c2e5a71-6b0d-4f38-a1e9-5d7c3b8f2a46', title: 'Rotate the nightly backup', providerInstanceId: 'codex', environmentId: 'env-server' })
+        // The host's links: desktop answers, the link to laptop expired, and server has none, so it reads offline.
+        links = [
+          { environmentId: 'env-desktop', label: 'desktop', status: 'reachable', access: 'full-access', expiresAt: new Date(Date.now() + 30 * day).toISOString() },
+          { environmentId: 'env-laptop', label: 'laptop', status: 'expired', access: 'full-access', expiresAt: new Date(Date.now() - day).toISOString() },
+        ]
       }
       // Each origin line the rows show (contract 4): a harness with a T3 thread (Claude Code, Codex,
       // T3 Code), a CLI session with no thread, a machine only, and none at all, as an older root has.
@@ -322,6 +338,10 @@ export async function startUiHost({
         { ...agent, rid: 'seed-work-5', kind: 'work', channel: 'work', text: 'Add a local seed for browser checks', repo: 'example/devchat' },
         { ...agent, rid: 'seed-done-5', kind: 'done', root: 'seed-work-5', text: '' },
         { ...agent, by: 'desktop-codex', rid: 'seed-ask-3', kind: 'ask', root: 'seed-work-3', text: 'Deploy previews for every branch, or only for pull requests?' },
+        { ...agent, rid: 'seed-ask-5', kind: 'ask', root: 'seed-work-4', text: 'Restore into a fresh board, or over the current one?' },
+        { ...agent, by: 'server-codex', rid: 'seed-work-6', kind: 'work', channel: 'work', text: 'Rotate the nightly backup to the new drive',
+          machine: 'server', harness: 'codex', thread: '9c2e5a71-6b0d-4f38-a1e9-5d7c3b8f2a46' },
+        { ...agent, by: 'server-codex', rid: 'seed-ask-6', kind: 'ask', root: 'seed-work-6', text: 'Keep the old drive as a second copy?' },
       ]
       // A message the user sent, queued by the coordinator, with a worker's question it answered by 👍.
       const message = 'ui-00000000-0000-4000-8000-000000000002'
@@ -334,6 +354,8 @@ export async function startUiHost({
       await pass()
       await writer.writeUser({ kind: 'todo', rid: 'ui-00000000-0000-4000-8000-000000000020', text: 'Check the new board backup restores.', repo: 'example/devchat' })
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000001', root: 'seed-work-3', re: 'seed-ask-3', text: 'Only for pull requests.' })
+      await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000014', root: 'seed-work-4', re: 'seed-ask-5', text: 'Into a fresh board, please.' })
+      await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000015', root: 'seed-work-6', re: 'seed-ask-6', text: 'Yes, keep it for a month.' })
       await writer.writeUser({ kind: 'react', rid: 'ui-00000000-0000-4000-8000-000000000003', root: message, re: 'seed-ask-4', react: 'up' })
       await this.seedGuidance()
       if (bridge) {
