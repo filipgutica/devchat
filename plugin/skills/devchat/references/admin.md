@@ -261,18 +261,22 @@ After the switch, `devchat doctor` compares Field Guide's store with `switch-sto
 
 - `create`, for an active or candidate record that maps no Field Guide ID (no `mig.<n>` label), on the board, in `local/guide/`, or as a capture waiting in `outbox/guide/`: Field Guide's `submit`, an active record as an explicit preference.
 - `retire`, for each source of a migrated record that is now withdrawn, superseded, or archived, or has a retire waiting: Field Guide's `transition` with a `withdraw`, its input on stdin.
-- Not replayed: triggers, pins, observations, promotions, and the undo of a retire. A retire whose source Field Guide already withdrew fails on a rerun, harmlessly.
-- With the work lanes on, a local or waiting record whose text the lane refuses gets no line; the header counts it.
+- Not replayed: triggers, pins, observations, promotions, and the undo of a retire.
+- Every machine's list holds the board's lines, so the loop below runs each line once, however many lists hold it. A retire whose source Field Guide already withdrew, in a later run of the loop, fails harmlessly.
+- With the work lanes on, a local or waiting record whose text the lane refuses gets no line; the header counts it. A waiting write in `outbox/guide/` that cannot be read gets no line either; the header counts it too.
 
-Each command runs `node "$FIELD_GUIDE_CLI"` with `--repo-root .`, and `--guide-root "$FIELD_GUIDE_ROOT"` when that is set. Save each machine's list as `rollback-<machine>.txt` in one folder, and run this from that folder. Set `FIELD_GUIDE_CLI` to Field Guide's `field-guide.mjs`, `SHARED` to any git checkout (for shared lines), and `CHECKOUTS` to a folder with a checkout of each `<owner>/<repo>` at `CHECKOUTS/<owner>/<repo>`. It runs only guidance lines, each from its checkout, names each line that failed, and exits non-zero if any did.
+Each command runs `node "$FIELD_GUIDE_CLI"` with `--repo-root .`, and `--guide-root "$FIELD_GUIDE_ROOT"` when that is set. Save each machine's list as `rollback-<machine>.txt` in one folder, and run this from that folder. Set `FIELD_GUIDE_CLI` to Field Guide's `field-guide.mjs`, `SHARED` to any git checkout (for shared lines), and `CHECKOUTS` to a folder with a checkout of each `<owner>/<repo>` at `CHECKOUTS/<owner>/<repo>`. It runs only guidance lines, each once and from its checkout, names each line that failed, and exits non-zero if any did.
 
   ```sh
   (
     : "${FIELD_GUIDE_CLI:?}" "${SHARED:?}" "${CHECKOUTS:?}"
-    failed=0
+    nl=$(printf '\n.'); nl=${nl%.}
+    failed=0 seen=$nl
     for list in rollback-*.txt; do
       while IFS= read -r line; do
         case $line in *'${FIELD_GUIDE_CLI:?'*) ;; *) continue ;; esac
+        case $seen in *"$nl$line$nl"*) continue ;; esac
+        seen=$seen$line$nl
         where=${line#* }; where=${where#* }; where=${where%% *}
         cmd=${line#* }; cmd=${cmd#* }; cmd=${cmd#* }
         if [ "$where" = shared ]; then dir=$SHARED; else dir=$CHECKOUTS/$where; fi

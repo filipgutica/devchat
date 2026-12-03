@@ -3364,9 +3364,15 @@ const guideRecordLines = ({ rid, where, text, labels, retiring }) => {
   return !isLiveState(labels.state) || retiring ? sources.map((id) => guideRetireLine({ rid, where, id })) : []
 }
 
-/** Every guidance line this machine knows: board records, waiting captures not on the board yet, and `local/guide/`. */
+/**
+ * Every guidance line this machine knows: board records, waiting captures not on the board yet, and
+ * `local/guide/`. A waiting write that cannot be read, or is not a guidance write, gets
+ * `{ op: 'unreadable' }`, which the header counts (filip-stack#306).
+ */
 const guidanceExportLines = ({ board, env, config, hidden }) => {
-  const queued = entriesIn(guideOutboxDir(env)).filter((entry) => entry && guideEntryProblem({ entry, config }) === null)
+  const read = outboxNames(guideOutboxDir(env)).map((name) => readOutboxEntry(join(guideOutboxDir(env), name))).filter(({ gone }) => !gone)
+  const isWrite = ({ entry }) => entry !== undefined && guideEntryProblem({ entry, config }) === null
+  const queued = read.filter(isWrite).map(({ entry }) => entry)
   const retiring = new Set(queued.filter(({ op, transition }) => op === 'label' && transition === 'retire').map(({ channel, rid }) => `${channel} ${rid}`))
   const standing = new Set((board ?? []).map(({ channel, rid }) => `${channel} ${rid}`))
   // Text a work lane refuses stays out of a line that would carry it off this machine (R3.3).
@@ -3376,6 +3382,7 @@ const guidanceExportLines = ({ board, env, config, hidden }) => {
     ...queued.filter(({ op, channel, labels }) => op === 'capture' && !standing.has(`${channel} ${labels.rid}`))
       .flatMap(({ channel, text, labels }) => guideRecordLines({ rid: labels.rid, where: whereOfChannel(channel), text, labels }).map(unless([text, labels.subject]))),
     ...readLocalGuidance(env).flatMap(({ rid, repo, text, labels }) => guideRecordLines({ rid, where: repo ?? 'shared', text, labels }).map(unless([text, labels.subject]))),
+    ...read.filter((each) => !isWrite(each)).map(() => ({ op: 'unreadable' })),
   ]
 }
 
@@ -3408,10 +3415,12 @@ const adminExport = async ({ args, env, out }) => {
   for (const { line } of all) if (line) out(line)
   if (!switched) return 0
   const guideHidden = guideLines.filter(({ op }) => op === 'hidden').length
+  const guideUnreadable = guideLines.filter(({ op }) => op === 'unreadable').length
   out("# Guidance lines replay what devchat holds into Field Guide's store. Set FIELD_GUIDE_CLI to Field Guide's field-guide.mjs, and run each project line from a checkout of its <where> repo, a shared line from any checkout (references/admin.md has the loop). A retire takes its input on stdin.")
-  out('# Not replayed: triggers, pins, observations, promotions, and the undo of a retire. A retire whose source Field Guide already withdrew fails on a rerun, harmlessly.')
+  out("# Not replayed: triggers, pins, observations, promotions, and the undo of a retire. Every machine's list holds the board's lines: admin.md's loop runs each line once. A retire whose source Field Guide already withdrew fails on a later run, harmlessly.")
   if (!pull.guidance) out('# Board guidance is left out: this list may be incomplete.')
   if (guideHidden > 0) out(`# ${guideHidden} guidance record(s) left out: work lanes are on here, and the work lane refuses their text, or the term list is closed.`)
+  if (guideUnreadable > 0) out(`# ${guideUnreadable} waiting guidance write(s) in outbox/guide/ left out: unreadable, or not a guidance write. Fix or remove each such file, then export again.`)
   for (const { line } of guideLines) if (line) out(line)
   return 0
 }

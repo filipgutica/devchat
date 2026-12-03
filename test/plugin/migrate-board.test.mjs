@@ -1321,7 +1321,7 @@ test('M3 rule 1: migrate local refuses while a field-guide plugin is on in Claud
 
   resetProxy()
   const output = await ok(migrateLocal(host, { guideRoot: store }))
-  assert.deepEqual(proxy.requests.filter(({ method }) => method !== 'GET'), [], 'migrate local reads the board with GETs only')
+  assert.deepEqual(proxy.requests.filter(({ method }) => method !== 'GET'), [], 'migrate local reads the board with GETs only, and its sync had no outbox entry to send')
   assert.match(output, /^moved 1 record\(s\) to local\/guide\/, 0 already there$/mu)
   assert.match(output, new RegExp(`^${idOf(noGithub)} stays in Field Guide's files on this machine: not-github$`, 'mu'))
   assert.match(output, new RegExp(`^switched: guidance on this machine now lives in devchat \\(plan ${hash}\\)$`, 'mu'))
@@ -1587,7 +1587,8 @@ test('M12: the rollback list replays a local capture, a waiting capture, and a r
   const listDir = join(root, 'drill-lists')
   mkdirSync(join(listDir, 'checkouts', 'other-owner'), { recursive: true })
   symlinkSync(thing, join(listDir, 'checkouts', drillRepo))
-  writeFileSync(join(listDir, 'rollback-host-drill.txt'), `${[...output.split('\n').filter((line) => line.startsWith('#')), ...lines].join('\n')}\n`)
+  // Every machine's list holds the board's lines: two lists with the same lines run each once.
+  for (const name of ['host-drill', 'laptop']) writeFileSync(join(listDir, `rollback-${name}.txt`), `${[...output.split('\n').filter((line) => line.startsWith('#')), ...lines].join('\n')}\n`)
   const fakeCli = join(root, 'fake-field-guide.mjs')
   writeFileSync(fakeCli, `import { appendFileSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2)
@@ -1603,7 +1604,7 @@ appendFileSync(${JSON.stringify(join(root, 'fake-field-guide.log'))}, JSON.strin
   const guideRun = spawnSync('/bin/sh', ['-c', guideLoop], { cwd: listDir, env, encoding: 'utf8' })
   assert.equal(guideRun.status, 0, guideRun.stderr)
   const calls = readFileSync(join(root, 'fake-field-guide.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-  // In list order: the board's retires, the waiting capture, then the local one.
+  // In list order, each once: the board's retires, the waiting capture, then the local one.
   assert.deepEqual(calls.map(({ args, cwd }) => [args[0], realpathSync(cwd)]), [
     ['transition', realpathSync(tools)], ['transition', realpathSync(tools)], ['transition', realpathSync(tools)], ['submit', realpathSync(tools)], ['submit', realpathSync(thing)],
   ])
@@ -1628,6 +1629,27 @@ test('M12: with the work lanes on, the rollback list leaves out a local guidance
   assert.match(output, /^# 1 guidance record\(s\) left out: work lanes are on here/mu)
   assert.match(output, /^# Board guidance is left out: this list may be incomplete\.$/mu)
   assert.equal(output.split('\n').filter((line) => line.startsWith('create g-')).length, 1)
+  // A waiting write that cannot be read is counted, not dropped without a word (filip-stack#306).
+  mkdirSync(join(laptop.home, 'state', 'devchat', 'outbox', 'guide'), { recursive: true })
+  writeFileSync(join(laptop.home, 'state', 'devchat', 'outbox', 'guide', 'g000000000001-capture-broken.json'), '{ not json')
+  assert.match(await ok(exportRollback(laptop)), /^# 1 waiting guidance write\(s\) in outbox\/guide\/ left out: unreadable, or not a guidance write\. Fix or remove each such file, then export again\.$/mu)
+})
+
+test('M10a: a sync that stops after the local moves writes neither switch-store.json nor the flag, and a rerun finishes', async () => {
+  const offList = tools('Other-Owner/Late-Sync', learning('m10 sync stops'))
+  const { host, store, hash } = await migratedHost({ name: 'host-l5', records: [shared(learning('m10 kept')), offList] })
+  // Only sync reads the todos channel: its pull fails after the moves.
+  proxy.fault = (req) => (req.url.includes('channel=todos') ? 503 : null)
+  const stopped = await migrateLocal(host, { guideRoot: store })
+  proxy.fault = () => null
+  assert.equal(stopped.status, 1)
+  assert.match(stopped.stderr, /the sync stopped: .*Run migrate local again once it passes\. Nothing more was written\./u)
+  assert.equal(readdirSync(join(host.home, 'state', 'devchat', 'local', 'guide')).length, 1, 'the move happened before the sync')
+  assert.deepEqual([flagOf(host), existsSync(stateFile(host, 'switch-store.json'))], [null, false], 'nothing after the sync was written')
+  const rerun = await ok(migrateLocal(host, { guideRoot: store }))
+  assert.match(rerun, /^moved 0 record\(s\) to local\/guide\/, 1 already there$/mu)
+  assert.equal(flagOf(host).plan, hash)
+  assert.ok(existsSync(stateFile(host, 'switch-store.json')))
 })
 
 test('M11: a listed term in a held Field Guide record and in a lane todo queued before it was listed is absent from every request, line, bundle, and the real devchat-host export after the migration and a sync', async () => {
