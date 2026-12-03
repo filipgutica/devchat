@@ -61,6 +61,8 @@ const bridgeStateSchema = z.object({
     root: z.string(),
     /** T3 refused this message's send, as opposed to it waiting behind another in its thread. */
     refused: z.literal(true).optional(),
+    /** Why T3 refused it, when T3 said: a launch whose model the machine does not offer. */
+    refusal: z.literal('model-unavailable').optional(),
     /** Its origin thread's machine was not reachable at the last try, so nothing was sent (hub plan §3.2). */
     unreachable: z.enum(['offline', 'link-expired']).optional(),
   })).default([]),
@@ -82,6 +84,8 @@ const bridgeStateSchema = z.object({
     resends: z.number().int().nonnegative().default(0),
     /** T3 refused the last resend, while an earlier try is unresolved or the request stays queued. */
     refused: z.literal(true).optional(),
+    /** Why T3 refused it, as for a pending message. */
+    refusal: z.literal('model-unavailable').optional(),
     /**
      * A launch T3 answered: the thread it started and the try it took, saved before the root's
      * labels, so a run that failed to set them sets them from this, with no second launch.
@@ -101,10 +105,10 @@ type Attempt = BridgeState['attempts'][string]
 
 /**
  * What one message came to in a run. All but `settled` keep the later messages of its thread waiting.
- * `retry`: T3 refused its send. `offline` and `link-expired`: its origin thread's machine is not
+ * `retry`: T3 refused its send; `model-unavailable`: T3 refused a launch's model. `offline` and `link-expired`: its origin thread's machine is not
  * reachable, so nothing was sent; `unlinked`: the links read failed, so the run could not tell.
  */
-type Outcome = 'settled' | 'retry' | 'held' | Unreachable | 'unlinked'
+type Outcome = 'settled' | 'retry' | 'model-unavailable' | 'held' | Unreachable | 'unlinked'
 type Unreachable = 'offline' | 'link-expired'
 type Pending = BridgeState['pending'][number]
 /** The thread a send or read acts on, and the machine it is on when it is not the host's coordinator thread. */
@@ -120,7 +124,8 @@ type Taken = { accepted: Try; runId?: string | undefined; status?: string | unde
 /** The pending entry for a message whose delivery waits: what kept it, when anything did. */
 const pendingEntry = (rid: string, root: string, outcome: Outcome): Pending => ({
   rid, root,
-  ...(outcome === 'retry' ? { refused: true as const } : {}),
+  ...(outcome === 'retry' || outcome === 'model-unavailable' ? { refused: true as const } : {}),
+  ...(outcome === 'model-unavailable' ? { refusal: outcome } : {}),
   ...(outcome === 'offline' || outcome === 'link-expired' ? { unreachable: outcome } : {}),
 })
 
@@ -730,6 +735,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       noteTimeout(env, error)
       if (error.kind === 'uncertain') {
         delete attempt.refused
+        delete attempt.refusal
         await hold(attempt)
         if (error.state) throw error
         return 'held'
@@ -747,8 +753,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       if (error.state && !threadRefusal) throw error
       if (gone && await threadMissing(gone.target)) return gone.mark()
       console.error(`devchat: bridge: T3 refused out:${id}; retrying next run: ${error.message}`)
-      if (!unresolved) return 'retry'
+      const model = error.reason === 'model-unavailable'
+      if (!unresolved) return model ? 'model-unavailable' : 'retry'
       attempt.refused = true
+      if (model) attempt.refusal = 'model-unavailable'
+      else delete attempt.refusal
       return hold(attempt)
     }
     // A send that went through proves the connection; the status check's `expiresAt` still holds.
@@ -1163,7 +1172,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (labels.undeliverable === 'given-up') return unconfirmed ? 'given-up-unconfirmed' : 'given-up'
     if (labels.undeliverable !== undefined) return unconfirmed ? 'unconfirmed' : 'undeliverable'
     const attempt = state.attempts[id]
-    if (attempt?.refused) return 'refused'
+    if (attempt?.refused) return attempt.refusal ?? 'refused'
     if (attempt?.resend) return attempt.unchecked ? 'checking' : 'sending'
     if (attempt?.held) return 'uncertain'
     // A try T3 has not answered yet, in flight or left by a run that died: not late, only unconfirmed.
@@ -1202,7 +1211,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * connected the UI shows no state, and runs leave the cursor behind, so no scan runs then.
    */
   async function waitingStates(port: BoardPort, state: BridgeState, unrecorded: string[], found: Record<string, DeliveryState>) {
-    const pending = new Map(state.pending.map(({ rid, refused, unreachable }): [string, DeliveryState] => [rid, refused ? 'refused' : unreachable ?? 'waiting']))
+    const pending = new Map(state.pending.map(({ rid, refused, refusal, unreachable }): [string, DeliveryState] => [rid, refused ? refusal ?? 'refused' : unreachable ?? 'waiting']))
     const left = new Set(unrecorded.filter((id) => !pending.has(id)))
     for (const id of unrecorded) {
       const waits = pending.get(id)
@@ -1250,9 +1259,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       if (found[id] || !(attempt.held || attempt.resend) || !await unforwarded(port, id)) continue
       found[id] = await marked(id) ?? recordedState(id, {}, state)
     }
-    for (const { rid: id, refused } of state.pending) {
+    for (const { rid: id, refused, refusal } of state.pending) {
       if (!refused || found[id] || !await unforwarded(port, id)) continue
-      found[id] = await marked(id) ?? 'refused'
+      found[id] = await marked(id) ?? refusal ?? 'refused'
     }
     // A watched delivery T3 took: its line once its run waits, is answered, ended, or found no answer.
     for (const [id, { state: watched }] of Object.entries(state.watches)) {

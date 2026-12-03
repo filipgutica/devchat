@@ -109,6 +109,8 @@ export async function startUiHost({
   const stalled = new Set<string>()
   /** Launches T3 performs whose answer is then lost, by `clientRequestId`: Send work reads Start uncertain. */
   const lostLaunches = new Set<string>()
+  /** Launches T3 refuses every time, by `clientRequestId`, since the machine's provider does not offer the model. */
+  const unofferedModels = new Set<string>()
   /** The machines the host's T3 links to, which `seed` sets. */
   let links: T3Link[] = []
   const t3Port: typeof fake.port = {
@@ -123,6 +125,7 @@ export async function startUiHost({
       return fake.port.read(input)
     },
     async launch(input) {
+      if (unofferedModels.has(input.clientRequestId)) throw new T3Error('T3 refused the launch: the model is not available on that machine', { kind: 'definite', reason: 'model-unavailable' })
       const launched = await fake.port.launch(input)
       // Once: Send again then gets T3's answer, which names the same thread (one token session).
       if (lostLaunches.delete(input.clientRequestId)) throw new T3Error('the answer was lost', { kind: 'uncertain' })
@@ -312,7 +315,8 @@ export async function startUiHost({
   /**
    * Send work (hub plan §3.4, §3.5): the projects on each machine, so the sheet shows desktop with
    * repos, studio (the host) with none, laptop's link expired, and server offline; a work item started on desktop
-   * whose first turn reported back; one whose launch answer was lost (Start uncertain); and a reply
+   * whose first turn reported back; one whose launch answer was lost (Start uncertain); one T3
+   * refuses, since desktop's provider does not offer the model; and a reply
    * whose thread is gone, which offers Start a new thread with this.
    */
   async function seedSendWork() {
@@ -339,6 +343,8 @@ export async function startUiHost({
     await pass()
     await pass()
     lostLaunches.add(await launch(32, 'Bump Board to 0.57 and run the board tests.'))
+    await pass()
+    unofferedModels.add(await launch(34, 'Profile the board read on a slow phone.'))
     await pass()
     // A work item whose thread was deleted before the user's answer reached it.
     fake.addThread({ threadId: '5d8a0c62-bf71-42de-a395-a1624fbd7e58', title: 'Tidy the export folder', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })

@@ -115,9 +115,10 @@ export class T3Error extends Error {
    * `thread-missing`: T3 answered that the thread does not exist, a definite failure that a retry
    * cannot fix. `unanswered`: T3 did not answer at all, so the token's state is unknown. `timeout`:
    * the call ran out of time with no answer, as a read in an environment whose machine is off does,
-   * or T3 says the linked machine did not answer.
+   * or T3 says the linked machine did not answer. `model-unavailable`: T3 refused a launch before
+   * starting anything, since the machine's provider does not offer the model.
    */
-  readonly reason: 'thread-missing' | 'unanswered' | 'timeout' | undefined
+  readonly reason: 'thread-missing' | 'unanswered' | 'timeout' | 'model-unavailable' | undefined
   constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: T3Error['reason'] }) {
     super(message)
     this.name = 'T3Error'

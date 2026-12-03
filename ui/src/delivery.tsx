@@ -49,6 +49,8 @@ const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string>
   sending: 'Sending again',
   checking: 'Waiting for T3 to check the earlier send',
   refused: 'Paused: T3 refuses this send',
+  // Only a launch: T3 refused before it started anything, so no second-thread warning goes with it.
+  'model-unavailable': 'Paused: the model is not available on that machine',
   undeliverable: 'Not delivered: thread is gone',
   unconfirmed: 'Thread is gone; delivery could not be confirmed',
   'given-up': 'Stopped: T3 refused this send',
@@ -168,10 +170,10 @@ export function Delivery({ message, root = message }: { message: Message; root?:
   const state = rid === undefined ? undefined : deliveries.states[rid]
   // A launch's buttons follow its state; a message's its line, which names the state.
   const held = launch ? !message.labels.fwd && state === 'uncertain' : text === stateText.uncertain
-  const stoppable = launch ? !message.labels.fwd && (state === 'uncertain' || state === 'refused' || state === 'checking')
+  const stoppable = launch ? !message.labels.fwd && (state === 'uncertain' || state === 'refused' || state === 'model-unavailable' || state === 'checking')
     : text === stateText.refused || text === stateText.uncertain || text === stateText.checking
   // A refused send can still have an earlier try T3 may have taken: one the user sent again.
-  const mayHaveArrived = (launch ? state !== 'refused' : text !== stateText.refused) || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
+  const mayHaveArrived = (launch ? state !== 'refused' && state !== 'model-unavailable' : text !== stateText.refused) || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
   // The thread an answer went to is gone (hub plan §3.5): offer a new thread on the same machine and repo, with this text.
   const restart = message !== root && (state === 'undeliverable' || state === 'unconfirmed') && root.labels.machine !== undefined && root.labels.repo !== undefined
   return (

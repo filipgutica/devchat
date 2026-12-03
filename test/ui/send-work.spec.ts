@@ -138,6 +138,16 @@ test('Start uncertain warns that sending again may start a second thread; Send a
   expect(new Set(started.map(({ threadId }) => threadId)).size).toBe(1)
 })
 
+test('A launch T3 refuses for its model says so, offers Stop trying, and no second-thread warning or Send again', async ({ page, host }) => {
+  await host.seed()
+  await open(page, host, '#/repo/example/devchat?tab=work&thread=ui-00000000-0000-4000-8000-000000000034')
+  const root = page.getByRole('list', { name: 'Thread root' })
+  await expect(rootLine(page)).toHaveText('Paused: the model is not available on that machine')
+  await expect(root.getByRole('button', { name: 'Stop trying' })).toBeVisible()
+  await expect(root.getByRole('button', { name: 'Send again' })).toHaveCount(0)
+  await expect(root).not.toContainText('second thread')
+})
+
 test('A reply whose thread is gone offers Start a new thread with this, which opens Send work filled in', async ({ page, host }) => {
   await host.seed()
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-33')

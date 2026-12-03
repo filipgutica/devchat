@@ -105,6 +105,7 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  * - `checking`: the user asked to send it again, and the last read for its earlier tries failed, so
  *   the resend waits until T3 can check them.
  * - `refused`: T3 refuses its send; the bridge retries each run, and the user may Stop trying.
+ * - `model-unavailable`: `refused`, for a launch whose model T3 says the machine's provider does not offer.
  * - `undeliverable`: its `to` thread is gone.
  * - `given-up`: the user stopped trying while T3 refused it.
  * - `given-up-unconfirmed`: the same, while a try T3 may have taken was never confirmed.
@@ -121,5 +122,5 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  * - `ended`: its turn failed, was cancelled, or completed with no message, so nothing is mirrored.
  * - `no-answer`: 24 hours passed without its turn completing; the bridge stopped reading the thread.
  */
-export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed' | 'offline' | 'link-expired'
+export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'model-unavailable' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed' | 'offline' | 'link-expired'
   | 'busy' | 'answered' | 'ended' | 'no-answer'

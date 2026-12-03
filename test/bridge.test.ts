@@ -2308,3 +2308,30 @@ test('A launch T3 started whose root labels Board failed to set gets them on the
   assert.deepEqual({ thread, title, fwd }, { thread: threadId, title: 'Fix the flaky push test', fwd: threadId })
   assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
 })
+
+test('A launch T3 refuses for its model pauses as model-unavailable, also after Send again, is retried each run, and Stop trying ends it', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await launchRoot(host, 1)
+  const bridge = host.bridge()
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite', reason: 'model-unavailable' })
+  await bridge.run()
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'model-unavailable' })
+  assert.deepEqual(await bridge.deliveries([]), { [ui(1)]: 'model-unavailable' }, 'shown when not asked for, as a refused one is')
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite' })
+  await bridge.run()
+  assert.equal(host.fake.calls.launch, 2, 'retried next run')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'refused' }, 'a refusal for another reason reads as such')
+  assert.equal(await bridge.stop(ui(1), ui(901)), 'stopped')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up' })
+
+  // After a lost answer, a re-approval, and Send again: an earlier try is unresolved, so it is held,
+  // and still says why. In one token session T3 replays the launch without checking the model again.
+  await launchRoot(host, 2)
+  host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+  await bridge.run()
+  host.fake.changeNamespace()
+  assert.equal(await bridge.resend(ui(2), ui(902)), 'resend')
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite', reason: 'model-unavailable' })
+  await bridge.run()
+  assert.equal((await bridge.deliveries([ui(2)]))[ui(2)], 'model-unavailable')
+})

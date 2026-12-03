@@ -2569,8 +2569,9 @@ test.describe('with T3 connected', () => {
         'desktop · Codex · Fix the flaky push test',
         'desktop · Codex · Trim the export size',
         // Send work's items: one started (its title is devchat's own), one whose start is uncertain
-        // (no thread yet), and one whose thread is gone.
+        // and one T3 refuses for its model (no thread yet), and one whose thread is gone.
         'desktop · Codex · Reply with your thread ID and this repo\'s HEAD commit.',
+        'desktop · Codex',
         'desktop · Codex',
         'desktop · Claude Code · Tidy the export folder',
       ])
