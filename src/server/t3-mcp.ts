@@ -341,6 +341,11 @@ type T3McpOptions = {
   now?: () => Date
   /** Milliseconds each request may take, start to end. */
   timeout?: number
+  /**
+   * The `client_name` the approval registers, which T3 labels the token's session with: `devchat` for
+   * the app. The hub proof scripts pass a per-run tag, so they can revoke their own session by it.
+   */
+  clientName?: string
 }
 
 /**
@@ -350,7 +355,7 @@ type T3McpOptions = {
  * again when T3 answers 404 or 400 for it, as after a T3 restart. A 401 is `not-connected`; a send
  * to a thread above the token's level is `mode-denied`. No error or log holds the token or a code.
  */
-export function createT3Mcp({ origin: configured, access, tokenFile, version, post: send = postDirect, now = () => new Date(), timeout = 20_000 }: T3McpOptions) {
+export function createT3Mcp({ origin: configured, access, tokenFile, version, post: send = postDirect, now = () => new Date(), timeout = 20_000, clientName = 'devchat' }: T3McpOptions) {
   // In canonical form, as T3 writes it: on port 80, `http://127.0.0.1`, so `iss` and `resource` match T3's.
   const origin = new URL(t3Origin.parse(configured)).origin
   const endpoint = `${origin}/mcp`
@@ -629,7 +634,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     const verifier = randomBytes(32).toString('base64url')
     const state = randomBytes(16).toString('hex')
     const client = z.object({ client_id: z.string().min(1).max(4096) })
-      .safeParse(await oauth('/oauth/mcp/register', JSON.stringify({ client_name: 'devchat', redirect_uris: [redirectUri] }), 'application/json'))
+      .safeParse(await oauth('/oauth/mcp/register', JSON.stringify({ client_name: clientName, redirect_uris: [redirectUri] }), 'application/json'))
     if (!client.success) throw new T3ConnectError('t3')
     const authorization = {
       response_type: 'code', client_id: client.data.client_id, redirect_uri: redirectUri,
@@ -662,6 +667,13 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
   return {
     ...port,
     connect,
+    /**
+     * Archives a thread with `t3_thread_organize`. Not part of `T3Port`, and the app never calls it:
+     * only the hub proof scripts (`scripts/hub-run.ts`) do, to archive the threads a run started.
+     */
+    async archive({ threadId, environmentId }: { threadId: string; environmentId?: string }) {
+      await tool('t3_thread_organize', { action: 'archive', threadId, ...on(environmentId) }, z.unknown())
+    },
     /** The level a code must be for, so the UI can say which to make. */
     access,
     /** The reconnect reminder's key, `reconnect@<expiresAt>`, from 3 days before the saved token expires; null before, or with no token. */
