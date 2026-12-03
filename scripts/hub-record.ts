@@ -115,7 +115,8 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
     if (launch) {
       await step(`4. Send work to ${launch.machine}`, async () => {
         await go(`#/repo/${launch.repo}?tab=messages`)
-        const open = page.getByRole('button', { name: 'Send work' })
+        // The phone's bottom bar, where a phone opens Send work; Messages' foot has a second button.
+        const open = page.getByRole('navigation', { name: 'Switch view' }).getByRole('button', { name: 'Send work' })
         await open.click({ timeout: 20_000 })
         const sheet = page.getByRole('dialog', { name: 'Send work' })
         await sheet.getByRole('radio', { name: new RegExp(`^${escape(launch.machine)}\\b`) }).check()
@@ -128,7 +129,8 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
         const root = () => page.getByRole('list', { name: 'Thread root' })
         await go(`#/repo/${launch.repo}?tab=work&thread=${rid}`)
         const started = await untilText(page, () => root().locator('.delivery'), /^Started/, waits.started ?? 3 * minute)
-        const origin = await root().locator('.thread-origin').textContent().catch(() => null)
+        // The root reads as written by its origin: machine, harness, and thread.
+        const origin = await root().locator('.author').first().textContent().catch(() => null)
         log.step(`record: launch ${rid} ${started ? 'started' : 'did not start in time'}; origin: ${origin?.trim() ?? 'none'}`)
         const reported = started && await untilText(page, () => page.getByRole('list', { name: 'Replies' }).locator('li.msg'), /\S/, waits.reported ?? 10 * minute)
         if (reported) await page.getByRole('list', { name: 'Replies' }).locator('li.msg').last().scrollIntoViewIfNeeded()
