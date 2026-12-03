@@ -4,8 +4,8 @@
 // the service account. CLI runs spawn asynchronously, because the proxy answers from this process.
 // Run alone with `node --test test/plugin/migrate-board.test.mjs`.
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -13,8 +13,8 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { startBoardServer } from '../../src/testing/index.ts'
 import { migratedRid } from '../../plugin/skills/devchat/scripts/devchat-guide.mjs'
-import { planHash, sourceListDigest } from '../../plugin/skills/devchat/scripts/devchat-migrate.mjs'
-import { ownerRequest, postAsHost, releaseApp, startTailnetProxy } from './board-harness.mjs'
+import { lateHash, planHash, sourceListDigest } from '../../plugin/skills/devchat/scripts/devchat-migrate.mjs'
+import { hostRun, ownerRequest, postAsHost, releaseApp, startTailnetProxy } from './board-harness.mjs'
 import { bundleRecord, fid, idOf, sha256, shared, tools, writeStore } from './fg-store.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -1243,4 +1243,259 @@ test('R3-6: apply reads a bound records file line by line as devchat-host does, 
   resetProxy()
   assert.match(await ok(apply(host, hash)), /applied: 1 record\(s\) posted, 0 already on the board/u)
   assert.equal((await receiptOf(hash))[0].labels.done, '1')
+})
+
+// migrate local (R3.4c, PLUGIN-MOVE §6). Each run gets a PATH of its own: the fake `claude` and
+// `codex` it names (each prints its JSON for `plugin list --json`, and exits with $FAKE_EXIT), the
+// devchat-host stub, and the two tools the launcher and the client need. The real harness
+// commands are never on it.
+const toolsDir = join(root, 'tools')
+mkdirSync(toolsDir)
+for (const tool of ['git', 'dirname']) symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), join(toolsDir, tool))
+let harnessDirs = 0
+const harnessPath = (answers) => {
+  harnessDirs += 1
+  const dir = join(root, `harness-${harnessDirs}`)
+  mkdirSync(dir)
+  for (const [command, answer] of Object.entries(answers)) {
+    writeFileSync(join(dir, `${command}.out`), typeof answer === 'string' ? answer : JSON.stringify(answer))
+    writeFileSync(join(dir, command), `#!/bin/sh\n[ "$*" = 'plugin list --json' ] || exit 64\n/bin/cat '${join(dir, `${command}.out`)}'\nexit \${FAKE_EXIT:-0}\n`)
+    chmodSync(join(dir, command), 0o755)
+  }
+  return `${dir}:${stubBin}:${toolsDir}`
+}
+// What each harness lists, in its own shape (`claude plugin list --json`, `codex plugin list --json`).
+const claudeList = (enabled) => [
+  { id: 'devchat@devchat', scope: 'user', enabled: true, projectEnabled: false },
+  ...(enabled === undefined ? [] : [{ id: 'field-guide@filip-stack', scope: 'user', enabled, projectEnabled: false }]),
+]
+const codexList = (enabled) => ({ installed: [{ pluginId: 'field-guide@filip-stack', name: 'field-guide', installed: true, enabled }] })
+const fieldGuideOff = { claude: claudeList(false), codex: codexList(false) }
+const migrateLocal = (who, { guideRoot, harness = fieldGuideOff, extraEnv = {} } = {}) => who.run(['migrate', 'local', ...(guideRoot ? ['--guide-root', guideRoot] : [])], { extraEnv: { PATH: harnessPath(harness), ...extraEnv } })
+const stateFile = (who, name) => join(who.home, 'state', 'devchat', name)
+const flagOf = (who) => (existsSync(stateFile(who, 'switch.json')) ? readJson(stateFile(who, 'switch.json')) : null)
+
+// A host whose Field Guide store holds `records`, collected, planned with a keep of each active or
+// candidate record and a retire of each other one, and applied.
+const migratedHost = async ({ name, records, config = {} }) => {
+  const host = await hostOf(name, config)
+  const store = writeStore(join(host.home, 'fg'), records)
+  await ok(host.run(['migrate', 'collect', '--guide-root', store]))
+  const text = readFileSync(join(host.migrateDir, `bundle-${name}.json`), 'utf8')
+  const outputs = JSON.parse(text).records.map(({ id, state }) => ({ action: ['active', 'candidate'].includes(state) ? 'keep' : 'retire', sources: [id] }))
+  // The bundle is copied to the host as it is, byte for byte.
+  mkdirSync(join(host.migrateDir, 'bundles'), { recursive: true })
+  writeFileSync(join(host.migrateDir, 'bundles', `${name}.json`), text)
+  await ok(host.run(['migrate', 'plan', '--items', '--machines', name]))
+  writeFileSync(join(host.home, 'plan.json'), JSON.stringify({ schema: 1, outputs }))
+  const hash = /^plan ([0-9a-f]{64})$/mu.exec(await ok(host.run(['migrate', 'plan', '--from', join(host.home, 'plan.json')])))[1]
+  resetProxy()
+  await ok(apply(host, hash))
+  return { host, store, hash }
+}
+
+test('M3 rule 1: migrate local refuses while a field-guide plugin is on in Claude Code or Codex, prints the commands that turn it off, and writes the flag once both are off', async () => {
+  const kept = shared(learning('rule one kept'))
+  const offList = tools('Other-Owner/Thing', learning('rule one off the allowlist'))
+  const noGithub = { scope: 'project', identity: 'common-dir:/srv/example', subject: 'release-notes', text: learning('rule one no github') }
+  const { host, store, hash } = await migratedHost({ name: 'host-l1', records: [kept, offList, noGithub] })
+
+  const claudeOn = await migrateLocal(host, { guideRoot: store, harness: { claude: claudeList(true), codex: codexList(false) } })
+  assert.equal(claudeOn.status, 1)
+  assert.match(claudeOn.stderr, /^devchat: Field Guide is still on here, and with it on both hooks would inject guidance\. Turn it off, then run devchat migrate local again, then restart open sessions\. Nothing was written\.\n {2}claude plugin disable field-guide@filip-stack --scope user\n$/u)
+  const codexOn = await migrateLocal(host, { guideRoot: store, harness: { claude: claudeList(false), codex: codexList(true) } })
+  assert.equal(codexOn.status, 1)
+  assert.match(codexOn.stderr, /^ {2}in \$\{CODEX_HOME:-~\/\.codex\}\/config\.toml, under \[plugins\."field-guide@filip-stack"\], set enabled = false$/mu, 'Codex has no disable command: the line is its config edit')
+  // A harness command that cannot answer refuses too: the check never passes on a guess.
+  const noJson = await migrateLocal(host, { guideRoot: store, harness: { claude: 'not json', codex: codexList(false) } })
+  assert.match(noJson.stderr, /claude plugin list --json printed no JSON, so migrate local cannot tell whether Field Guide is still on in Claude Code/u)
+  const failing = await migrateLocal(host, { guideRoot: store, extraEnv: { FAKE_EXIT: '2' } })
+  assert.match(failing.stderr, /claude plugin list --json exited 2/u)
+  const shape = await migrateLocal(host, { guideRoot: store, harness: { claude: { plugins: [] } } })
+  assert.match(shape.stderr, /claude plugin list --json printed JSON of another shape/u)
+  for (const result of [noJson, failing, shape]) assert.equal(result.status, 1)
+  assert.equal(flagOf(host), null, 'no refusal writes the flag')
+  assert.equal(existsSync(stateFile(host, 'switch-store.json')), false)
+  assert.equal(existsSync(join(host.home, 'state', 'devchat', 'local', 'guide')), false, 'no refusal moves a record')
+
+  resetProxy()
+  const output = await ok(migrateLocal(host, { guideRoot: store }))
+  assert.deepEqual(proxy.requests.filter(({ method }) => method !== 'GET'), [], 'migrate local reads the board with GETs only')
+  assert.match(output, /^moved 1 record\(s\) to local\/guide\/, 0 already there$/mu)
+  assert.match(output, new RegExp(`^${idOf(noGithub)} stays in Field Guide's files on this machine: not-github$`, 'mu'))
+  assert.match(output, new RegExp(`^switched: guidance on this machine now lives in devchat \\(plan ${hash}\\)$`, 'mu'))
+  assert.match(output, /^Restart sessions that were open before this command/mu)
+  assert.doesNotMatch(output, /skipped/u)
+  const flag = flagOf(host)
+  assert.deepEqual(Object.keys(flag), ['schema', 'guidance', 'at', 'plan'])
+  assert.deepEqual([flag.schema, flag.guidance, flag.plan], [1, 'devchat', hash])
+  const switchStore = readJson(stateFile(host, 'switch-store.json'))
+  assert.deepEqual(switchStore.records.map(({ id }) => id).sort(), [kept, offList, noGithub].map(idOf).sort())
+  // The off-allowlist record moved to local/guide/ with its source, under the rid a local capture gets.
+  const [movedFile] = readdirSync(join(host.home, 'state', 'devchat', 'local', 'guide'))
+  const moved = readJson(join(host.home, 'state', 'devchat', 'local', 'guide', movedFile))
+  assert.deepEqual([moved.repo, moved.text, moved.labels['mig.1'], moved.labels.state, moved.observations], ['other-owner/thing', offList.text, idOf(offList), 'active', []])
+  // The snapshot holds guidance once the flag is there, the kept record included.
+  const snapshot = readJson(stateFile(host, 'snapshot.json'))
+  assert.ok(snapshot.guidance.some(({ text }) => text === kept.text), 'the snapshot holds the migrated record')
+
+  // A rerun leaves the flag and the local file as they are.
+  const rerun = await ok(migrateLocal(host, { guideRoot: store }))
+  assert.match(rerun, /^moved 0 record\(s\) to local\/guide\/, 1 already there$/mu)
+  assert.match(rerun, /^already switched: the flag stays as it is$/mu)
+  assert.deepEqual(flagOf(host), flag)
+})
+
+test('M3 rule 1: with neither harness command on PATH, or no field-guide plugin listed, migrate local proceeds and names each check it skipped', async () => {
+  const { host, store } = await migratedHost({ name: 'host-l2', records: [shared(learning('rule one none'))] })
+  const output = await ok(migrateLocal(host, { guideRoot: store, harness: {} }))
+  assert.match(output, /^skipped the Claude Code check: claude is not on PATH\nskipped the Codex check: codex is not on PATH$/mu)
+  assert.equal(flagOf(host).guidance, 'devchat')
+
+  const { host: other, store: otherStore } = await migratedHost({ name: 'host-l2b', records: [shared(learning('rule one absent'))] })
+  const absent = await ok(migrateLocal(other, { guideRoot: otherStore, harness: { claude: claudeList(undefined) } }))
+  assert.match(absent, /^skipped the Codex check: codex is not on PATH$/mu)
+  assert.doesNotMatch(absent, /Claude Code check/u)
+  assert.equal(flagOf(other).guidance, 'devchat')
+})
+
+test('M3 rule 4: a capture in the Field Guide store after the switch fails devchat doctor, naming the count and collect --late', async () => {
+  const kept = shared(learning('rule four kept'))
+  const { host, store } = await migratedHost({ name: 'host-l4', records: [kept] })
+  await ok(migrateLocal(host, { guideRoot: store }))
+  const doctorLine = async () => (await host.run(['doctor'], { extraEnv: { PATH: `${stubBin}:${toolsDir}` } })).stdout.split('\n').find((line) => line.includes('Field Guide store'))
+  assert.equal(await doctorLine(), 'ok   Field Guide store: unchanged since the switch')
+  // A session that was open before the switch still runs Field Guide's hook, and captures there.
+  writeStore(store, [kept, shared(learning('rule four late capture'))])
+  const result = await host.run(['doctor'], { extraEnv: { PATH: `${stubBin}:${toolsDir}` } })
+  assert.equal(result.status, 1)
+  assert.equal(await doctorLine(), 'FAIL Field Guide store changed since the switch: 1 record. Run devchat migrate collect --late here, devchat migrate plan --late and apply on the host, then devchat migrate local here.')
+  // A retire there counts too.
+  writeStore(store, [{ ...kept, status: 'withdrawn' }, shared(learning('rule four second capture'))])
+  assert.match(await doctorLine(), /^FAIL Field Guide store changed since the switch: 2 records\./u)
+  // A switch-store.json that is a symbolic link is not read.
+  rmSync(stateFile(host, 'switch-store.json'))
+  symlinkSync(join(store, 'memory.md'), stateFile(host, 'switch-store.json'))
+  assert.equal(await doctorLine(), 'FAIL Field Guide store: switch-store.json is a symbolic link')
+})
+
+test('M9, M6, rule 3: a capture and a retire after collect stop migrate local by ID with the way back to Field Guide; after a late apply that leaves one record at its cap it passes, keeps that record here, and prints the retire', async () => {
+  const kept = shared(learning('m9 kept'))
+  const retiring = shared(learning('m9 retiring'))
+  const { host, store, hash } = await migratedHost({ name: 'host-l3', records: [kept, retiring] })
+  const capture = shared(learning('m9 late capture'))
+  writeStore(store, [kept, { ...retiring, status: 'withdrawn' }, capture])
+
+  const refused = await migrateLocal(host, { guideRoot: store })
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /^devchat: the Field Guide store changed since devchat migrate collect: run devchat migrate collect --late/u)
+  assert.match(refused.stderr, new RegExp(`^ {2}new ${idOf(capture)}$`, 'mu'))
+  assert.match(refused.stderr, new RegExp(`^ {2}changed ${idOf(retiring)}$`, 'mu'))
+  assert.match(refused.stderr, /^ {2}claude plugin enable field-guide@filip-stack --scope user$/mu, 'rule 3: the way back to Field Guide meanwhile')
+  assert.match(refused.stderr, /^ {2}in \$\{CODEX_HOME:-~\/\.codex\}\/config\.toml, under \[plugins\."field-guide@filip-stack"\], set enabled = true$/mu)
+  assert.doesNotMatch(refused.stderr, /Check the m9/u, 'no record text is printed')
+  assert.equal(flagOf(host), null)
+
+  // The late cycle. The late apply finds guide/global at its cap of 1, so the capture stays here.
+  await ok(host.run(['migrate', 'collect', '--late', '--guide-root', store]))
+  const lateBundle = join(host.migrateDir, 'bundle-host-l3-late.json')
+  const late = /^plan ([0-9a-f]{64})$/mu.exec(await ok(host.run(['migrate', 'plan', '--late', lateBundle])))[1]
+  assert.equal(late, lateHash(readFileSync(lateBundle, 'utf8')))
+  const configPath = join(host.home, 'config', 'devchat', 'config.json')
+  writeFileSync(configPath, JSON.stringify({ ...readJson(configPath), caps: { global: { active: 1, candidate: 500 } } }))
+  resetProxy()
+  assert.match(await ok(apply(host, late)), new RegExp(`^${idOf(capture)} stays on its machine: at its cap$`, 'mu'))
+
+  const output = await ok(migrateLocal(host, { guideRoot: store }))
+  const { rid } = migratedRid({ scope: 'shared', subject: 'pr-review', text: retiring.text })
+  assert.match(output, new RegExp(`^devchat guide retire ${rid}$`, 'mu'), 'the retire after collect replays on the board record')
+  assert.match(output, /^moved 1 record\(s\) to local\/guide\/, 0 already there$/mu)
+  const movedDir = join(host.home, 'state', 'devchat', 'local', 'guide')
+  assert.deepEqual(readdirSync(movedDir).map((name) => readJson(join(movedDir, name)).labels['mig.1']), [idOf(capture)])
+  assert.equal(flagOf(host).plan, hash, "on the host the flag names the plan that holds this machine's bundle")
+})
+
+// A second board for the receipt refusals, which need a board no other test's plan finished on.
+// It answers through its own proxy; its machines are in mode read, so sync sends nothing.
+const otherBoard = async (name) => {
+  mkdirSync(join(root, name))
+  const other = await startBoardServer({ directory: join(root, name) })
+  const otherProxy = await startTailnetProxy(other.url)
+  const otherMarker = postAsHost({ on: other, channel: 'sys', id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
+  return { other, otherProxy, otherMarker, stop: async () => { otherProxy.close(); await other.stop() } }
+}
+const receiptOn = ({ on, plan, labels }) => postAsHost({ on, channel: 'sys', id: `migration-receipt:${plan}`, text: 'devchat migration receipt', labels: { kind: 'migration-receipt', plan, ...labels } })
+
+test('M10a, M13: migrate local refuses with no receipt, a reply that carries one, a receipt without listed or done, another digest, migrating set, or no board, and writes no flag; a fresh machine switches at once', async () => {
+  const { other, otherProxy, otherMarker, stop } = await otherBoard('receipt-board')
+  try {
+    const laptop = machine({ name: 'laptop', config: { mode: 'read', boardUrl: otherProxy.url } })
+    const record = shared(learning('m13 kept'))
+    const store = writeStore(join(laptop.home, 'fg'), [record])
+    await ok(laptop.run(['migrate', 'collect', '--guide-root', store]))
+    const refusal = async (pattern) => {
+      const result = await migrateLocal(laptop, { guideRoot: store })
+      assert.equal(result.status, 1, result.stdout)
+      assert.match(result.stderr, pattern)
+      assert.equal(flagOf(laptop), null)
+    }
+    await refusal(/the board holds no migration receipt: run devchat migrate apply on the host first\. Nothing was written\./u)
+    const plan = 'a'.repeat(64)
+    // Only a root in sys is a receipt: a reply with the same labels is not.
+    const root = postAsHost({ on: other, channel: 'sys', id: 'some-root', text: 'a root', labels: { kind: 'note' } })
+    hostRun({ on: other, script: `await board().reply(${JSON.stringify(root.id)}, ${JSON.stringify({ text: 'reply', labels: { kind: 'migration-receipt', plan, listed: '1', done: '1', digest: 'b'.repeat(64) } })})
+      process.stdout.write('{}')` })
+    await refusal(/the board holds no migration receipt/u)
+    const receipt = receiptOn({ on: other, plan, labels: { listed: '1', digest: 'b'.repeat(64) } })
+    await refusal(new RegExp(`no migration plan has finished on the board: the receipt of plan ${plan} has no done\\.`, 'u'))
+    await ownerRequest({ on: other, path: `/messages/${receipt.id}/labels`, method: 'POST', body: { set: { done: '1' }, unset: ['listed'] } })
+    await refusal(/the receipt of plan a{64} has no listed\./u)
+    await ownerRequest({ on: other, path: `/messages/${receipt.id}/labels`, method: 'POST', body: { set: { listed: '1' } } })
+    await ownerRequest({ on: other, path: `/messages/${otherMarker.id}/labels`, method: 'POST', body: { set: { migrating: plan } } })
+    await refusal(new RegExp(`plan ${plan} holds the board: let its apply finish on the host`, 'u'))
+    await ownerRequest({ on: other, path: `/messages/${otherMarker.id}/labels`, method: 'POST', body: { unset: ['migrating'] } })
+    // The receipt is complete now, but the record is not on this board.
+    await refusal(new RegExp(`1 record\\(s\\) this machine bundled are not on the board[^\\n]*\\n {2}${idOf(record)}`, 'u'))
+
+    // On the host, a complete receipt must carry the digest of its frozen plan's own source list.
+    const bundleSha = sha256(readFileSync(join(laptop.migrateDir, 'bundle-laptop.json')))
+    mkdirSync(join(laptop.migrateDir, 'plans'), { recursive: true })
+    writeFileSync(join(laptop.migrateDir, 'plans', `${plan}.json`), JSON.stringify({ schema: 1, kind: 'plan', hash: plan, bundles: [{ machine: 'laptop', sha256: bundleSha }], outputs: [], records: [], list: [idOf(record)] }))
+    await refusal(new RegExp(`the board's receipt for plan ${plan} carries another source list digest than this machine's frozen plan`, 'u'))
+    rmSync(join(laptop.migrateDir, 'plans'), { recursive: true })
+
+    // The source list read across two pages: the record is listed only on the second.
+    const list = postAsHost({ on: other, channel: 'sys', id: 'migration-sources', text: 'devchat migration source list', labels: { kind: 'migration-sources' } })
+    hostRun({ on: other, script: `const handle = board()
+      for (let n = 0; n < 500; n += 1) await handle.reply(${JSON.stringify(list.id)}, { text: 'guidance:v1:' + String(n).padStart(64, '0') })
+      await handle.reply(${JSON.stringify(list.id)}, { text: ${JSON.stringify(idOf(record))} })
+      process.stdout.write('{}')` })
+    const output = await ok(migrateLocal(laptop, { guideRoot: store }))
+    assert.match(output, new RegExp(`^switched: guidance on this machine now lives in devchat \\(plan ${plan}\\)$`, 'mu'))
+    assert.ok(otherProxy.requests.every(({ method }) => method === 'GET'))
+
+    // No board to read: the flag is not written.
+    const unreachable = machine({ name: 'laptop-off', config: { mode: 'read', boardUrl: 'http://127.0.0.1:9/api/board' } })
+    const offStore = writeStore(join(unreachable.home, 'fg'), [shared(learning('m10 unreachable'))])
+    await ok(unreachable.run(['migrate', 'collect', '--guide-root', offStore]))
+    const result = await migrateLocal(unreachable, { guideRoot: offStore })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /migrate local reads the board, and /u)
+    assert.equal(flagOf(unreachable), null)
+    const noManifest = machine({ name: 'laptop-new', config: { mode: 'read', boardUrl: otherProxy.url } })
+    const fresh = await migrateLocal(noManifest, { guideRoot: writeStore(join(noManifest.home, 'fg'), [shared(learning('m10 not collected'))]) })
+    assert.match(fresh.stderr, /this machine has not collected its Field Guide store: run devchat migrate collect first/u)
+    assert.equal(flagOf(noManifest), null)
+
+    // A fresh machine has no store: it switches at once, but not while Field Guide is on.
+    const empty = machine({ name: 'laptop-fresh', config: { mode: 'off' } })
+    const blocked = await migrateLocal(empty, { guideRoot: join(empty.home, 'no-store'), harness: { claude: claudeList(true) } })
+    assert.equal(blocked.status, 1)
+    assert.equal(flagOf(empty), null)
+    assert.match(await ok(migrateLocal(empty, { guideRoot: join(empty.home, 'no-store') })), /^no Field Guide store: nothing to move\nswitched: guidance on this machine now lives in devchat$/mu)
+    assert.deepEqual([flagOf(empty).guidance, flagOf(empty).plan], ['devchat', ''])
+    assert.deepEqual(readJson(stateFile(empty, 'switch-store.json')).records, [])
+  } finally {
+    await stop()
+  }
 })

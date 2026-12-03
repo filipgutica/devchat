@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import {
@@ -19,9 +19,10 @@ import {
 import { readAuthority, removeEntry } from './devchat-authority.mjs'
 import { laneTextRefusal, openLanes, termsPathFor } from './devchat-lanes.mjs'
 import {
-  boardIndexOf, bundleOf, bundleProblem, bundleRecordOf, capCounts, capLines, capOverflows, carriesSources, chosenLines, frozenPlanProblem,
-  hostBundleProblem, inHostIndex, isTooLong, itemsOf, lateHash, latePosts, onBoard, personalPlace, planHash, planProblem, previewLines, readFieldGuideStore,
-  resolveLate, resolvePlan, sourceConflict, sourceListDigest, storeChanges, storeDigest, unmappedStanding, workCandidates, workFinal,
+  boardChannelsOf, boardIndexOf, bundleOf, bundleProblem, bundleRecordOf, capCounts, capLines, capOverflows, carriesSources, chosenLines, fieldGuidePlugins,
+  frozenPlanProblem, hostBundleProblem, inHostIndex, isSwitchStore, isTooLong, itemsOf, lateHash, latePosts, localGuideOf, onBoard, personalPlace, planHash,
+  planProblem, previewLines, readFieldGuideStore, replayLines, resolveLate, resolvePlan, sourceConflict, sourceListDigest, storeChanges, storeDigest,
+  switchStoreOf, uncoveredRecords, unmappedStanding, workCandidates, workFinal,
 } from './devchat-migrate.mjs'
 
 /** The commands the skill shows agents. The skill's command block must list exactly these. */
@@ -1637,7 +1638,7 @@ const newerSnapshotInPlace = ({ env, board, epoch, applied }) => {
 // another board, or one without a board URL, without comparing it.
 const snapshotEpochDiffers = ({ snapshot, config, epoch }) => snapshot?.board === config.boardUrl && snapshot.epoch !== epoch
 
-const syncSteps = async ({ config, env, out, client, outcomes }) => {
+const syncSteps = async ({ config, env, out, client, outcomes, forceGuidance }) => {
   const snapshot = readSnapshot(env)
   const epoch = await readBoardEpoch(client)
   if (snapshotEpochDiffers({ snapshot, config, epoch })) {
@@ -1653,7 +1654,8 @@ const syncSteps = async ({ config, env, out, client, outcomes }) => {
   const applied = await readApplied(client)
   const pulledAt = new Date().toISOString()
   const { items, resolved } = await pullSnapshotItems(client)
-  const guidance = guidanceSwitched(stateDir(env)) ? await pullGuidance({ client, allowlist: config.allowlist }) : null
+  // `migrate local` pulls guidance before it writes the switch flag, so the hook has it at once.
+  const guidance = forceGuidance || guidanceSwitched(stateDir(env)) ? await pullGuidance({ client, allowlist: config.allowlist }) : null
   const decided = await readDecided({ client, config, env, epoch, applied })
   // A restore during this sync would make every read above an old board's. Read the epoch again
   // before anything local changes.
@@ -1681,12 +1683,12 @@ const syncSteps = async ({ config, env, out, client, outcomes }) => {
  * rename. Returns `{ locked: true }` when another sync holds the lock, else `{ stopped }`: null,
  * or why the run stopped.
  */
-const runSync = async ({ config, env, out = () => {}, signal, outcomes = new Map() }) => {
+const runSync = async ({ config, env, out = () => {}, signal, outcomes = new Map(), forceGuidance = false }) => {
   const owner = takeSyncLock(env)
   if (!owner) return { locked: true }
   try {
     const client = boardClient({ boardUrl: config.boardUrl, signal, onAnswer: () => refreshSyncLock({ env, owner }) })
-    await syncSteps({ config, env, out, client, outcomes })
+    await syncSteps({ config, env, out, client, outcomes, forceGuidance })
     return { stopped: null }
   } catch (error) {
     if (error instanceof SyncStop) return { stopped: error.message, brief: error.brief }
@@ -2717,6 +2719,22 @@ const timerCheck = () => {
   return { ok: true, line: `sync timer: none on ${process.platform} (run devchat sync on a schedule yourself)` }
 }
 
+// After the switch (PLUGIN-MOVE §6 rule 4): a session that was open before it keeps Field Guide's
+// hook until it restarts, and can still capture into Field Guide's store. `migrate local` recorded
+// that store in `switch-store.json`; doctor fails while the store holds anything else.
+const switchStoreCheck = (env) => {
+  if (!guidanceSwitched(stateDir(env))) return []
+  const saved = readOwnJson(switchStorePath(env))
+  if (saved === null) return [{ ok: true, line: 'Field Guide store: none recorded at the switch' }]
+  if (saved.problem || !isSwitchStore(saved.value)) return [{ ok: false, line: `Field Guide store: switch-store.json ${saved.problem ?? 'is not the file migrate local writes'}` }]
+  const store = readFieldGuideStore(saved.value.guideRoot)
+  if (store?.problem) return [{ ok: false, line: `Field Guide store: ${store.problem}` }]
+  const { added, changed } = storeChanges({ manifest: saved.value, records: store?.records ?? [] })
+  const count = added.length + changed.length
+  if (count === 0) return [{ ok: true, line: 'Field Guide store: unchanged since the switch' }]
+  return [{ ok: false, line: `Field Guide store changed since the switch: ${count} ${count === 1 ? 'record' : 'records'}. Run devchat migrate collect --late here, devchat migrate plan --late and apply on the host, then devchat migrate local here.` }]
+}
+
 const doctorChecks = async ({ env, cwd }) => {
   let config
   let snapshot
@@ -2725,7 +2743,7 @@ const doctorChecks = async ({ env, cwd }) => {
   } catch (error) {
     return [{ ok: false, line: `config: ${error.message}` }]
   }
-  const checks = [...localChecks({ config, env, cwd }), outboxCheck({ config, env })]
+  const checks = [...localChecks({ config, env, cwd }), outboxCheck({ config, env }), ...switchStoreCheck(env)]
   try {
     snapshot = readSnapshot(env)
     checks.push(snapshotCheck({ config, snapshot }))
@@ -4519,10 +4537,279 @@ const migrateApply = async ({ args, env, out }) => {
   }
 }
 
-const migrateCommands = { collect: migrateCollect, plan: migratePlan, apply: migrateApply }
+// Migrate local (spec §9 step 5, R3.4c). On every machine once the host's apply finished: it
+// checks this machine's Field Guide store against its manifest and the board, keeps what the board
+// does not hold in `local/guide/`, pulls the snapshot with guidance, and writes `switch-store.json`
+// and then the switch flag, last. Field Guide's plugin must be off first: its enabled state is its
+// only switch, `switch.json` is devchat's, and with both on two hooks would inject guidance. It
+// reads the board with GETs only, and spawns only `claude` and `codex` to list their plugins: it
+// turns nothing off itself.
+const localUsage = 'usage: devchat migrate local [--guide-root <path>]'
+const switchPath = (env) => join(stateDir(env), 'switch.json')
+const switchStorePath = (env) => join(stateDir(env), 'switch-store.json')
+const hexHash = /^[0-9a-f]{64}$/u
+
+const harnesses = [
+  { harness: 'claude', name: 'Claude Code', command: 'claude' },
+  { harness: 'codex', name: 'Codex', command: 'codex' },
+]
+
+// One harness's Field Guide plugins, from its own `plugin list --json`, or `{ skipped }` when its
+// command is not on PATH. Any other failure is a problem: the check cannot pass on a guess.
+const harnessPlugins = ({ harness, name, command }, { env, cwd }) => {
+  const result = spawnSync(command, ['plugin', 'list', '--json'], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
+  if (result.error?.code === 'ENOENT') return { harness, name, command, skipped: true }
+  const failed = (why) => ({ harness, name, command, problem: `${command} plugin list --json ${why}` })
+  if (result.error) return failed(`could not run (${result.error.code ?? 'an error'})`)
+  if (result.status !== 0) return failed(`exited ${result.status ?? 'on a signal'}`)
+  let answer
+  try {
+    answer = JSON.parse(result.stdout)
+  } catch {
+    return failed('printed no JSON')
+  }
+  const plugins = fieldGuidePlugins({ harness, answer })
+  return plugins ? { harness, name, command, ...plugins } : failed('printed JSON of another shape')
+}
+
+// The command that turns one Field Guide plugin off or on. Codex has no such command: its plugin's
+// enabled state is a line in its config.
+const pluginSwitchLine = ({ harness, plugin: { id, scope }, enabled }) => {
+  if (id === null) return `a field-guide plugin in ${harness === 'claude' ? 'Claude Code' : 'Codex'} whose name is not a plain plugin ID: turn it ${enabled ? 'on' : 'off'} by hand`
+  if (harness === 'claude') return `claude plugin ${enabled ? 'enable' : 'disable'} ${id}${scope ? ` --scope ${scope}` : ''}`
+  return `in \${CODEX_HOME:-~/.codex}/config.toml, under [plugins."${id}"], set enabled = ${enabled}`
+}
+const pluginLines = ({ found, key, enabled }) => found.flatMap(({ harness, [key]: plugins = [] }) => plugins.map((plugin) => `  ${pluginSwitchLine({ harness, plugin, enabled })}`))
+
+// Rule 1 of the coexistence rule (PLUGIN-MOVE §6): refuse while any field-guide plugin is on in
+// Claude Code or Codex here, and print the commands that turn it off.
+const fieldGuideCheck = ({ env, cwd, out }) => {
+  const found = harnesses.map((harness) => harnessPlugins(harness, { env, cwd }))
+  const failed = found.find(({ problem }) => problem)
+  if (failed) throw new UsageError(`${failed.problem}, so migrate local cannot tell whether Field Guide is still on in ${failed.name}: fix that command, then run migrate local again. Nothing was written.`)
+  const on = pluginLines({ found, key: 'enabled', enabled: false })
+  if (on.length > 0) {
+    throw new UsageError([
+      'Field Guide is still on here, and with it on both hooks would inject guidance. Turn it off, then run devchat migrate local again, then restart open sessions. Nothing was written.',
+      ...on,
+    ].join('\n'))
+  }
+  for (const { command, name } of found.filter(({ skipped }) => skipped)) out(`skipped the ${name} check: ${command} is not on PATH`)
+  return found
+}
+
+// A JSON file of this machine's state, read through one descriptor that refuses a symbolic link:
+// null when it is missing, `{ problem }` when it cannot be read as a regular JSON file.
+const readOwnJson = (path) => {
+  let descriptor
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    return { problem: error.code === 'ELOOP' ? 'is a symbolic link' : `cannot be read (${error.code})` }
+  }
+  try {
+    if (!fstatSync(descriptor).isFile()) return { problem: 'is not a regular file' }
+    return { value: JSON.parse(readFileSync(descriptor, 'utf8')) }
+  } catch {
+    return { problem: 'is not JSON' }
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const readManifest = (env) => {
+  const file = readOwnJson(manifestPath(env))
+  if (file === null) throw new UsageError('this machine has not collected its Field Guide store: run devchat migrate collect first. Nothing was written.')
+  const manifest = file.value
+  const valid = isPlainObject(manifest) && hexHash.test(manifest.digest ?? '') && Array.isArray(manifest.records) && manifest.records.every((entry) => isPlainObject(entry) && isString(entry.id) && isString(entry.disposition))
+    && Array.isArray(manifest.replay)
+  if (!valid) throw new UsageError(`migrate/collected.json ${file.problem ?? 'is not a manifest collect wrote'}. Nothing was written.`)
+  return manifest
+}
+
+// Step 3: the store must be the one collect read. Each change is named by ID and class only.
+const digestRefusal = ({ manifest, records }) => {
+  if (storeDigest(records) === manifest.digest) return
+  const { added, changed } = storeChanges({ manifest, records })
+  const lines = [...added.map(({ id }) => `  new ${id}`), ...changed.map(({ id, to }) => `  ${to === null ? 'gone' : 'changed'} ${id}`)]
+  throw new UsageError([
+    'the Field Guide store changed since devchat migrate collect: run devchat migrate collect --late, then devchat migrate plan --late and devchat migrate apply on the host, then migrate local here again. Nothing was written.',
+    ...lines,
+  ].join('\n'))
+}
+
+// What `migrate local` reads of the board: every guidance root of the allowlisted channels and the
+// store's own, the source list, `migrating`, and every receipt in `sys`.
+const readLocalBoard = async ({ config, records }) => {
+  if (config.mode === 'off' || !config.boardUrl) throw new UsageError('migrate local reads the board: set mode read or readwrite. Nothing was written.')
+  const client = boardClient({ boardUrl: config.boardUrl })
+  try {
+    return {
+      migrating: await readMarkerLabel({ client, channel: 'sys', label: 'migrating' }),
+      receipts: (await sysRoots({ client, labels: { kind: 'migration-receipt' } })).map(({ labels }) => labels),
+      records: await pullGuidance({ client, allowlist: config.allowlist, channels: boardChannelsOf(records) }),
+      listed: await readSourceList(client),
+    }
+  } catch (error) {
+    if (error instanceof SyncStop) throw new UsageError(`migrate local reads the board, and ${error.message}. Nothing was written.`)
+    throw error
+  }
+}
+
+const isCompleteReceipt = (labels) => labels.listed === '1' && labels.done === '1' && hexHash.test(labels.digest ?? '') && hexHash.test(labels.plan ?? '')
+const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+
+// On the host: the frozen normal plans that name this machine's bundle and that the board holds a
+// receipt for. A complete receipt must carry the digest of the plan's own source list.
+const hostPlan = ({ env, config, board }) => {
+  const bundlePath = join(migrateDir(env), bundleName({ machine: config.machine, late: false }))
+  if (!existsSync(bundlePath) || !existsSync(plansDir(env))) return null
+  const sha256 = sha256File(bundlePath)
+  const plans = readdirSync(plansDir(env)).filter((name) => /^[0-9a-f]{64}\.json$/u.test(name)).map((name) => readOwnJson(join(plansDir(env), name))?.value)
+    .filter((frozen) => frozen?.kind === 'plan' && Array.isArray(frozen.bundles) && frozen.bundles.some((bundle) => bundle?.machine === config.machine && bundle?.sha256 === sha256))
+    .filter((frozen) => board.receipts.some(({ plan }) => plan === frozen.hash))
+  for (const frozen of plans) {
+    const mismatched = board.receipts.find((labels) => labels.plan === frozen.hash && isCompleteReceipt(labels) && labels.digest !== sourceListDigest(frozen.list))
+    if (mismatched) throw new UsageError(`the board's receipt for plan ${frozen.hash} carries another source list digest than this machine's frozen plan: the board changed after apply. Nothing was written.`)
+  }
+  const done = plans.find((frozen) => board.receipts.some((labels) => labels.plan === frozen.hash && isCompleteReceipt(labels)))
+  if (plans.length > 0 && !done) throw new UsageError(`plan ${plans[0].hash} has not finished on the board: run devchat migrate apply --plan ${plans[0].hash} again on this machine. Nothing was written.`)
+  return done?.hash ?? null
+}
+
+// The receipt check (Q1: the receipt's own digest label is trusted; `sources` alone writes it).
+const receiptRefusal = (board) => {
+  if (board.migrating !== null) return `plan ${controlSafe(board.migrating)} holds the board: let its apply finish on the host, then run migrate local again`
+  if (board.receipts.some(isCompleteReceipt)) return null
+  const [last] = board.receipts.slice(-1)
+  if (!last) return 'the board holds no migration receipt: run devchat migrate apply on the host first'
+  const missing = ['listed', 'done'].filter((key) => last[key] !== '1')
+  const what = missing.length > 0 ? `has no ${missing.join(' or ')}` : 'has no digest'
+  return `no migration plan has finished on the board: the receipt of plan ${controlSafe(String(last.plan))} ${what}. Run its apply on the host again to finish it`
+}
+
+// Step 5: every record this machine bundled stands on the board, or is on its source list. A record
+// of this machine's late bundle may stay uncovered once that bundle's plan finished: its apply left
+// it over a cap or over 400. Returns the late plan's hash when it needed one.
+const coverageRefusal = ({ env, config, manifest, records, board }) => {
+  const bundled = new Set(manifest.records.filter(({ disposition }) => disposition === 'bundled').map(({ id }) => id))
+  const uncovered = uncoveredRecords({ records: records.filter(({ id }) => bundled.has(id)), board })
+  if (uncovered.length === 0) return null
+  const latePath = join(migrateDir(env), bundleName({ machine: config.machine, late: true }))
+  const lateText = existsSync(latePath) ? readFileSync(latePath, 'utf8') : null
+  let lateIds = new Set()
+  try {
+    lateIds = new Set(lateText === null ? [] : JSON.parse(lateText).records.map(({ id }) => id))
+  } catch {
+    throw new UsageError(`migrate/${bundleName({ machine: config.machine, late: true })} is not a bundle collect wrote. Nothing was written.`)
+  }
+  const outside = uncovered.filter(({ id }) => !lateIds.has(id))
+  if (outside.length > 0) {
+    throw new UsageError([
+      `${outside.length} record(s) this machine bundled are not on the board: no applied plan included this machine's bundle. Copy migrate/${bundleName({ machine: config.machine, late: false })} to the host, plan and apply it there, then run migrate local again. Nothing was written.`,
+      ...outside.map(({ id }) => `  ${id}`),
+    ].join('\n'))
+  }
+  const late = lateHash(lateText)
+  if (!board.receipts.some((labels) => labels.plan === late && isCompleteReceipt(labels))) {
+    throw new UsageError(`this machine's late bundle, plan ${late}, has not finished on the board: copy migrate/${bundleName({ machine: config.machine, late: true })} to the host and run devchat migrate plan --late and devchat migrate apply there, then run migrate local again. Nothing was written.`)
+  }
+  return late
+}
+
+// Step 6: each active or candidate record the board does not cover goes to `local/guide/`, unless
+// a file already holds its rid. Returns the counts and the records that stay in Field Guide's files.
+const moveLocally = ({ env, records, board }) => {
+  const moved = { written: 0, present: 0, held: [] }
+  for (const record of uncoveredRecords({ records, board }).filter(({ state }) => state === 'active' || state === 'candidate')) {
+    const place = localGuideOf({ record, guardReason })
+    if (place.held) moved.held.push({ id: record.id, held: place.held })
+    else if (localGuideRecord({ env, rid: place.record.rid })) moved.present += 1
+    else {
+      writeLocalGuidance({ env, record: { ...place.record, createdAt: new Date().toISOString() } })
+      moved.written += 1
+    }
+  }
+  return moved
+}
+
+// Step 7: the snapshot with guidance, through the normal sync. A sync that stops writes no flag.
+const pullWithGuidance = async ({ config, env, out }) => {
+  const result = await runSync({ config, env, out, forceGuidance: true })
+  if (result.locked) throw new UsageError('another devchat sync holds the outbox lock: run migrate local again once it ends. Nothing more was written.')
+  if (result.stopped) throw new UsageError(`the sync stopped: ${result.stopped}. Run migrate local again once it passes. Nothing more was written.`)
+}
+
+// Step 8: `switch-store.json`, then the flag with one rename, last. A flag already in place stays.
+const writeSwitch = ({ env, guideRoot, records, plan }) => {
+  const at = new Date().toISOString()
+  writeJsonAtomic(switchStorePath(env), switchStoreOf({ guideRoot, records, at }))
+  if (guidanceSwitched(stateDir(env))) return false
+  writeJsonAtomic(switchPath(env), { schema: 1, guidance: 'devchat', at, plan })
+  return true
+}
+
+const restartLine = 'Restart sessions that were open before this command: until they restart they keep Field Guide\'s hook, and a capture there lands in Field Guide\'s store, which devchat doctor reports.'
+const switchedLine = ({ written, plan }) => (written ? `switched: guidance on this machine now lives in devchat${plan ? ` (plan ${plan})` : ''}` : 'already switched: the flag stays as it is')
+
+const localSteps = async ({ values, env, cwd, out }) => {
+  const config = readConfig(env)
+  const guideRoot = resolve(values['guide-root'] === undefined ? join(homedir(), '.field-guide') : pathFrom({ cwd, path: values['guide-root'] }))
+  const store = readStore(guideRoot)
+  if (store === null) {
+    // A fresh machine (spec §9): nothing to move, so the flag is set at once.
+    out('no Field Guide store: nothing to move')
+    out(switchedLine({ written: writeSwitch({ env, guideRoot, records: [], plan: '' }), plan: '' }))
+    out(restartLine)
+    return 0
+  }
+  const manifest = readManifest(env)
+  digestRefusal({ manifest, records: store.records })
+  const board = await readLocalBoard({ config, records: store.records })
+  const refused = receiptRefusal(board)
+  if (refused) throw new UsageError(`${refused}. Nothing was written.`)
+  const host = hostPlan({ env, config, board })
+  const late = coverageRefusal({ env, config, manifest, records: store.records, board })
+  const plan = host ?? late ?? board.receipts.filter(isCompleteReceipt).at(-1).plan
+  const moved = moveLocally({ env, records: store.records, board })
+  await pullWithGuidance({ config, env, out })
+  const written = writeSwitch({ env, guideRoot, records: store.records, plan })
+  out(`moved ${moved.written} record(s) to local/guide/, ${moved.present} already there`)
+  for (const { id, held } of moved.held) out(`${id} stays in Field Guide's files on this machine: ${held}`)
+  for (const line of replayLines({ replay: manifest.replay, board })) out(line)
+  const confirmed = store.records.filter(({ confirmed: has }) => has).length
+  if (confirmed > 0) out(`${confirmed} record(s) confirmed on this machine in Field Guide: confirmations do not migrate, so confirm them again with confirm fg:<rid>`)
+  out(switchedLine({ written, plan }))
+  out(restartLine)
+  return 0
+}
+
+/** `devchat migrate local [--guide-root <path>]`: switches this machine's guidance to devchat, writing the flag last. */
+const migrateLocal = async ({ args, env, cwd, out }) => {
+  const { values, positionals } = parseCommand({ args, options: { 'guide-root': { type: 'string' } }, usage: localUsage })
+  if (positionals.length > 0) throw new UsageError(localUsage)
+  const found = fieldGuideCheck({ env, cwd, out })
+  try {
+    return await localSteps({ values, env, cwd, out })
+  } catch (error) {
+    // Rule 3: until the switch, a refusal leaves no guidance hook on. Say how to turn Field Guide back on meanwhile.
+    const back = pluginLines({ found, key: 'disabled', enabled: true })
+    if (!(error instanceof UsageError) || back.length === 0 || guidanceSwitched(stateDir(env))) throw error
+    throw new UsageError([
+      error.message,
+      'Field Guide stays off, and no hook injects guidance, until migrate local passes. To use Field Guide meanwhile, turn it back on, and turn it off again before the next run:',
+      ...back,
+    ].join('\n'))
+  }
+}
+
+const migrateCommands = { collect: migrateCollect, plan: migratePlan, apply: migrateApply, local: migrateLocal }
 
 const migrate = ({ args: [subcommand, ...args], ...context }) => {
-  if (!Object.hasOwn(migrateCommands, subcommand ?? '')) throw new UsageError('usage: devchat migrate <collect|plan|apply> ...')
+  if (!Object.hasOwn(migrateCommands, subcommand ?? '')) throw new UsageError('usage: devchat migrate <collect|plan|apply|local> ...')
   return migrateCommands[subcommand]({ args, ...context })
 }
 

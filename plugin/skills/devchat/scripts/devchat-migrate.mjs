@@ -5,10 +5,11 @@
 // devchat-lanes.mjs only, so the client imports it without a cycle. The guard comes in as an
 // argument, as in devchat-lanes.mjs.
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  captureTextRefusal, globalChannel, guideRepoRefusal, isDay, isGithubRepo, isGuideChannel, isGuideRecordLabels, isLabelValue, isSubject, maxGuideText, migratedRid, recordLabels,
+  captureTextRefusal, globalChannel, guideRepoRefusal, isDay, isGithubRepo, isGuideChannel, isGuideRecordLabels, isLabelValue, isSubject, localRidOf, maxGuideText, migratedRid,
+  recordLabels,
 } from './devchat-guide.mjs'
 import { laneTextRefusal } from './devchat-lanes.mjs'
 
@@ -110,6 +111,25 @@ export const hostBundleProblem = ({ bundle, guardReason, allowlist }) => {
 const memoryMarker = '<!-- field-guide-memory-json:v1 -->\n```json\n'
 const notAStore = { problem: 'memory.md holds no Field Guide store this command reads' }
 
+// One store file, read through one descriptor that refuses a symbolic link: the store is untrusted
+// input, and a link would send the read elsewhere. Null when the file is missing, `{ problem }`
+// when it is a link or not a regular file, else `{ text }`.
+const readStoreFile = (path) => {
+  let descriptor
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    if (error.code === 'ELOOP') return { problem: true }
+    throw error
+  }
+  try {
+    return fstatSync(descriptor).isFile() ? { text: readFileSync(descriptor, 'utf8') } : { problem: true }
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
 const memoryBlockOf = (content) => {
   const start = content.lastIndexOf(memoryMarker)
   const end = start === -1 ? -1 : content.indexOf('\n```', start + memoryMarker.length)
@@ -135,10 +155,12 @@ const isAnnotationRecord = (record) => isPlainObject(record)
 
 // The annotation records by fingerprint: none without the file, undefined when it is not Field Guide's.
 const readAnnotations = (path) => {
-  if (!existsSync(path)) return {}
+  const file = readStoreFile(path)
+  if (file === null) return {}
+  if (file.problem) return undefined
   let annotations
   try {
-    annotations = JSON.parse(readFileSync(path, 'utf8'))
+    annotations = JSON.parse(file.text)
   } catch {
     return undefined
   }
@@ -171,9 +193,10 @@ const storeRecordOf = ({ guidance, annotation }) => ({
  * the files are not Field Guide's shape, else `{ records }`. A problem quotes nothing from the files.
  */
 export const readFieldGuideStore = (guideRoot) => {
-  const memoryFile = join(guideRoot, 'memory.md')
-  if (!existsSync(memoryFile)) return null
-  const memory = memoryBlockOf(readFileSync(memoryFile, 'utf8'))
+  const memoryFile = readStoreFile(join(guideRoot, 'memory.md'))
+  if (memoryFile === null) return null
+  if (memoryFile.problem) return { problem: 'memory.md is a symbolic link or not a regular file, and this command reads only a regular one' }
+  const memory = memoryBlockOf(memoryFile.text)
   const valid = isPlainObject(memory) && Array.isArray(memory.guidance) && memory.guidance.every(isStoreRecord)
     && unique(memory.guidance.map(({ id }) => id)).length === memory.guidance.length
   if (!valid) return notAStore
@@ -759,4 +782,98 @@ export const resolveLate = ({ bundle, board, caps, guardReason }) => {
     counts.set(`${planned.channel} ${record.state}`, countOf({ counts, channel: planned.channel, state: record.state }) + 1)
   }
   return { records, list, outcomes }
+}
+
+// Migrate local (R3.4c). Each machine checks that the board holds its store's records, keeps the
+// rest in `local/guide/`, and switches its guidance to devchat. The board is read live, as `board`
+// above.
+
+// The lowercase `<owner>/<repo>` of a project record's github.com identity, or null.
+const storeRepoOf = (record) => {
+  const repo = githubIdentity.exec(record.identity ?? '')?.[1].slice('github.com/'.length).toLowerCase()
+  return isGithubRepo(repo) ? repo : null
+}
+
+// The channel and rid a store record's learning has on the board, or null when Board cannot name it.
+const boardPlaceOf = (record) => {
+  const repo = record.scope === 'shared' ? undefined : storeRepoOf(record)
+  if (repo === null) return null
+  const planned = migratedRid({ scope: record.scope, repo, subject: record.subject, text: record.text })
+  return planned.refused === undefined ? planned : null
+}
+
+/** The channels the store records' learnings have on the board, so a read covers them whether or not the board lists them. */
+export const boardChannelsOf = (records) => unique(records.map(boardPlaceOf).filter(Boolean).map(({ channel }) => channel))
+
+/**
+ * The store records the board does not cover (plan §1 `migrate local`, step 5). A record is
+ * covered when a `mig.<n>` label maps its ID, the source list holds it, or the rid of its learning
+ * stands in its channel.
+ */
+export const uncoveredRecords = ({ records, board }) => {
+  const index = boardIndexOf(board)
+  return records.filter((record) => {
+    if (index.mapped.has(record.id) || index.listed.has(record.id)) return false
+    const place = boardPlaceOf(record)
+    return place === null || !index.standing.has(`${place.channel} ${place.rid}`)
+  })
+}
+
+/**
+ * Where an active or candidate record the board does not cover goes on this machine:
+ * `{ record }`, the `local/guide/` record (with `mig.1=<its ID>`), or `{ held }`, a fixed class
+ * word that quotes nothing; a held record stays in Field Guide's files.
+ */
+export const localGuideOf = ({ record, guardReason }) => {
+  const repo = record.scope === 'shared' ? null : storeRepoOf(record)
+  if (record.scope !== 'shared' && repo === null) return { held: 'not-github' }
+  if (record.text.length > maxGuideText) return { held: 'too-long' }
+  if (captureTextRefusal(record.text, guardReason) !== null || [record.subject, ...record.triggers].some((text) => guardReason(text) !== null)) return { held: 'guard' }
+  const rid = localRidOf({ repo, subject: record.subject, text: record.text })
+  const labels = { ...recordLabels({ rid, subject: record.subject, state: record.state, origin: record.origin, created: record.created, triggers: record.triggers }), 'mig.1': record.id }
+  if (!isGuideRecordLabels(labels)) return { held: 'labels' }
+  return { record: { schema: 1, rid, repo, text: record.text, labels, observations: [] } }
+}
+
+/**
+ * `switch-store.json`, which `migrate local` writes right before the flag: the Field Guide store
+ * it switched from (`guideRoot`), its digest, and each record's ID, fingerprint, and state, so
+ * `devchat doctor` can count what changed there since.
+ */
+export const switchStoreOf = ({ guideRoot, records, at }) => ({
+  schema: 1, at, guideRoot, digest: storeDigest(records), records: records.map(({ id, fingerprint, state }) => ({ id, fingerprint, state })).sort(byId),
+})
+
+/** Whether a value is a `switch-store.json`. */
+export const isSwitchStore = (value) => hasExactly(value, ['schema', 'at', 'guideRoot', 'digest', 'records']) && value.schema === 1
+  && typeof value.at === 'string' && typeof value.guideRoot === 'string' && matches(/^[0-9a-f]{64}$/u, value.digest) && Array.isArray(value.records)
+  && value.records.every((entry) => hasExactly(entry, ['id', 'fingerprint', 'state']) && matches(fieldGuideIdPattern, entry.id) && matches(fingerprintPattern, entry.fingerprint) && guideStates.includes(entry.state))
+
+/**
+ * The lines `migrate local` prints for the manifest's `replay` list, a change `collect --late`
+ * found in a record after the first collect: a record that is now retired or gone retires the
+ * active or candidate board record that maps it; any other change only gets a note.
+ */
+export const replayLines = ({ replay, board }) => replay.map(({ id, from, to }) => {
+  const holder = board.records.find(({ labels }) => ['active', 'candidate'].includes(labels.state) && Object.entries(labels).some(([key, value]) => key.startsWith('mig.') && value === id))
+  if ((to === null || isRetired(to)) && holder) return `devchat guide retire ${holder.rid}`
+  return `note: ${id} went from ${from} to ${to ?? 'gone'} in Field Guide after collect; no devchat command replays it`
+})
+
+const pluginIdPattern = /^field-guide@[A-Za-z0-9._-]{1,128}$/u
+const claudeScopes = ['user', 'project', 'local']
+
+/**
+ * The Field Guide plugins one harness's `plugin list --json` answer holds (`harness` is `claude`
+ * or `codex`), as `{ enabled, disabled }`: lists of `{ id, scope? }`, where `id` is null for a name
+ * that is not a plain plugin ID, so no output prints it. Null when the answer is not that
+ * harness's shape.
+ */
+export const fieldGuidePlugins = ({ harness, answer }) => {
+  const entries = harness === 'claude' ? answer : answer?.installed
+  if (!Array.isArray(entries) || !entries.every(isPlainObject)) return null
+  const found = entries.map((entry) => ({ entry, id: harness === 'claude' ? entry.id : entry.pluginId })).filter(({ id }) => typeof id === 'string' && id.startsWith('field-guide@'))
+  const isOn = ({ entry }) => entry.enabled === true || (harness === 'claude' && entry.projectEnabled === true)
+  const plugin = ({ entry, id }) => ({ id: pluginIdPattern.test(id) ? id : null, ...(harness === 'claude' && claudeScopes.includes(entry.scope) ? { scope: entry.scope } : {}) })
+  return { enabled: found.filter(isOn).map(plugin), disabled: found.filter((each) => !isOn(each)).map(plugin) }
 }
