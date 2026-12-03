@@ -19,7 +19,7 @@ export type LaunchProject = { projectId: string; title: string; repo: string }
  * - `machine`: not a machine of the host's map.
  * - `offline`, `link-expired`: T3 cannot reach the machine now (hub plan §3.5).
  * - `project`: the project is not in the machine's T3 project list now.
- * - `repo`: the project names no GitHub repo, or its owner is off the allowlist.
+ * - `repo`: the project names no GitHub repo (its canonical key is not `github.com/<owner>/<name>`), or its owner is off the allowlist.
  * - `model`: not one of the host's launch models.
  * - `t3`: T3 did not list the links or the projects, or ran out of time.
  */
@@ -27,13 +27,16 @@ export type LaunchRefusal = 'machine' | 'offline' | 'link-expired' | 'project' |
 
 /**
  * A project's repo as the board names it, when it may appear on the board (§5): T3's
- * `repositoryIdentity` owner and name, as GitHub would name them, with the owner on the allowlist.
+ * `repositoryIdentity` owner and name, as GitHub would name them, with the owner on the allowlist,
+ * and its canonical key `github.com/<owner>/<name>`, so the same names on another host never pass.
+ * The key is compared ignoring case: GitHub's names are, and T3's key can differ in case from them.
  */
 export function eligibleRepo(project: T3Project, allowlist: readonly string[]) {
-  const { owner, name } = project.repository ?? {}
-  if (owner === undefined || name === undefined) return null
+  const { canonicalKey, owner, name } = project.repository ?? {}
+  if (canonicalKey === undefined || owner === undefined || name === undefined) return null
   const repo = `${owner}/${name}`
-  return isGithubRepo(repo) && isAllowlisted(repo, allowlist) ? repo : null
+  const onGithub = canonicalKey.toLowerCase() === `github.com/${repo}`.toLowerCase()
+  return onGithub && isGithubRepo(repo) && isAllowlisted(repo, allowlist) ? repo : null
 }
 
 type SendWorkOptions = {

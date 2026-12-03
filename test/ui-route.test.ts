@@ -1619,7 +1619,7 @@ test('On a board with no guidance yet, the Guidance read lists guide/global with
 
 /**
  * A host with Send work over the T3 fake: `laptop` is reachable with an allowlisted project, one off
- * the allowlist, and one with no repo; `desktop` is the host itself with no project (P10); `server`
+ * the allowlist, one with no repo, and one on GitLab under an allowlisted owner; `desktop` is the host itself with no project (P10); `server`
  * is offline, and the link to `spare` expired.
  */
 async function startSendWorkHost(t: TestContext) {
@@ -1631,6 +1631,8 @@ async function startSendWorkHost(t: TestContext) {
     { projectId: 'p-2', title: 'Tools', repository: { canonicalKey: 'github.com/other/tools', owner: 'other', name: 'tools' } },
     { projectId: 'p-1', title: 'Project', repository: { canonicalKey: 'github.com/example/project', owner: 'Example', name: 'project' } },
     { projectId: 'p-3', title: 'Scratch' },
+    // An allowlisted owner and name, on another host than GitHub.
+    { projectId: 'p-4', title: 'Mirror', repository: { canonicalKey: 'gitlab.com/example/project', owner: 'example', name: 'project' } },
   ], 'env-1')
   const sendWork = createSendWork({ t3: fake.port, settings: { machines, allowlist: ['example'] } })
   const host = await startHost(t, { sendWork, machines })
@@ -1692,7 +1694,7 @@ test('A launch write posts the user\'s work root with machine, env, repo, harnes
   assert.equal((await host.messages('work')).length, 1)
 })
 
-test('A launch is refused, and nothing written, for an unknown machine, an unreachable one, a project not in the machine\'s list now, an off-allowlist repo, another model, or unguarded text', async (t) => {
+test('A launch is refused, and nothing written, for an unknown machine, an unreachable one, a project not in the machine\'s list now, an off-allowlist or non-GitHub repo, another model, or unguarded text', async (t) => {
   const host = await startSendWorkHost(t)
   const refusals = [
     [{ machine: 'elsewhere' }, 400, 'machine'],
@@ -1701,6 +1703,7 @@ test('A launch is refused, and nothing written, for an unknown machine, an unrea
     [{ project: 'p-9' }, 409, 'project'],
     [{ project: 'p-2' }, 400, 'repo'],
     [{ project: 'p-3' }, 400, 'repo'],
+    [{ project: 'p-4' }, 400, 'repo'],
     [{ model: 'claudeAgent/claude-haiku-5-5' }, 400, 'model'],
   ] as const
   for (const [fields, status, refused] of refusals) {
