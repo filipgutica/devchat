@@ -27,8 +27,10 @@ export const migrateActions = ['claim', 'sources', 'release', 'abandon'] as cons
  * The migrate steps this `devchat-host` takes, as `devchat-host migrate capabilities` prints it
  * (`migrate <n>`), so `devchat migrate apply` can refuse an older host before it claims the board.
  * 2: `sources --records` binds the records file, and `release --file` must bring that same file.
+ * 3: `sources` also publishes the plan's own source IDs and its records lines under its receipt, so a
+ * client reads what a complete plan covers from `sys` alone.
  */
-export const migrateContract = 2
+export const migrateContract = 3
 
 /** The host lock every `migrate` write holds, in the service account's state directory. */
 export const migrateLockFile = `${hostPaths.stateDir}/migrate.lock`
@@ -64,9 +66,9 @@ export const sourceList = { channel: channels.sys, labels: { kind: 'migration-so
 /**
  * A plan's receipt in `sys`. The first `sources` run posts it before it appends anything, with the
  * digest of the plan's list, so every later run must bring the same list; it sets `listed=1` once
- * that list is on the board. `release` sets `done=1` before it lets go of the board marker. So a
- * receipt with `done=1` and the marker without `migrating` mean that plan's apply finished, with
- * exactly the list its digest names.
+ * that list is in the source list and the plan's own parts (`receiptParts`) are under the receipt.
+ * `release` sets `done=1` before it lets go of the board marker. So a receipt with `done=1` and the
+ * marker without `migrating` mean that plan's apply finished, with exactly the list its digest names.
  */
 export const migrationReceipt = { channel: channels.sys, kind: 'migration-receipt', text: 'devchat migration receipt' } as const
 
@@ -79,6 +81,8 @@ export const migrationReceipt = { channel: channels.sys, kind: 'migration-receip
  */
 const migrationIds = {
   receipt: (plan: string) => `migration-receipt:${plan}`,
+  receiptSource: (plan: string, source: string) => `migration-receipt-source:${plan}:${source}`,
+  receiptRecord: (plan: string, line: number) => `migration-record:${plan}:${line}`,
   sourceList: (plan: string) => `migration-sources:${plan}`,
   source: (plan: string, source: string) => `migration:${plan}:${source}`,
 }
@@ -111,9 +115,7 @@ export type PlannedRecord = { channel: string; rid: string; state: 'active' | 'c
  * so nothing of it is echoed.
  */
 export function parsePlannedRecords(text: string): PlannedRecord[] {
-  const lines = text.split('\n')
-  if (lines.at(-1) === '') lines.pop()
-  return lines.map((line, index) => {
+  return recordLines(text).map((line, index) => {
     const [channel, rid, state, ...sources] = line.split(' ')
     if (!guideChannel.safeParse(channel).success || !guideRecordRid.safeParse(rid).success || (state !== 'active' && state !== 'candidate')
       || sources.length === 0 || !sources.every((source) => fieldGuideId.safeParse(source).success)) {
@@ -125,6 +127,29 @@ export function parsePlannedRecords(text: string): PlannedRecord[] {
 
 /** A records file's digest, which `sources` binds to the plan's receipt: SHA-256, in hex, of its bytes. */
 export const recordsDigest = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/**
+ * The replies `sources` posts under a plan's receipt, by the `part` label: each of the plan's own
+ * source IDs (`part=source`, the reply's text is the ID), and each line of its records file
+ * (`part=record`, `line=<n>` from 1, the text is the line without its newline). The source list is
+ * shared by every plan, an abandoned one too; these say what this plan alone covers. A client
+ * rebuilds the records file as the lines in `line` order, each followed by a newline, and checks it
+ * against the receipt's `records` digest, and the IDs against its `digest`.
+ */
+export const receiptParts = { source: 'source', record: 'record' } as const
+
+/** The longest records line a receipt part can hold: Board 0.56.1's message text limit. */
+const recordLineMax = 10_000
+
+/** A receipt part's identity: its `part` and `line` labels and its text. */
+const partKey = (text: string, labels: Record<string, string>) => JSON.stringify([labels.part ?? '', labels.line ?? '', text])
+
+/** The records file's lines, each without its newline (none for an empty file). */
+const recordLines = (text: string) => {
+  const lines = text.split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  return lines
+}
 
 type Log = (line: string) => void
 
@@ -227,16 +252,23 @@ export async function claimMigration(handle: Board, plan: string, log: Log) {
 }
 
 /**
- * Posts the plan's sources in the source list while the board marker holds `plan`. The plan's
- * receipt comes first and binds the plan to this list's digest and to `records`, its records file's
- * digest; a run with another list or records file for the same plan is refused before it writes
- * anything. A rerun posts only what is missing.
+ * Posts the plan's sources in the source list while the board marker holds `plan`, and the plan's
+ * own parts under its receipt (`receiptParts`). The receipt comes first and binds the plan to this
+ * list's digest and to its records file's digest; a run with another list or records file for the
+ * same plan is refused before it writes anything. A rerun posts only what is missing, and `listed=1`
+ * comes last.
  */
-export async function postSources(handle: Board, plan: string, sources: readonly string[], records: string, log: Log) {
+export async function postSources(handle: Board, plan: string, sources: readonly string[], recordsText: string, log: Log) {
+  const lines = recordLines(recordsText)
+  parsePlannedRecords(recordsText)
+  if (recordsText !== '' && !recordsText.endsWith('\n')) throw new Error('the records file must end with a newline, so its lines rebuild it byte for byte')
+  const long = lines.findIndex((line) => line.length > recordLineMax)
+  if (long !== -1) throw new Error(`line ${long + 1} of the record file is longer than a board post (${recordLineMax} characters): nothing was written`)
   const { migrating } = (await readMarker(handle)).labels
   if (migrating !== plan) throw new Error(`the board marker does not hold this plan: ${holder(migrating)}`)
   const wanted = [...new Set(sources)]
   const digest = sourceListDigest(wanted)
+  const records = recordsDigest(recordsText)
   const found = await findReceipt(handle, plan)
   const receiptLabels = { kind: migrationReceipt.kind, plan }
   const receipt = found ?? await postOnce(handle, migrationIds.receipt(plan), `plan ${plan}'s receipt in sys`,
@@ -263,6 +295,20 @@ export async function postSources(handle: Board, plan: string, sources: readonly
   }
   log(missing.length > 0 ? `applied: ${missing.length} source ID(s) added to the source list` : 'unchanged: source list')
   log(`unchanged: ${wanted.length - missing.length} source ID(s) already listed`)
+  const parts = [
+    ...wanted.map((source) => ({ id: migrationIds.receiptSource(plan, source), text: source, labels: { part: receiptParts.source } })),
+    ...lines.map((line, index) => ({ id: migrationIds.receiptRecord(plan, index + 1), text: line, labels: { part: receiptParts.record, line: String(index + 1) } })),
+  ]
+  const { principal } = await handle.me()
+  const held = new Set((await readWholeThread(createBoardPort(handle), receipt.id)).replies
+    .filter((reply) => reply.by.principal === principal && !reply.deleted)
+    .map((reply) => partKey(reply.text, reply.labels)))
+  const unposted = parts.filter((part) => !held.has(partKey(part.text, part.labels)))
+  for (const part of unposted) {
+    await postOnce(handle, part.id, `a part of plan ${plan}'s receipt`, () => handle.reply(receipt.id, part),
+      (message) => message.re === receipt.id && partKey(message.text, message.labels) === partKey(part.text, part.labels))
+  }
+  log(unposted.length > 0 ? `applied: ${unposted.length} part(s) under plan ${plan}'s receipt (${wanted.length} source ID(s), ${lines.length} record line(s) in all)` : `unchanged: plan ${plan}'s receipt parts`)
   if (receipt.labels.listed === '1') log(`unchanged: plan ${plan}'s source list is complete`)
   else {
     await handle.label(receipt.id, { set: { listed: '1' } })

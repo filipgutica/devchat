@@ -46,16 +46,19 @@ before(async () => {
   mkdirSync(stubBin, { recursive: true })
   // The stub answers `migrate capabilities` with the package's own answer, unlogged. It logs each
   // other call and fails a step once while `fail-<step>` exists; else it runs the package's
-  // migrate-board as the board's owner, with the --file on stdin for sources and release (refused
-  // without one, as devchat-host refuses it before sudo), and for sources the digests of the --file
-  // and --records files, as devchat-host's own side reads them (bind.mjs). While `cut-<step>`
+  // migrate-board as the board's owner, with the --file on stdin for release, and for sources the
+  // --file and --records files as JSON on stdin with their digests, as devchat-host's own side
+  // passes them (bind.mjs); each refused without its file, as devchat-host refuses it before sudo. While `cut-<step>`
   // exists, that step's stdin is empty once, as a broken pipe gives it. Then it runs
   // `after-<step>.mjs` once, for a write that lands while the plan holds the board.
   // STUB_BOARD_URL and STUB_CONFIG_HOME point it at another board.
   writeFileSync(join(stubDir, 'bind.mjs'), `import { readFileSync } from 'node:fs'
 import { parseSourceIds, recordsDigest, sourceListDigest } from '${join(repoRoot, 'src/host/migrate.ts')}'
-const [ids, records] = process.argv.slice(2)
-process.stdout.write(\`--sources-digest \${sourceListDigest(parseSourceIds(readFileSync(ids, 'utf8')))} --records-digest \${recordsDigest(readFileSync(records, 'utf8'))}\`)
+import { writeFileSync } from 'node:fs'
+const [ids, records, out] = process.argv.slice(2)
+const text = { sources: readFileSync(ids, 'utf8'), records: readFileSync(records, 'utf8') }
+writeFileSync(out, JSON.stringify(text))
+process.stdout.write(\`--sources-digest \${sourceListDigest(parseSourceIds(text.sources))} --records-digest \${recordsDigest(text.records)}\`)
 `)
   writeFileSync(join(stubBin, 'devchat-host'), `#!/bin/sh
 if [ "$2" = capabilities ]; then exec '${process.execPath}' '${hostCli}' migrate capabilities; fi
@@ -70,7 +73,8 @@ if [ "$action" = sources ] || [ "$action" = release ]; then
 fi
 if [ "$action" = sources ]; then
   [ -n "$8" ] || { echo 'error: --records goes with sources, and only with it' >&2; exit 1; }
-  bind=$('${process.execPath}' '${stubDir}/bind.mjs' "$6" "$8") || exit 1
+  input='${stubDir}/sources-input.json'
+  bind=$('${process.execPath}' '${stubDir}/bind.mjs' "$6" "$8" "$input") || exit 1
 fi
 if [ -e '${stubDir}'/cut-"$action" ]; then rm '${stubDir}'/cut-"$action"; input=/dev/null; fi
 XDG_CONFIG_HOME="\${STUB_CONFIG_HOME:-${board.configHome}}" BOARD_URL="\${STUB_BOARD_URL:-${board.url}}" BOARD_TOKEN= BOARD_PROFILE= '${process.execPath}' '${hostCli}' migrate-board "$action" --plan "$4" --lock '${stubDir}/migrate.lock' $bind < "$input" || exit $?

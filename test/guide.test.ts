@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { board } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { migrationReceipt, recordsDigest, sourceList, sourceListDigest } from '../src/host/migrate.ts'
+import { migrationReceipt, parsePlannedRecords, receiptParts, recordsDigest, sourceList, sourceListDigest } from '../src/host/migrate.ts'
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
@@ -133,6 +133,11 @@ const fixture = z.strictObject({
     receipt: z.strictObject({
       channel: z.literal('sys'), query: z.array(z.string()), labels, read: z.string(), digest: z.string(),
       digests: z.array(z.strictObject({ name: z.string(), ids: z.array(z.string()), digest: z.string() })), example: labels,
+      parts: z.strictObject({
+        replies: z.string(), read: z.string(),
+        labels: z.strictObject({ source: z.strictObject({ part: z.string() }), record: z.strictObject({ part: z.string(), line: z.literal('<n>') }) }),
+        example: z.strictObject({ sources: z.array(z.string()), digest: z.string(), records: z.array(z.string()), recordsDigest: z.string() }),
+      }),
     }),
     rids: z.array(z.strictObject({
       name: z.string(),
@@ -547,7 +552,14 @@ test('guide.json migration: the source list and receipt labels are the ones devc
   for (const { name, ids, digest } of receipt.digests) assert.equal(sourceListDigest(ids), digest, name)
   assert.equal(receipt.digests[0]?.digest, createHash('sha256').update('').digest('hex'), 'an empty list hashes the empty string')
   assert.equal(receipt.example.records, recordsDigest(''), 'a plan that posts no record binds the empty records file')
-  // test/host-migrate.test.ts reads a real board with these queries.
+  // The receipt parts: their labels, and the example's lines rebuild its records file's digest.
+  assert.deepEqual(receipt.parts.labels, { source: { part: receiptParts.source }, record: { part: receiptParts.record, line: '<n>' } })
+  const { example } = receipt.parts
+  assert.equal(sourceListDigest(example.sources), example.digest)
+  const recordsFile = example.records.map((line) => `${line}\n`).join('')
+  assert.equal(recordsDigest(recordsFile), example.recordsDigest)
+  assert.equal(parsePlannedRecords(recordsFile).length, example.records.length, 'each example line is a records line')
+  // test/host-migrate.test.ts reads a real board with these queries and rebuilds both digests from the parts.
 })
 
 test('guide.json contract: guidance writes need the contract the app reports', async () => {

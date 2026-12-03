@@ -2666,7 +2666,7 @@
         "listed": "1",
         "done": "1"
       },
-      "read": "Page through every /threads match and keep only roots that carry these labels themselves; take the oldest. A plan's apply is complete when its receipt holds listed=1, done=1, and the digest of the plan's own list, and the board marker holds no migrating label. sources counts the plan's distinct source IDs. records is the SHA-256, in lowercase hex, of the bytes of the records file apply wrote (one '<channel> <rid> <active|candidate> <source>...' line per record it posts, each ending in a newline; empty for a plan that posts none), which sources binds before any post and release must bring again.",
+      "read": "Page through every /threads match and keep only roots that carry these labels themselves; take the oldest. A plan's apply is complete when its receipt holds listed=1, done=1, and the digest of the plan's own list, and the board marker holds no migrating label. sources counts the plan's distinct source IDs. records is the SHA-256, in lowercase hex, of the bytes of the records file apply wrote (one '<channel> <rid> <active|candidate> <source>...' line per record it posts, each ending in a newline; empty for a plan that posts none), which sources binds before any post and release must bring again. listed=1 comes after the plan's sources are in the source list and its parts (below) are under the receipt.",
       "digest": "SHA-256, in lowercase hex, of the distinct source IDs sorted by UTF-16 code unit (byte order for these ASCII IDs) and joined by a newline, with no trailing newline; an empty list hashes the empty string",
       "digests": [
         {
@@ -2699,6 +2699,32 @@
         "records": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "listed": "1",
         "done": "1"
+      },
+      "parts": {
+        "replies": "GET /messages/<receipt id>?after=<receipt id>, then ?after=<last reply id>, until a page holds no replies",
+        "read": "Keep only replies whose by.principal is the receipt's own and that are not deleted. part=source: the text is one of the plan's own source IDs; their digest (as digest) is the receipt's digest. part=record with line=<n>, from 1: the text is line n of the plan's records file, without its newline; the lines in line order, each followed by a newline, rebuild the file whose SHA-256 is the receipt's records. The source list is shared by every plan, an abandoned one too: what a complete plan covers is its own parts. A client refuses a complete receipt (listed=1, done=1) whose parts do not rebuild both digests, and never falls back to the labels of guide records.",
+        "labels": {
+          "source": {
+            "part": "source"
+          },
+          "record": {
+            "part": "record",
+            "line": "<n>"
+          }
+        },
+        "example": {
+          "sources": [
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000002",
+            "guidance:v1:0000000000000000000000000000000000000000000000000000000000000003"
+          ],
+          "digest": "1dbc0e31e78ed05f070883fa1a65e4d4c67f6508b4616bee3edd11925f3d5fd1",
+          "records": [
+            "guide/global g-505de6d1b61f42bf7571e0ab1465a99c active guidance:v1:0000000000000000000000000000000000000000000000000000000000000001",
+            "guide/gh/example/project g-9527fadff6b07f64ad5590e3dfe1bd70 candidate guidance:v1:0000000000000000000000000000000000000000000000000000000000000002 guidance:v1:0000000000000000000000000000000000000000000000000000000000000003"
+          ],
+          "recordsDigest": "cb4b23c6d5a1a6e3e482fbc95c75628fe928ad01219d1e178bfb072acbd92090"
+        }
       }
     },
     "collisions": {

@@ -136,7 +136,12 @@ receipt_label() { vb --json read sys | PLAN=$1 LABEL=$2 node -e 'let t = ""; pro
   const receipt = JSON.parse(t).threads.find(({ message }) => message.labels.kind === "migration-receipt" && message.labels.plan === process.env.PLAN)
   console.log(receipt?.message.labels[process.env.LABEL] ?? "none")
 })'; }
-[ "$("$bin" migrate capabilities)" = 'migrate 2' ] || die "migrate capabilities: $("$bin" migrate capabilities 2>&1)"
+# The replies under a plan's receipt: its own source IDs and records lines (test/host-migrate.test.ts reads them).
+receipt_replies() { vb --json read sys | PLAN=$1 node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
+  const receipt = JSON.parse(t).threads.find(({ message }) => message.labels.kind === "migration-receipt" && message.labels.plan === process.env.PLAN)
+  console.log(receipt?.replies ?? "none")
+})'; }
+[ "$("$bin" migrate capabilities)" = 'migrate 3' ] || die "migrate capabilities: $("$bin" migrate capabilities 2>&1)"
 "$bin" migrate claim --plan "$plan_a"
 # release and sources refuse, before sudo, without the plan's records.
 if out=$("$bin" migrate release --plan "$plan_a" 2>&1); then die 'release ran without the records file'; fi
@@ -149,6 +154,7 @@ out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all" 
 grep -q 'applied: 4 source ID(s) added' <<<"$out" || die "sources did not add the plan's 4 distinct IDs: $out"
 [ "$(receipt_label "$plan_a" digest)" = "$(file_digest "$RUNNER_TEMP/sources-all")" ] || die "the receipt holds digest $(receipt_label "$plan_a" digest)"
 [ "$(receipt_label "$plan_a" records)" = "$(records_digest "$RUNNER_TEMP/records-one")" ] || die "the receipt binds records $(receipt_label "$plan_a" records)"
+[ "$(receipt_replies "$plan_a")" = 5 ] || die "the receipt holds $(receipt_replies "$plan_a") parts, not its 4 source IDs and 1 records line"
 # The apply stops here, as if interrupted. Its rerun claims again, and sources posts nothing new.
 out=$("$bin" migrate claim --plan "$plan_a")
 grep -q "unchanged: migrating=$plan_a" <<<"$out" || die "a second claim with the same plan did not resume: $out"
