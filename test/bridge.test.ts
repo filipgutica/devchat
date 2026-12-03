@@ -1714,12 +1714,15 @@ test('The pre-release rule holds only for a derived env: an older reply under a 
 // The cutover is a place in Board's log, which orders every write across channels; a post's time
 // does not, as Board stamps it with the host's clock to the millisecond.
 test('A reply, the board marker, and a reply in one millisecond: only the reply the app took after its start goes', async (t) => {
+  // The host's clock, which Board stamps posts with, at the bridge's own.
+  const start = Date.parse('2026-12-02T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: start })
   const host = await startHost(t, { coordinator: false, marker: false })
   host.fake.addThread({ threadId: 't-1', title: 'Ship the draft PR', providerInstanceId: 'claudeAgent', environmentId: 'env-1' })
   host.fake.setLinks([link('env-1')])
   await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
-  // The host's clock stands still: each post below gets the same time.
-  t.mock.timers.enable({ apis: ['Date'], now: host.clock.now.getTime() })
+  // A second later the clock stands still: each post below gets the same time.
+  t.mock.timers.setTime(start + 1000)
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Written by the earlier release.' })
   await host.handle.post('sys', { id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
   const bridge = host.bridge()
@@ -1731,6 +1734,21 @@ test('A reply, the board marker, and a reply in one millisecond: only the reply 
   await bridge.run()
   assert.deepEqual(host.delivered('t-1'), [ui(2)])
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: fixtureState(unsentCase) })
+})
+
+test('A cutover whose heads are not Board positions the bridge can order holds the replies under a derived env, and never reads them unsent', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'LAPTOP', 't-1'), ...originItem('work-2', 'laptop', 't-1'))
+  // Heads as a hosted board's IDs, which are not numbered.
+  await writeFile(cutoverFileOf(host.stateFile), JSON.stringify({ epoch: '1', heads: { work: 'msg_a', msg: 'msg_b' } }))
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Under a derived env.' },
+    { kind: 'answer', rid: ui(2), root: 'work-2', re: 'work-2-ask', text: 'Under its own env.' },
+  )
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(2)], 'only the reply that needs no cutoff goes')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'waiting' })
 })
 
 test('A reply the app takes after its start goes, also when the host clock then steps back', async (t) => {
