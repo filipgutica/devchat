@@ -8,6 +8,7 @@ import { board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
 import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
+import { createOriginFill } from '../src/server/origins.ts'
 import { approvalCode, T3ConnectError } from '../src/server/t3-mcp.ts'
 import { T3Error } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
@@ -78,7 +79,8 @@ export async function startUiHost({
   process.env.XDG_CONFIG_HOME = server.configHome
   await setupBoard(board(), login, () => {})
   const stateDir = await mkdtemp(join(directory, 'app-'))
-  const writer = createStateWriter({ settings: { allowlist, machines: {} }, stateFile: join(stateDir, 'app-state.json') })
+  // The seed's two machines, so a root from either gets `env`, and with `t3` its thread's title.
+  const writer = createStateWriter({ settings: { allowlist, machines: { desktop: 'env-desktop', laptop: 'env-laptop' } }, stateFile: join(stateDir, 'app-state.json') })
   // The coordinator: one T3 thread a day, as S2.2 will start it with the brief.
   const fake = createT3Fake()
   /** What every T3 call fails with, until the UI connects again. */
@@ -145,6 +147,8 @@ export async function startUiHost({
       return thread
     },
   })
+  /** With `t3`, the origin fill: a root's title and harness from its T3 thread, once the token works. */
+  const origins = t3 && createOriginFill({ t3: t3Port })
 
   // The front server listens first: the app's route needs its port, which is the page's origin.
   const front = createServer((req, res) => void forward(req, res))
@@ -156,13 +160,14 @@ export async function startUiHost({
   const authorities = [host, ...loopbackAliases].map((name) => `${name}:${frontPort}`)
 
   let timer: NodeJS.Timeout | undefined
-  // Passes run one at a time, each the writer's, then push, then the bridge's, as the host's app loop runs them.
+  // Passes run one at a time, each the writer's, then push, then the bridge's and the origin fill's, as the host's app loop runs them.
   let passes: Promise<unknown> = Promise.resolve()
   const pass = () => {
     const run = passes.then(async () => {
       await writer.pass()
       await push.run()
       await bridge?.run()
+      if (bridge && origins && bridge.status().state === 'connected') await origins.run()
     })
     passes = run.catch(() => {})
     return run
@@ -174,7 +179,7 @@ export async function startUiHost({
       .finally(() => { timer = setTimeout(wake, ingestEvery) })
   }
   const app = createApp({
-    version: 'dev', shell, writerStats: writer.stats, push, ...(bridge ? { t3Status: bridge.status } : {}),
+    version: 'dev', shell, writerStats: writer.stats, push, ...(bridge ? { t3: { status: bridge.status, access: 'auto', origin: 'http://127.0.0.1:37915' } } : {}),
     ui: {
       settings: { login, host, httpsPort: frontPort, allowlist }, guard: guard ? guardReason : undefined, writer, onWrite: wake, loopbackAliases,
       ...(bridge ? { bridge, t3: { status: bridge.status, access: 'auto' as const, connect } } : {}),
@@ -270,6 +275,12 @@ export async function startUiHost({
         await pass()
       }
       const agent = { v: 1, by: 'laptop-claude' } as const
+      if (bridge) {
+        // Two work items' threads as T3 shows them: once connected, their roots take these titles,
+        // and seed-work-4's harness becomes Claude Code, as T3 runs it, over the T3 Code it claimed.
+        fake.addThread({ threadId: '4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28', title: 'Docs preview deploys for pull requests', providerInstanceId: 'codex', environmentId: 'env-desktop' })
+        fake.addThread({ threadId: 'a3f81c0e-2d7b-4c95-8e61-0b4f7a2d9c53', title: 'Restore the board from a backup', providerInstanceId: 'claudeAgent', environmentId: 'env-laptop' })
+      }
       // Each origin line the rows show (contract 4): a harness with a T3 thread (Claude Code, Codex,
       // T3 Code), a CLI session with no thread, a machine only, and none at all, as an older root has.
       // The user's own todo, "You · devchat", is written through the UI route below.

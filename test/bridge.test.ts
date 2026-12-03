@@ -311,11 +311,15 @@ test('With the port failing every call, nothing is marked and /devchat.json says
   assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
   assert.deepEqual(await host.messages('out'), [])
 
-  const app = createApp({ version: '0.0.0', openBoard: () => host.handle, writerStats: host.writer.stats, t3Status: bridge.status })
+  const app = createApp({ version: '0.0.0', openBoard: () => host.handle, writerStats: host.writer.stats, t3: { status: bridge.status, access: 'auto', origin: 'http://127.0.0.1:37915' } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   t.after(() => app.close())
-  const info = async () => appInfo.parse(await (await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json()).t3
+  const info = async () => {
+    const { state, ...rest } = appInfo.parse(await (await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json()).t3
+    assert.deepEqual(rest, { access: 'auto', origin: 'http://127.0.0.1:37915' })
+    return { state }
+  }
   assert.deepEqual(await info(), { state: 'not-connected' })
 
   host.fake.failAll('mode-denied')

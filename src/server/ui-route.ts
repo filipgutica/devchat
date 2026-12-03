@@ -25,8 +25,8 @@ export type UiRouteOptions = {
   /** Push (§14): its public key and the browsers' subscriptions. Without it push reads as off. */
   push?: Pick<Push, 'enabled' | 'publicKey' | 'subscribe' | 'unsubscribe' | 'has'>
   /**
-   * The T3 connection, when T3 and the coordinator are configured (§13): its state as the bridge last
-   * found it, the level an approval code must be for, and the approval. Without it T3 reads as off.
+   * The T3 connection, when T3 is configured (§13): its state as the bridge last found it, the level an
+   * approval code must be for, and the approval. Without it T3 reads as off.
    */
   t3?: { status: () => T3Status; access: T3Mcp['access']; connect: T3Mcp['connect'] }
   /**

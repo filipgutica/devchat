@@ -2565,6 +2565,28 @@ test('Each todo and work row shows its origin on a muted second line, and the th
   await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · thread 4b9e2c17')
 })
 
+test.describe('with T3 connected', () => {
+  test.use({ hostOptions: { t3: 'connected' } })
+
+  test('An origin line shows the T3 thread\'s title and T3\'s harness once the app read them, and the short thread ID until then', async ({ page, host }) => {
+    await host.seed()
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      await open(page, host, '#/repo/example/devchat?tab=work')
+      await expect(rows(page, 'Open work items in #devchat').locator('.row-origin')).toHaveText([
+        // T3 has no such thread in the seed: the short ID stays.
+        'desktop · Claude Code · thread 0d6a71fb',
+        'desktop · Codex · Docs preview deploys for pull requests',
+        // The client said T3 Code; T3 runs the thread under Claude, and T3 wins.
+        'laptop · Claude Code · Restore the board from a backup',
+      ])
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    }
+    await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
+    await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · Docs preview deploys for pull requests')
+  })
+})
+
 test('An origin line shows whichever parts a root has, as plain text, and cuts a thread at 8 characters, not code units', async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'origin-odd', kind: 'work', channel: 'work', text: 'Odd labels.', machine: '<svg onload=x>', thread: '1234567😀suffix' })
   await host.submit({ ...agent, rid: 'origin-partial', kind: 'work', channel: 'work', text: 'No machine.', harness: 'codex', thread: '0d6a71fb-more' })

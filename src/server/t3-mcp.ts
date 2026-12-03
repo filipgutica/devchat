@@ -3,10 +3,15 @@ import { Agent, request as httpRequest } from 'node:http'
 import { z } from 'zod'
 import { t3Access, t3Origin } from '../host/settings.ts'
 import { readPrivateFile, writePrivateFile } from './private-file.ts'
-import { reconnectBefore, reminderPrefix, T3Error, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
+import { reconnectBefore, reminderPrefix, T3Error, type T3Link, type T3Message, type T3Port, type T3Project, type T3Status } from './t3-port.ts'
 
-/** The only tools the app calls (§13): start, send, and show. Nothing else reaches T3 but `initialize` and `ping`. */
-export const t3Tools = { launch: 't3_thread_launch', send: 't3_thread_send', read: 't3_thread_read' } as const
+/**
+ * The only tools the app calls (§13): start, send, and show a thread, and list the host's links and a
+ * machine's projects. Nothing else reaches T3 but `initialize` and `ping`.
+ */
+export const t3Tools = {
+  launch: 't3_thread_launch', send: 't3_thread_send', read: 't3_thread_read', links: 't3_environment_links', projects: 't3_project_list',
+} as const
 
 const protocolVersion = '2025-06-18'
 /**
@@ -51,12 +56,14 @@ function afterLostSession(error: unknown) {
 
 const definite = (message: string, state?: T3Status['state']) => new T3Error(message, { kind: 'definite', ...(state ? { state } : {}) })
 const uncertain = (message: string) => new T3Error(message, { kind: 'uncertain' })
+/** The request's deadline passed, before the answer's headers or while its body was read. */
+const timedOut = () => new T3Error('T3 did not answer in time', { kind: 'uncertain', reason: 'timeout' })
 
 /**
  * One HTTP answer, as the client reads it: its status, each value a header came with (a header sent
  * twice has two, never joined), and its body's bytes, which `close` stops.
  */
-type T3Answer = { status: number; headers: (name: string) => string[]; body: AsyncIterable<Uint8Array>; close: () => void }
+export type T3Answer = { status: number; headers: (name: string) => string[]; body: AsyncIterable<Uint8Array>; close: () => void }
 /** Posts `body` and answers once the headers arrive; `signal` ends the request, answer included. Tests pass a fake. */
 type T3Post = (url: string, headers: Record<string, string>, body: string, signal: AbortSignal) => Promise<T3Answer>
 
@@ -67,8 +74,12 @@ type T3Post = (url: string, headers: Record<string, string>, body: string, signa
  */
 const direct = new Agent()
 
-const postDirect: T3Post = (url, headers, body, signal) => new Promise((resolve, reject) => {
-  const sent = httpRequest(url, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, agent: direct, signal }, (response) => {
+/**
+ * One request over `direct`, answered once the headers arrive: never through a proxy, never past a
+ * redirect. `devchat-host t3-connect` sends its own requests to T3 and the app this way too.
+ */
+export const requestDirect = (method: 'GET' | 'POST', url: string, headers: Record<string, string>, body: string, signal: AbortSignal) => new Promise<T3Answer>((resolve, reject) => {
+  const sent = httpRequest(url, { method, headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, agent: direct, signal }, (response) => {
     resolve({
       status: response.statusCode ?? 0,
       headers: (name) => response.headersDistinct[name] ?? [],
@@ -80,24 +91,26 @@ const postDirect: T3Post = (url, headers, body, signal) => new Promise((resolve,
   sent.end(body)
 })
 
+const postDirect: T3Post = (url, headers, body, signal) => requestDirect('POST', url, headers, body, signal)
+
 /**
  * A request that failed before an answer. A refused connection reached nothing; a timeout or a reset
  * may have reached T3 after it acted.
  */
 function connectionFailure(error: unknown, signal: AbortSignal) {
-  if (signal.aborted) return uncertain('T3 did not answer in time')
+  if (signal.aborted) return timedOut()
   const code = error instanceof Error && 'code' in error ? error.code : undefined
   if (code === 'ECONNREFUSED') return new T3Error('T3 refused the connection', { kind: 'definite', state: 'not-connected', reason: 'unanswered' })
   return uncertain('the connection to T3 failed')
 }
 
 /**
- * T3's tool failures (P4 Q4): a declared failure arrives as its message alone, so these match its
- * start. Only these prove T3 refused before acting: a thread above the token's level, a thread that
+ * T3's tool failures (P4 Q4): a declared failure arrives as its message alone, or as JSON with its
+ * `code` and `message`. Only these prove T3 refused before acting: a thread above the token's level,
+ * which only the code `runtime_mode_escalation_denied` says (P6: its wording changes), a thread that
  * does not exist, and an archived thread, which T3's `sendToThread` refuses before anything else
  * (`ThreadManagementThreadArchivedError`, mapped to `thread_not_sendable`).
  */
-const aboveLimit = /^Thread "[^"]*" runs in \S+, above this caller's \S+ limit\./
 const missingThread = (message: string, threadId: string) =>
   ['The thread was not found.', `Thread ${threadId} was not found.`, `Thread ${threadId} is no longer available.`].some((start) => message.startsWith(start))
 /** T3's whole text for an archived thread, and nothing else: a longer message is not this refusal. */
@@ -109,25 +122,29 @@ const archivedThread = (message: string, threadId: string) => message === `Threa
  * acting is `definite`; any other, an internal error included, is `uncertain`, since T3 may have
  * acted before it failed and a retry after a re-approval would send the message again.
  */
-function toolFailure(text: string, threadId: string | undefined) {
-  let code: unknown
+function toolFailure(text: string, structured: unknown, threadId: string | undefined) {
+  let code = declaredCode(structured)
   let message = text
   try {
     const encoded: unknown = JSON.parse(text)
     if (typeof encoded === 'object' && encoded !== null && 'message' in encoded && typeof encoded.message === 'string') {
       message = encoded.message
-      code = 'code' in encoded ? encoded.code : undefined
+      code ??= declaredCode(encoded)
     }
   } catch {
     // Plain text: the usual form.
   }
-  if (code === 'runtime_mode_escalation_denied' || aboveLimit.test(message)) return definite('T3 refused the call: the thread runs above devchat\'s access level', 'mode-denied')
+  if (code === 'runtime_mode_escalation_denied') return definite('T3 refused the call: the thread runs above devchat\'s access level', 'mode-denied')
   const gone = threadId !== undefined && (missingThread(message, threadId) || (code === 'thread_not_found' && message !== 'The calling thread was not found.'))
   if (gone) return new T3Error('T3 refused the call: the thread does not exist', { kind: 'definite', reason: 'thread-missing' })
   // Archived, not gone: T3 can unarchive it, so the send is refused, and the user may stop trying.
   if (threadId !== undefined && archivedThread(message, threadId)) return definite('T3 refused the call: the thread is archived')
   return uncertain('T3 answered the call with an error')
 }
+
+/** The `code` of a failure T3 declared as an object, if it names one. */
+const declaredCode = (value: unknown) =>
+  (typeof value === 'object' && value !== null && 'code' in value && typeof value.code === 'string' ? value.code : undefined)
 
 /**
  * JSON-RPC errors a server answers before it runs the method: the request did not parse, is not a
@@ -191,7 +208,7 @@ async function* capped(answer: T3Answer, cap: number, tooLarge: () => Error) {
 }
 
 /** The whole body as text, up to `cap` bytes; it rejects past it. */
-async function readText(answer: T3Answer, cap: number, tooLarge: () => Error) {
+export async function readText(answer: T3Answer, cap: number, tooLarge: () => Error) {
   const chunks: Uint8Array[] = []
   for await (const chunk of capped(answer, cap, tooLarge)) chunks.push(chunk)
   return Buffer.concat(chunks).toString('utf8')
@@ -255,7 +272,26 @@ const readPage = z.object({
   items: z.array(z.object({ itemId: z.string(), position: z.number().int(), type: z.string(), text: z.string().nullable(), textTruncated: z.boolean(), updatedAt: z.string() })),
   /** Null when nothing is older than the page; missing from peers that only read forward. */
   earlierPosition: z.number().int().nullable().optional(),
+  /** The thread's own fields (P4: 36 of them); only its title and provider are read, and only when both are there. */
+  thread: z.unknown().optional(),
 })
+const threadFields = z.object({ title: z.string(), providerInstanceId: z.string() })
+const linkList = z.object({
+  environmentId: z.string().min(1),
+  links: z.array(z.object({
+    environmentId: z.string().min(1), label: z.string(), status: z.enum(['reachable', 'unreachable', 'expired']), access: z.string(), expiresAt: z.string(),
+  })),
+})
+const projectPage = z.object({
+  projects: z.array(z.object({
+    id: z.string().min(1),
+    title: z.string(),
+    repositoryIdentity: z.object({ canonicalKey: z.string(), owner: z.string().nullish(), name: z.string().nullish(), displayName: z.string().nullish() }).nullish(),
+  })),
+  nextCursor: z.number().int().nonnegative().nullable(),
+})
+/** Pages of 100 one project list reads at most: a machine with more projects lists its first 1,000. */
+const projectPages = 10
 
 type T3McpOptions = {
   /** `t3.origin` from the host's settings: `http://127.0.0.1:<port>`, and no other. */
@@ -341,7 +377,10 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     if (status >= 500) throw uncertain(`T3 answered HTTP ${status}`)
     if (!ok) throw definite(`T3 refused the call: HTTP ${status}`)
     if (notification) return { response, result: undefined }
-    const answer = await readAnswer(response, id)
+    // The deadline covers the answer's body too, as when T3 opens a stream and sends no result in time.
+    const answer = await readAnswer(response, id).catch((error: unknown) => {
+      throw signal.aborted ? timedOut() : error
+    })
     // The error's message could quote the request: only its code is kept, and only a refusal before
     // the method ran is definite.
     if (answer.error) {
@@ -406,7 +445,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     const result = toolResult.safeParse(await rpc(await liveToken(), 'tools/call', { name, arguments: args }))
     if (!result.success) throw uncertain(`T3's answer to ${name} is not a tool result`)
     const text = result.data.content.flatMap((part) => (part.type === 'text' && part.text !== undefined ? [part.text] : [])).join('\n')
-    if (result.data.isError) throw toolFailure(text, args.threadId)
+    if (result.data.isError) throw toolFailure(text, result.data.structuredContent, args.threadId)
     let structured = result.data.structuredContent
     try {
       structured ??= JSON.parse(text)
@@ -418,29 +457,59 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     return parsed.data
   }
 
+  /** `environmentId` as T3 takes it: left out for the host's own machine. */
+  const on = (environmentId: string | undefined) => (environmentId === undefined ? {} : { environmentId })
+
   const port: T3Port = {
-    async launch({ title, projectId, model, message, clientRequestId }) {
+    async launch({ title, projectId, model, message, clientRequestId, environmentId }) {
       // The settings hold `<provider instance>/<model>`; T3 takes them apart.
       const at = model.indexOf('/')
       const modelSelection = { instanceId: model.slice(0, at), model: model.slice(at + 1) }
-      const { threadId } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId }, launched)
+      const { threadId } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId) }, launched)
       return { threadId }
     },
-    async send({ threadId, message, clientRequestId }) {
+    async send({ threadId, message, clientRequestId, environmentId }) {
       // `queue`: never steer or restart the coordinator's turn in progress.
-      const { messageId } = await tool(t3Tools.send, { threadId, message, mode: 'queue', clientRequestId }, sent)
+      const { messageId } = await tool(t3Tools.send, { threadId, message, mode: 'queue', clientRequestId, ...on(environmentId) }, sent)
       return { messageId }
     },
-    async read({ threadId, limit, beforePosition }) {
-      const { items, earlierPosition } = await tool(t3Tools.read, {
-        threadId, view: 'messages', limit, maxCharsPerItem: 20_000, ...(beforePosition === undefined ? {} : { beforePosition }),
+    async read({ threadId, limit, beforePosition, environmentId }) {
+      const { items, earlierPosition, thread } = await tool(t3Tools.read, {
+        threadId, view: 'messages', limit, maxCharsPerItem: 20_000, ...(beforePosition === undefined ? {} : { beforePosition }), ...on(environmentId),
       }, readPage)
+      const fields = threadFields.safeParse(thread)
       const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt }): T3Message => ({
         id: itemId, position, role: type === 'user_message' ? 'user' : 'assistant', text: text ?? '', createdAt: updatedAt,
         // An envelope's attempt key is its last line, which a cut text may have lost.
         ...(text === null || textTruncated ? { truncated: true as const } : {}),
       }))
-      return { messages: messages.sort((a, b) => a.position - b.position), ...(earlierPosition === undefined ? {} : { earlierPosition }) }
+      return {
+        messages: messages.sort((a, b) => a.position - b.position),
+        ...(earlierPosition === undefined ? {} : { earlierPosition }),
+        ...(fields.success ? { thread: { title: fields.data.title, providerInstanceId: fields.data.providerInstanceId } } : {}),
+      }
+    },
+    async links() {
+      const { environmentId, links } = await tool(t3Tools.links, {}, linkList)
+      return { environmentId, links: links.map(({ environmentId: id, label, status, access, expiresAt }): T3Link => ({ environmentId: id, label, status, access, expiresAt })) }
+    },
+    async projects({ environmentId }) {
+      const projects: T3Project[] = []
+      let cursor: number | null = 0
+      for (let page = 0; page < projectPages && cursor !== null; page += 1) {
+        const answer: z.infer<typeof projectPage> = await tool(t3Tools.projects, { limit: 100, ...(cursor === 0 ? {} : { cursor }), ...on(environmentId) }, projectPage)
+        for (const { id, title, repositoryIdentity: identity } of answer.projects) {
+          const repository = identity && {
+            canonicalKey: identity.canonicalKey,
+            ...(identity.owner == null ? {} : { owner: identity.owner }),
+            ...(identity.name == null ? {} : { name: identity.name }),
+            ...(identity.displayName == null ? {} : { displayName: identity.displayName }),
+          }
+          projects.push({ projectId: id, title, ...(repository ? { repository } : {}) })
+        }
+        cursor = answer.nextCursor
+      }
+      return projects
     },
     async status() {
       const token = await savedToken()

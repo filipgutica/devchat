@@ -18,15 +18,15 @@ process.env.BOARD_URL = boardUrl(settings)
 const { version } = z.object({ version: z.string() })
   .parse(JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')))
 const writer = createStateWriter({ settings, stateFile: join(hostPaths.stateDir, 'app-state.json') })
-// The T3 connection, the coordinator, and the bridge: only with both `t3` and `coordinator` set (§13).
+// The T3 connection and the bridge with `t3` set; the coordinator, and so any delivery, only with `coordinator` too (§13, hub plan §3.6).
 const t3 = createT3Connection({ settings, stateDir: hostPaths.stateDir, version })
 const push = await createPush({ enabled: settings.push?.enabled === true, file: join(hostPaths.stateDir, 'push.json'), ...(t3 ? { reminder: t3.client.reminder } : {}) })
-const loop = createIngestLoop({ pass: () => writer.pass(), push, bridge: t3?.bridge })
+const loop = createIngestLoop({ pass: () => writer.pass(), push, t3: t3 ?? undefined })
 // A UI write wakes the ingest loop, so a pass runs right after it (§12).
 // The built web UI sits beside dist/server, in dist/ui.
 const shell = fileURLToPath(new URL('../ui/', import.meta.url))
 const server = createApp({
-  version, writerStats: writer.stats, shell, push, ...(t3 ? { t3Status: t3.bridge.status } : {}),
+  version, writerStats: writer.stats, shell, push, ...(t3 ? { t3: { status: t3.bridge.status, access: t3.access, origin: t3.origin } } : {}),
   ui: {
     settings, guard: guardReason, writer, onWrite: () => void loop.wake(),
     ...(t3 ? { bridge: t3.bridge, t3: { status: t3.bridge.status, access: t3.client.access, connect: t3.client.connect } } : {}),

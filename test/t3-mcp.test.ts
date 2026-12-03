@@ -24,7 +24,7 @@ const day = 24 * 60 * 60 * 1000
 const minted = { 'AUTO-FIRST0000001': 'auto', 'AUTO-SECOND000002': 'auto', 'AUTO-THIRD0000003': 'auto', 'AUTO-FOURTH000004': 'auto', 'AUTO-FIFTH0000005': 'auto', 'FULL-OTHERLEVEL01': 'full-access' }
 
 type Answer = 'json' | 'sse'
-type Logged = { path: string; method?: string; tool?: string; session?: string }
+type Logged = { path: string; method?: string; tool?: string; session?: string; environmentId?: string }
 
 /**
  * T3 Code as P4 describes it, on 127.0.0.1: OAuth (register, decision with a pairing code, token
@@ -109,11 +109,26 @@ async function startStub(t: TestContext) {
 
   async function tool(name: string, args: Record<string, unknown>) {
     const threadId = String(args.threadId ?? '')
+    const target = typeof args.environmentId === 'string' ? { environmentId: args.environmentId } : {}
     try {
       if (name === t3Tools.launch) {
         const selection = args.modelSelection as { instanceId: string; model: string }
         assert.ok(selection.instanceId && selection.model, 'modelSelection names an instance and a model')
-        return { threadId: (await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId) })).threadId }
+        return { threadId: (await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })).threadId }
+      }
+      if (name === t3Tools.links) {
+        const { environmentId, links } = await fake.port.links()
+        return { environmentId, links: links.map((link) => ({ ...link, lastError: null })), notListed: 'Link it in T3.' }
+      }
+      if (name === t3Tools.projects) {
+        const all = await fake.port.projects(target)
+        const start = Number(args.cursor ?? 0)
+        const page = all.slice(start, start + Number(args.limit ?? 100))
+        return {
+          projects: page.map(({ projectId, title, repository }) => ({ id: projectId, title, workspaceRoot: `/work/${title}`, // T3 may give a field it lacks as null.
+          repositoryIdentity: repository ? { displayName: null, ...repository } : null, scripts: [] })),
+          nextCursor: start + page.length < all.length ? start + page.length : null,
+        }
       }
       if (stub.toolError !== undefined) {
         const error = stub.toolError
@@ -122,10 +137,9 @@ async function startStub(t: TestContext) {
       }
       if (name === t3Tools.send) {
         if (stub.archived.has(threadId)) return { error: `Thread ${threadId} is archived and cannot receive messages.` }
-        if (stub.aboveLimit) {
-          return { error: `Thread "${threadId}" runs in full-access/default, above this caller's auto/default limit. For linked calls, this limit is also capped by the link's approved access.` }
-        }
-        const { messageId } = await fake.port.send({ threadId, message: String(args.message), clientRequestId: String(args.clientRequestId) })
+        // T3's declared failure (P6): JSON with the code that says it, in the wording of 20261202.
+        if (stub.aboveLimit) return { error: JSON.stringify({ _tag: 'OrchestratorMcpFailure', code: 'runtime_mode_escalation_denied', message: aboveLimitText(threadId) }) }
+        const { messageId } = await fake.port.send({ threadId, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })
         const after = stub.afterSend
         stub.afterSend = undefined
         if (after === 'rpc-internal') return { rpcError: -32603 }
@@ -139,9 +153,9 @@ async function startStub(t: TestContext) {
           const newest = stub.fake.messages(threadId).at(-1)?.position ?? 0
           return { thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: true, earlierPosition: newest + 1, items: [] }
         }
-        const { messages } = await fake.port.read({ threadId, limit: Number(args.limit), ...(args.beforePosition === undefined ? {} : { beforePosition: Number(args.beforePosition) }) })
+        const { messages, thread } = await fake.port.read({ threadId, limit: Number(args.limit), ...(args.beforePosition === undefined ? {} : { beforePosition: Number(args.beforePosition) }), ...target })
         return {
-          thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: false,
+          thread: { threadId, ...thread, model: 'model-1', runtimeMode: 'full-access', archived: false }, recentRuns: [], nextPosition: null, hasMore: false,
           // Null once the page reaches the thread's first message, as T3 answers.
           earlierPosition: messages[0] === undefined || messages[0].position === stub.fake.messages(threadId)[0]?.position ? null : messages[0].position,
           items: messages.map(({ id, position, role, text, createdAt }) => ({
@@ -161,7 +175,11 @@ async function startStub(t: TestContext) {
   async function mcp(incoming: IncomingMessage, response: ServerResponse) {
     const message = JSON.parse(await readBody(incoming)) as { id?: number; method: string; params?: { name?: string; arguments?: Record<string, unknown> } }
     const session = incoming.headers['mcp-session-id']
-    log.push({ path: '/mcp', method: message.method, ...(message.params?.name ? { tool: message.params.name } : {}), ...(typeof session === 'string' ? { session } : {}) })
+    const environmentId = message.params?.arguments?.environmentId
+    log.push({
+      path: '/mcp', method: message.method, ...(message.params?.name ? { tool: message.params.name } : {}), ...(typeof session === 'string' ? { session } : {}),
+      ...(typeof environmentId === 'string' ? { environmentId } : {}),
+    })
     const token = /^Bearer (.+)$/.exec(incoming.headers.authorization ?? '')?.[1]
     if (!token || !tokens.has(token)) {
       return send(response, 401, { error: 'invalid_mcp_credential', message: 'A valid T3 Code MCP credential is required.' }, { 'www-authenticate': 'Bearer' })
@@ -294,6 +312,10 @@ async function startClient(t: TestContext, { access = 'auto', now = () => new Da
   return { stub, dir, tokenFile, client, saved }
 }
 
+/** T3's words for a send above the caller's level, as of 20261202 (P6). */
+const aboveLimitText = (threadId: string) =>
+  `Thread "${threadId}" runs in full-access/default, above this caller's auto/default limit. For linked calls, this limit is also capped by the link's approved access.`
+
 const definite = (state?: string, reason?: string) => (error: unknown) =>
   error instanceof T3Error && error.kind === 'definite' && error.state === state && error.reason === reason
 
@@ -346,11 +368,45 @@ test('Errors: a 401 is not-connected, a send above the token\'s level is mode-de
   stub.aboveLimit = true
   await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'b' }), definite('mode-denied'))
   stub.aboveLimit = false
+  // The same words without the code are not the refusal: only the code says the level was above.
+  stub.toolError = aboveLimitText(threadId)
+  await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'b2' }), (error) => error instanceof T3Error && error.kind === 'uncertain' && error.state === undefined)
+  stub.toolError = JSON.stringify({ code: 'runtime_mode_escalation_denied', message: 'Any wording at all.' })
+  await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'b3' }), definite('mode-denied'))
   await assert.rejects(client.read({ threadId: 'thread-404', limit: 1 }), definite(undefined, 'thread-missing'))
   stub.revoke((await saved()).token)
   await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'c' }), definite('not-connected'))
   assert.deepEqual(await client.status(), { state: 'not-connected', expiresAt: '2027-01-01T12:00:00.000Z' })
   assert.equal(stub.fake.accepted.send, 0)
+})
+
+test('environmentId goes to T3 on launch, send, and read, and only when given; a read names the thread\'s title and provider; links and projects list as T3 answers', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const { threadId } = await client.launch({ title: 'On the laptop', projectId: 'p', model: 'codex/gpt-6.2-sol', message: 'm', clientRequestId: 'a', environmentId: 'env-laptop' })
+  await client.send({ threadId, message: 'x', clientRequestId: 'b', environmentId: 'env-laptop' })
+  const read = await client.read({ threadId, limit: 1, environmentId: 'env-laptop' })
+  assert.deepEqual(read.thread, { title: 'On the laptop', providerInstanceId: 'codex' })
+  // Another machine has no such thread: the environment ID chose where the call went.
+  await assert.rejects(client.read({ threadId, limit: 1 }), definite(undefined, 'thread-missing'))
+  const calls = stub.log.filter(({ method }) => method === 'tools/call')
+  assert.deepEqual(calls.map(({ tool, environmentId }) => [tool, environmentId]), [
+    [t3Tools.launch, 'env-laptop'], [t3Tools.send, 'env-laptop'], [t3Tools.read, 'env-laptop'], [t3Tools.read, undefined],
+  ])
+  stub.fake.setLinks([{ environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: '2027-01-01T00:00:00.000Z' }])
+  assert.deepEqual(await client.links(), {
+    environmentId: 'env-host', links: [{ environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: '2027-01-01T00:00:00.000Z' }],
+  })
+  // 150 projects on the laptop: two pages, and the repository identity only where T3 has one.
+  stub.fake.setProjects(Array.from({ length: 150 }, (_, n) => ({
+    projectId: `project-${n}`, title: `p${n}`, ...(n === 0 ? { repository: { canonicalKey: 'github.com/example/project', owner: 'example', name: 'project' } } : {}),
+  })), 'env-laptop')
+  const projects = await client.projects({ environmentId: 'env-laptop' })
+  assert.equal(projects.length, 150)
+  assert.deepEqual(projects[0], { projectId: 'project-0', title: 'p0', repository: { canonicalKey: 'github.com/example/project', owner: 'example', name: 'project' } })
+  assert.deepEqual(projects[1], { projectId: 'project-1', title: 'p1' })
+  assert.deepEqual(await client.projects({}), [], 'the host has no projects in the fake')
+  assert.deepEqual(stub.log.filter(({ tool }) => tool === t3Tools.projects).map(({ environmentId }) => environmentId), ['env-laptop', 'env-laptop', undefined])
 })
 
 test('A send to an archived thread is a definite refusal: T3 refuses it before dispatch', async (t) => {
@@ -705,6 +761,31 @@ test('Event streams: the media type in any case and exactly, a CRLF with an empt
   assert.deepEqual(states, Object.fromEntries(cases.map(([name]) => [name, 'connected'])))
 })
 
+test('A deadline that passes while T3 streams no result is a timeout, as one that passes before its headers', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-stall-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const origin = 'http://127.0.0.1:1'
+  const tokenFile = join(dir, 't3.json')
+  await writeFile(tokenFile, JSON.stringify({ origin, access: 'auto', token: 'token-1', expiresAt: '2027-01-01T12:00:00.000Z' }), { mode: 0o600 })
+  // initialize answers; a tool call opens a stream, sends a keepalive comment, and then nothing until the deadline.
+  const post: NonNullable<Parameters<typeof createT3Mcp>[0]['post']> = async (_url, _headers, body, signal) => {
+    const { id, method } = JSON.parse(body) as { id?: number; method: string }
+    const stalls = method === 'tools/call'
+    const headers = (name: string) => (name === 'content-type' ? [stalls ? 'text/event-stream' : 'application/json'] : name === 'mcp-session-id' ? ['session-1'] : [])
+    const encoder = new TextEncoder()
+    return {
+      status: method === 'notifications/initialized' ? 202 : 200, headers, header: (name: string) => headers(name)[0], close: () => {},
+      body: (async function* () {
+        if (!stalls) return void (yield encoder.encode(JSON.stringify({ jsonrpc: '2.0', id, result: {} })))
+        yield encoder.encode(': keepalive\n\n')
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      })(),
+    }
+  }
+  const client = createT3Mcp({ origin, access: 'auto', tokenFile, version: '0', post, timeout: 100, now: () => new Date('2026-12-02T12:00:00Z') })
+  await assert.rejects(client.read({ threadId: 'thread-1', limit: 1 }), (error: unknown) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === 'timeout')
+})
+
 test('An answer over the cap is refused, counted in bytes: an MCP answer over 4 MiB, as JSON or a stream, and an OAuth answer over 64 KiB', async (t) => {
   const { stub, client, tokenFile } = await startClient(t)
   stub.oauthPad = 65 * 1024
@@ -778,9 +859,9 @@ async function startApp(t: TestContext) {
       return threadId
     },
   })
-  const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, bridge, every: 60_000 })
+  const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: bridge, every: 60_000 })
   t.after(() => loop.stop())
-  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3Status: bridge.status, ui: {
+  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3: { status: bridge.status, access: 'auto', origin: stub.origin }, ui: {
     settings: { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443, allowlist: ['example'] }, guard: () => null, writer,
     t3: { status: bridge.status, access: connection.client.access, connect: connection.client.connect },
   } })
@@ -954,8 +1035,8 @@ test('A status check that fails after a good one reports not-connected, with the
   assert.ok(expiresAt)
   app.stub.httpFail = 500
   await app.loop.wake()
-  // /devchat.json keeps its shape; the UI route says T3 did not answer, so the UI asks for no new code.
-  assert.deepEqual(await t3(), { state: 'not-connected', expiresAt })
+  // /devchat.json keeps its shape, never the UI's reason; the UI route says T3 did not answer, so the UI asks for no new code.
+  assert.deepEqual(await t3(), { state: 'not-connected', expiresAt, access: 'auto', origin: app.stub.origin })
   assert.deepEqual(JSON.parse((await app.call('/api/ui/t3')).text), { state: 'not-connected', expiresAt, reason: 'unanswered', access: 'auto' })
   // A 401 is T3 refusing the token: no reason, so the UI asks for a new code.
   app.stub.revoke('token-1-secret')
@@ -1001,7 +1082,7 @@ test('The UI route refuses a malformed code or one for another level without quo
   await assert.rejects(stat(join(app.dir, 't3.json')), { code: 'ENOENT' })
 })
 
-test('With t3 or coordinator unset there is no T3 connection: no client, no coordinator, no call', async (t) => {
+test('Without t3 there is no T3 connection; with t3, coordinator or not, building it calls nothing', async (t) => {
   const stub = await startStub(t)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-off-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -1012,10 +1093,11 @@ test('With t3 or coordinator unset there is no T3 connection: no client, no coor
     posts.push(url)
     throw new Error('no request is expected')
   }
-  for (const settings of [{ allowlist: [], machines: {} }, { allowlist: [], machines: {}, t3 }, { allowlist: [], machines: {}, coordinator }]) {
+  for (const settings of [{ allowlist: [], machines: {} }, { allowlist: [], machines: {}, coordinator }]) {
     assert.equal(createT3Connection({ settings, stateDir: dir, version: '0', post }), null, JSON.stringify(settings))
   }
-  // Both set: building it calls nothing either; the loop's first run does.
+  // With t3, alone or beside the coordinator: building it calls nothing either; the loop's first run does.
+  assert.ok(createT3Connection({ settings: { allowlist: [], machines: {}, t3 }, stateDir: dir, version: '0', post }))
   assert.ok(createT3Connection({ settings: { allowlist: [], machines: {}, t3, coordinator }, stateDir: dir, version: '0', post }))
   assert.deepEqual({ posts, stub: stub.log }, { posts: [], stub: [] })
   // Without a connection, /devchat.json says off and the route answers T3 is off.
@@ -1027,4 +1109,63 @@ test('With t3 or coordinator unset there is no T3 connection: no client, no coor
   t.after(() => app.close())
   const info = await (await globalThis.fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json() as { t3: unknown }
   assert.deepEqual(info.t3, { state: 'off' })
+})
+
+test('With t3 and no coordinator, /devchat.json says connected, the bridge delivers nothing (no record, send, launch, fwd, or state file), and a root with env and thread gets its title from T3', async (t) => {
+  const stub = await startStub(t)
+  const { handle, close } = createMemoryBoard()
+  t.after(close)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-hub-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const settings = { allowlist: ['example'], machines: { laptop: 'env-laptop' }, t3: { origin: stub.origin, access: 'auto' as const } }
+  const writer = createStateWriter({ settings, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
+  // How often the connection, its bridge and origin fill, opened the board.
+  let opened = 0
+  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => (opened += 1, handle) })
+  assert.ok(connection)
+  const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: connection, every: 60_000 })
+  t.after(() => loop.stop())
+  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3: { status: connection.bridge.status, access: connection.access, origin: connection.origin } })
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  t.after(() => app.close())
+  const t3 = async () => (await (await globalThis.fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json() as { t3: unknown }).t3
+
+  await connection.client.connect('AUTO-FIRST0000001')
+  // The work item's thread runs on the laptop, under Codex, though the client said Claude Code.
+  stub.fake.addThread({ threadId: 't3-thread-1', title: 'Ship the draft PR', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  // The user's message root, and the user's answer to an agent's question in a work item with a thread.
+  assert.ok(!('refused' in await writer.writeUser({ kind: 'msg', rid: ui(1), text: 'A message.' })))
+  const agent = { v: 1, by: 'laptop-claude' } as const
+  for (const intent of [
+    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the draft.', repo: 'example/project', machine: 'laptop', thread: 't3-thread-1' },
+    { ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Ship it now?' },
+  ]) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+  await writer.pass()
+  assert.ok(!('refused' in await writer.writeUser({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'Yes.' })))
+  for (let run = 0; run < 3; run += 1) await loop.wake()
+
+  // /devchat.json names the level and origin for t3-connect, and nothing secret: no token or session.
+  const reported = await t3() as Record<string, unknown>
+  assert.deepEqual(Object.keys(reported).sort(), ['access', 'expiresAt', 'origin', 'state'])
+  assert.deepEqual([reported.state, reported.access, reported.origin], ['connected', 'auto', stub.origin])
+  assert.ok(!JSON.stringify(reported).includes('secret'), 'the stub\'s tokens end in -secret')
+  // One read, in the root's env, for its title; nothing else but the status checks.
+  assert.deepEqual({ ...stub.fake.calls, status: 0 }, { launch: 0, send: 0, read: 1, status: 0, links: 0, projects: 0 })
+  assert.deepEqual(stub.tools(), ['initialize', 'notifications/initialized', 'ping', `tools/call:${t3Tools.read}`])
+  assert.deepEqual(stub.fake.targets, [{ call: 'read', threadId: 't3-thread-1', environmentId: 'env-laptop' }])
+  const root = await handle.posted('app:work-1')
+  assert.deepEqual([root.labels.title, root.labels.harness, root.labels.machine, root.labels.env], ['Ship the draft PR', 'codex', 'laptop', 'env-laptop'])
+  assert.deepEqual((await handle.channel('out').messages()).messages, [], 'no delivery record')
+  for (const rid of [ui(1), ui(2)]) assert.equal((await handle.posted(`app:${rid}`)).labels.fwd, undefined, `${rid} carries no fwd`)
+  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(dir, 'coordinator-state.json')), { code: 'ENOENT' })
+  // Send again and Stop trying are refused, and no delivery has a state or a resend, with no board read.
+  const before = opened
+  assert.equal(await connection.bridge.resend(ui(1), ui(3)), 'refused')
+  assert.equal(await connection.bridge.stop(ui(1), ui(4)), 'refused')
+  assert.deepEqual(await connection.bridge.deliveries([ui(1), ui(2)]), {})
+  assert.deepEqual(await connection.bridge.resends(), {})
+  assert.equal(opened, before, 'the bridge opened no board')
+  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
 })

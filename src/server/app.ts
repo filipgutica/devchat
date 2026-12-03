@@ -21,7 +21,12 @@ export type AppInfo = {
    * `guide/*` only under 3, and a root's `harness`, or a todo's `thread`, only under 4.
    */
   contract: number
-  t3: { state: T3State; expiresAt?: string }
+  /**
+   * The T3 connection: its state, and while T3 is configured the level devchat's token is for
+   * (`access`) and T3's loopback origin (`origin`), as the host's settings name them, for
+   * `devchat-host t3-connect`. Neither is secret; no token, session ID, or expiry beyond `expiresAt`.
+   */
+  t3: { state: T3State; expiresAt?: string; access?: string; origin?: string }
   push: { enabled: boolean }
 } & Partial<WriterStats>
 
@@ -142,8 +147,11 @@ type AppOptions = {
   openBoard?: () => Board
   /** The state writer's counts: `inboxSchedulesCanceled`, which `doctor` reports (§2). */
   writerStats?: () => WriterStats
-  /** The bridge's T3 connection (§13); without a bridge `/devchat.json` says `off`. */
-  t3Status?: () => T3Status
+  /**
+   * The T3 connection (§13): the bridge's last status check, and the level and origin the host's
+   * settings name; without it `/devchat.json` says `off`.
+   */
+  t3?: { status: () => T3Status; access: string; origin: string }
   /** Push (§14), which the UI route serves; without it `/devchat.json` says push is off. */
   push?: UiRouteOptions['push']
   /** Serves the UI route under `/api/ui/` (§12). */
@@ -156,7 +164,7 @@ type AppOptions = {
  * The app's HTTP server: `/devchat.json`, with `ui` the UI route, and with `shell` the web UI's
  * files. It never sends a token.
  */
-export function createApp({ version, openBoard = () => board(), writerStats, t3Status, push, ui, shell }: AppOptions) {
+export function createApp({ version, openBoard = () => board(), writerStats, t3, push, ui, shell }: AppOptions) {
   const uiRoute = ui && createUiRoute({ ...ui, openBoard, ...(push ? { push } : {}) })
   const shellFiles: Shell = shell === undefined ? { root: '', files: new Map() } : listShell(shell)
   return createServer((request, response) => {
@@ -179,9 +187,10 @@ export function createApp({ version, openBoard = () => board(), writerStats, t3S
     }
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     describe(openBoard, version).then((info) => {
-      // `/devchat.json` keeps its shape: the state and expiry only, never the UI's `reason`.
-      const { state, expiresAt } = t3Status?.() ?? { state: 'off' as const }
-      const body: AppInfo = { ...info, t3: { state, ...(expiresAt === undefined ? {} : { expiresAt }) }, push: { enabled: push?.enabled ?? false }, ...writerStats?.() }
+      // The state and expiry, never the UI's `reason`; with T3 configured, its level and origin too.
+      const { state, expiresAt } = t3?.status() ?? { state: 'off' as const }
+      const connection = { state, ...(expiresAt === undefined ? {} : { expiresAt }), ...(t3 ? { access: t3.access, origin: t3.origin } : {}) }
+      const body: AppInfo = { ...info, t3: connection, push: { enabled: push?.enabled ?? false }, ...writerStats?.() }
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
     }, (error: unknown) => {
       console.error('devchat: /devchat.json failed:', error)

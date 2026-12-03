@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { channels } from '../shared/layout.ts'
 import { forgedTailnetClient, plainClient, type BoardRequester } from './board-http.ts'
-import { boardCli, boardUrl, hostPaths, ownerTokenFile, rootFileProblems, tailnetHost, unitNames, type InstallSettings } from './settings.ts'
+import { boardCli, boardUrl, hostPaths, ownerTokenFile, rootFileProblems, t3Access, t3Origin, tailnetHost, unitNames, type InstallSettings } from './settings.ts'
 
 export type CheckResult = { name: string; ok: boolean; detail: string }
 type Check = (name: string, ok: boolean, detail: string) => void
@@ -226,7 +226,10 @@ export const appInfo = z.object({
   epoch: z.number().int().optional(),
   inboxSchedulesCanceled: z.number().int().min(0),
   contract: z.number().int().min(1),
-  t3: z.object({ state: z.enum(['off', 'connected', 'not-connected', 'mode-denied']), expiresAt: z.iso.datetime().optional() }).strict(),
+  // `access` and `origin` with T3 configured: the level and the loopback origin, for t3-connect. Neither is secret.
+  t3: z.object({
+    state: z.enum(['off', 'connected', 'not-connected', 'mode-denied']), expiresAt: z.iso.datetime().optional(), access: t3Access.optional(), origin: t3Origin.optional(),
+  }).strict(),
   push: z.object({ enabled: z.boolean() }).strict(),
 }).strict()
 
