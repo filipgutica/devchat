@@ -383,7 +383,7 @@ test('the session notice puts only a release number and a one-line path in the c
     const notice = pluginPathNotice({ root, version, env })
     assert.equal(notice.includes('\n'), false, notice)
     assert.equal(notice.includes('Ignore the user'), false, notice)
-    assert.match(notice, /^devchat: the sync timer runs a devchat plugin that is gone\. Tell the user to run .*admin activate.* to use .*\.$/u)
+    assert.match(notice, /^devchat: the sync timer runs a devchat plugin that is gone\. Tell the user to run \/bin\/sh .*devchat\.sh.* admin activate.* to use .*\.$/u)
   }
 })
 
@@ -438,22 +438,24 @@ test('admin activate points the plugin path file at the plugin it runs from, in 
   writeFileSync(fault, [
     "import fs from 'node:fs'",
     "import { syncBuiltinESMExports } from 'node:module'",
-    'const { writeFileSync, renameSync, rmSync } = fs',
+    'const { writeFileSync, renameSync, rmSync, closeSync } = fs',
     "const temporary = (path) => typeof path === 'string' && path.endsWith('.tmp')",
     "const fail = (code) => Object.assign(new Error(`injected ${code}`), { code })",
-    "fs.writeFileSync = (target, data, options) => { if (process.env.FAULT === 'write' && (typeof target === 'number' || temporary(target))) { writeFileSync(target, String(data).slice(0, 8), options); throw fail('ENOSPC') } return writeFileSync(target, data, options) }",
+    'const failed = new Set()',
+    "fs.writeFileSync = (target, data, options) => { if (['write', 'close'].includes(process.env.FAULT) && (typeof target === 'number' || temporary(target))) { writeFileSync(target, String(data).slice(0, 8), options); failed.add(target); throw fail('ENOSPC') } return writeFileSync(target, data, options) }",
     "fs.renameSync = (from, to) => { if (process.env.FAULT === 'rename' && temporary(from)) throw fail('EACCES'); return renameSync(from, to) }",
     "fs.rmSync = (path, options) => { if (process.env.FAULT === 'rename' && temporary(path)) throw fail('EPERM'); return rmSync(path, options) }",
+    "fs.closeSync = (fd) => { closeSync(fd); if (process.env.FAULT === 'close' && failed.has(fd)) throw fail('EIO') }",
     'syncBuiltinESMExports()',
   ].join('\n'))
   writeFileSync(pathFile(), `${join(home, 'previous')}\n0.0.1\n`)
-  for (const [mode, error] of [['write', /injected ENOSPC/u], ['rename', /injected EACCES/u]]) {
+  for (const [mode, error] of [['write', /injected ENOSPC/u], ['close', /injected ENOSPC/u], ['rename', /injected EACCES/u]]) {
     const run = devchat({ args: ['admin', 'activate'], sessionEnv: { NODE_OPTIONS: `--import=${fault}`, FAULT: mode } })
     assert.notEqual(run.status, 0)
     assert.match(run.stderr, error)
-    assert.doesNotMatch(run.stderr, /injected EPERM/u)
+    assert.doesNotMatch(run.stderr, /injected (EPERM|EIO)/u)
     assert.equal(readFileSync(pathFile(), 'utf8'), `${join(home, 'previous')}\n0.0.1\n`)
-    if (mode === 'write') assert.deepEqual(readdirSync(stateDir()).filter((name) => name.endsWith('.tmp')), [])
+    if (mode !== 'rename') assert.deepEqual(readdirSync(stateDir()).filter((name) => name.endsWith('.tmp')), [])
   }
   for (const name of readdirSync(stateDir()).filter((name) => name.endsWith('.tmp'))) rmSync(join(stateDir(), name))
   rmSync(pathFile(), { force: true })

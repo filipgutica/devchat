@@ -74,10 +74,17 @@ const writeAtomic = (path, content) => {
   // rename removes it, and the caller sees that failure's own error even when the cleanup fails too.
   const fd = openSync(temporary, 'wx', 0o600)
   try {
+    let written = false
     try {
       writeFileSync(fd, content)
+      written = true
     } finally {
-      closeSync(fd)
+      try {
+        closeSync(fd)
+      } catch (closeError) {
+        // After a failed write, the write's error is the one to report.
+        if (written) throw closeError
+      }
     }
     renameSync(temporary, path)
   } catch (error) {
@@ -381,7 +388,8 @@ export const pluginPathNotice = ({ root, version, env = process.env }) => {
   const now = runnable ? `devchat ${recordedVersion}` : 'a devchat plugin that is gone'
   // The notice reaches the model's context: only a release number and a one-line path go in it.
   // A root with a line break cannot be recorded, so activating it from there cannot help.
-  const command = /[\r\n]/u.test(root) ? 'devchat admin activate after reinstalling the devchat plugin at a path without line breaks' : `/bin/sh ${shellQuote(launcherIn(root))} admin activate`
+  // The shim still reads the stale selection, so recovery runs the reinstalled plugin's own launcher.
+  const command = /[\r\n]/u.test(root) ? '/bin/sh <plugin>/skills/devchat/scripts/devchat.sh admin activate, from the devchat plugin reinstalled at a path without line breaks,' : `/bin/sh ${shellQuote(launcherIn(root))} admin activate`
   const target = releaseParts(version) ? `devchat ${version}` : 'the installed devchat plugin'
   return `devchat: the sync timer runs ${now}. Tell the user to run ${command} to use ${target}.`
 }
