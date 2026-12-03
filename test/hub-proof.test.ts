@@ -361,7 +361,9 @@ test('Row 8 reads T3 in the environment the demo recorded, and the root must nam
   }
 })
 
-test('Row 10 runs on the first readwrite machine with its lanes off that has a project Send work offers', async (t) => {
+// desktop, first by name, offers no project (its T3 project has no repo), or its lookup throws, as a timeout does.
+for (const desktop of ['no project', 'a lookup that throws'] as const) {
+test(`Row 10 runs on the first readwrite machine with its lanes off that has a project Send work offers, after one with ${desktop}`, async (t) => {
   const hub = await startHub(t, {
     answers: {
       'hub proof doctor desktop': doctor({ machine: 'desktop', plugin: 'dev' }),
@@ -369,18 +371,23 @@ test('Row 10 runs on the first readwrite machine with its lanes off that has a p
       'hub proof gate laptop': `\`\`\`\n${gateHeld}\n\`\`\``,
     },
   })
-  // desktop, first by name, has a T3 project but none with a repo Send work offers; laptop, linked, has one.
+  // laptop, linked, has a project Send work offers.
   hub.fake.setProjects([{ projectId: 'p-scratch', title: 'scratch' }], 'env-desktop')
   hub.fake.setProjects([{ projectId: 'p-devchat', title: 'devchat', repository: { canonicalKey: 'github.com/example/devchat', owner: 'example', name: 'devchat' } }], 'env-laptop')
   const expiresAt = new Date(Date.now() + 86_400_000).toISOString()
   const links = ['desktop', 'laptop'].map((label) => ({ environmentId: `env-${label}`, label, status: 'reachable', access: 'full-access', expiresAt }) as const)
   hub.host.setLinks([...links])
   hub.fake.setLinks([...links])
+  const serve = desktop === 'no project' ? hub.serve : {
+    ...hub.serve,
+    get: (path: string) => path.includes('/send-work/projects?machine=desktop') ? Promise.reject(new Error('timed out')) : hub.serve.get(path),
+  }
   const { rows } = await runProof({
-    t3: hub.t3, serve: hub.serve, machines: hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'laptop'] }), demo: null, version: '1.22.0', log: createLog({ quiet: true }), threadTimeoutMs: 5000, pollMs: 50,
+    t3: hub.t3, serve, machines: hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'laptop'] }), demo: null, version: '1.22.0', log: createLog({ quiet: true }), threadTimeoutMs: 5000, pollMs: 50,
     failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
   })
   const ten = rows.find(({ n }) => n === 10)
   assert.deepEqual(ten && { machine: ten.machine, result: ten.result }, { machine: 'laptop', result: 'pass' }, ten?.actual)
   assert.deepEqual(hub.fake.launched.filter(({ title }) => title.startsWith('hub proof gate')).map(({ environmentId, projectId }) => ({ environmentId, projectId })), [{ environmentId: 'env-laptop', projectId: 'p-devchat' }])
 })
+}

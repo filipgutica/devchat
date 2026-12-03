@@ -275,7 +275,8 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
       let picked: { machine: HubMachine; projectId: string } | undefined
       const none: string[] = []
       for (const machine of candidates) {
-        const eligible = await eligibleProjects(serve, machine.name)
+        // A lookup that throws, such as a timeout, rules out this machine only.
+        const eligible = await eligibleProjects(serve, machine.name).catch((error: unknown) => ({ reason: failed(error) }))
         const project = 'reason' in eligible ? undefined : eligible.projects[0]
         if (project) {
           picked = { machine, projectId: project.projectId }
