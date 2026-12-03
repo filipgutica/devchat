@@ -46,7 +46,8 @@ const routing = {
 
 /**
  * A record's labels as the app writes them: the delivery ID as `rid`, `kind`, the message (`src`),
- * its root, the ask it answers (`re`), the date, the coordinator thread (`to`), a random `nonce`,
+ * its root, the ask it answers (`re`), the date, the thread it goes to (`to`: the root's own `thread`
+ * when the root names one, else the coordinator thread), a random `nonce`,
  * and copies of the root's routing labels and `dest`. A summary has no `src`, `root`, or `re`.
  * `done=1` follows an accepted ack; a summary record gets `fwd` once its pointer is sent. The app
  * adds `digest`, as on every post it writes.
@@ -104,5 +105,8 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  * - `given-up`: the user stopped trying while T3 refused it.
  * - `given-up-unconfirmed`: the same, while a try T3 may have taken was never confirmed.
  * - `unconfirmed`: its `to` thread is gone, and a try T3 may have shown before then was never confirmed.
+ * - `offline`: not sent; its root's own thread is on a machine the host's T3 cannot reach now. The
+ *   bridge checks again each run.
+ * - `link-expired`: not sent; the host's link to that machine expired. It waits until the user links again in T3.
  */
-export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed'
+export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed' | 'offline' | 'link-expired'

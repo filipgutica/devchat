@@ -1111,7 +1111,7 @@ test('Without t3 there is no T3 connection; with t3, coordinator or not, buildin
   assert.deepEqual(info.t3, { state: 'off' })
 })
 
-test('With t3 and no coordinator, /devchat.json says connected, the bridge delivers nothing (no record, send, launch, fwd, or state file), and a root with env and thread gets its title from T3', async (t) => {
+test('With t3 and no coordinator, /devchat.json says connected, the user\'s answer goes to its root\'s own thread in the root\'s env, a message root goes nowhere, and the root gets its title from T3', async (t) => {
   const stub = await startStub(t)
   const { handle, close } = createMemoryBoard()
   t.after(close)
@@ -1119,9 +1119,7 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   t.after(() => rm(dir, { recursive: true, force: true }))
   const settings = { allowlist: ['example'], machines: { laptop: 'env-laptop' }, t3: { origin: stub.origin, access: 'auto' as const } }
   const writer = createStateWriter({ settings, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
-  // How often the connection, its bridge and origin fill, opened the board.
-  let opened = 0
-  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => (opened += 1, handle) })
+  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => handle })
   assert.ok(connection)
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: connection, every: 60_000 })
   t.after(() => loop.stop())
@@ -1132,8 +1130,11 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   const t3 = async () => (await (await globalThis.fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json() as { t3: unknown }).t3
 
   await connection.client.connect('AUTO-FIRST0000001')
-  // The work item's thread runs on the laptop, under Codex, though the client said Claude Code.
+  // The work item's thread runs on the laptop, under Codex, though the client said Claude Code; the host links to the laptop.
   stub.fake.addThread({ threadId: 't3-thread-1', title: 'Ship the draft PR', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  stub.fake.setLinks([{ environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: '2027-01-01T00:00:00.000Z' }])
+  // First enable: the bridge starts after every post on the board.
+  await loop.wake()
   // The user's message root, and the user's answer to an agent's question in a work item with a thread.
   assert.ok(!('refused' in await writer.writeUser({ kind: 'msg', rid: ui(1), text: 'A message.' })))
   const agent = { v: 1, by: 'laptop-claude' } as const
@@ -1150,22 +1151,22 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   assert.deepEqual(Object.keys(reported).sort(), ['access', 'expiresAt', 'origin', 'state'])
   assert.deepEqual([reported.state, reported.access, reported.origin], ['connected', 'auto', stub.origin])
   assert.ok(!JSON.stringify(reported).includes('secret'), 'the stub\'s tokens end in -secret')
-  // One read, in the root's env, for its title; nothing else but the status checks.
-  assert.deepEqual({ ...stub.fake.calls, status: 0 }, { launch: 0, send: 0, read: 1, status: 0, links: 0, projects: 0 })
-  assert.deepEqual(stub.tools(), ['initialize', 'notifications/initialized', 'ping', `tools/call:${t3Tools.read}`])
-  assert.deepEqual(stub.fake.targets, [{ call: 'read', threadId: 't3-thread-1', environmentId: 'env-laptop' }])
+  // One links read, one send of the answer, and one read for the title, each on the laptop; no launch.
+  assert.deepEqual({ ...stub.fake.calls, status: 0 }, { launch: 0, send: 1, read: 1, status: 0, links: 1, projects: 0 })
+  assert.deepEqual(stub.fake.targets, [
+    { call: 'send', threadId: 't3-thread-1', environmentId: 'env-laptop' },
+    { call: 'read', threadId: 't3-thread-1', environmentId: 'env-laptop' },
+  ])
+  assert.equal(stub.fake.messages('t3-thread-1')[0]?.text.split('\n')[0], `[devchat delivery] id=${ui(2)}`)
   const root = await handle.posted('app:work-1')
   assert.deepEqual([root.labels.title, root.labels.harness, root.labels.machine, root.labels.env], ['Ship the draft PR', 'codex', 'laptop', 'env-laptop'])
-  assert.deepEqual((await handle.channel('out').messages()).messages, [], 'no delivery record')
-  for (const rid of [ui(1), ui(2)]) assert.equal((await handle.posted(`app:${rid}`)).labels.fwd, undefined, `${rid} carries no fwd`)
-  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
-  await assert.rejects(stat(join(dir, 'coordinator-state.json')), { code: 'ENOENT' })
-  // Send again and Stop trying are refused, and no delivery has a state or a resend, with no board read.
-  const before = opened
+  assert.equal((await handle.posted(`app:${ui(2)}`)).labels.fwd, 't3-thread-1')
+  // The message root has no thread to go to: no record, no fwd, no state, and Send again and Stop trying are refused.
+  assert.deepEqual((await handle.channel('out').messages()).messages.map(({ labels }) => labels.rid), [ui(2)])
+  assert.equal((await handle.posted(`app:${ui(1)}`)).labels.fwd, undefined)
   assert.equal(await connection.bridge.resend(ui(1), ui(3)), 'refused')
   assert.equal(await connection.bridge.stop(ui(1), ui(4)), 'refused')
   assert.deepEqual(await connection.bridge.deliveries([ui(1), ui(2)]), {})
   assert.deepEqual(await connection.bridge.resends(), {})
-  assert.equal(opened, before, 'the bridge opened no board')
-  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(dir, 'coordinator-state.json')), { code: 'ENOENT' })
 })
