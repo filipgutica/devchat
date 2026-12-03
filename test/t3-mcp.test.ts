@@ -166,7 +166,7 @@ async function startStub(t: TestContext) {
           earlierPosition: messages[0] === undefined || messages[0].position === stub.fake.messages(threadId)[0]?.position ? null : messages[0].position,
           items: messages.map(({ id, position, role, text, createdAt, runId }) => ({
             itemId: id, position, visibility: 'local', sourceThreadId: threadId, ...(stub.bareRuns ? {} : { runId: runId ?? null }), messageId: null, createdBy: role === 'user' ? 'user' : 'agent',
-            creationSource: 'mcp', type: role === 'user' ? 'user_message' : 'assistant_message', status: 'completed', title: null,
+            creationSource: 'mcp', type: role === 'user' ? 'user_message' : role === 'assistant' ? 'assistant_message' : 'proposed_plan', status: 'completed', title: null,
             ...(stub.truncate.has(text) ? { text: text.slice(0, 2), textTruncated: true } : { text, textTruncated: false }), updatedAt: createdAt,
           })),
         }
@@ -435,6 +435,18 @@ test('A send answers its run and status, and a read each item\'s run and the new
   const old = await client.read({ threadId: 'thread-a', limit: 10 })
   assert.equal(old.runs, undefined)
   assert.ok(old.messages.every(({ runId }) => runId === undefined))
+})
+
+test('A read keeps an item that is neither a user nor an assistant message, such as a proposed plan, as `other`, in its place and run', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  stub.fake.addThread({ threadId: 'thread-a', title: 'A', providerInstanceId: 'codex' })
+  await client.send({ threadId: 'thread-a', message: 'Plan it.', clientRequestId: 'a' })
+  const runId = 'run:thread-a:1'
+  stub.fake.post('thread-a', 'assistant', 'Here is the plan.', { runId })
+  stub.fake.post('thread-a', 'other', '1. Do it.', { runId })
+  const read = await client.read({ threadId: 'thread-a', limit: 10 })
+  assert.deepEqual(read.messages.map(({ role, position, runId: run }) => [role, position, run]), [['user', 1, runId], ['assistant', 2, runId], ['other', 3, runId]])
 })
 
 test('A send to an archived thread is a definite refusal: T3 refuses it before dispatch', async (t) => {

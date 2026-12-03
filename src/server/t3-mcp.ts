@@ -498,7 +498,8 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       }, readPage)
       const fields = threadFields.safeParse(thread)
       const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt, runId }): T3Message => ({
-        id: itemId, position, role: type === 'user_message' ? 'user' : 'assistant', text: text ?? '', createdAt: updatedAt,
+        // Only these two types are messages; any other item, such as a proposed plan, is never an answer.
+        id: itemId, position, role: type === 'user_message' ? 'user' : type === 'assistant_message' ? 'assistant' : 'other', text: text ?? '', createdAt: updatedAt,
         // An envelope's attempt key is its last line, which a cut text may have lost.
         ...(text === null || textTruncated ? { truncated: true as const } : {}),
         ...(runId ? { runId } : {}),

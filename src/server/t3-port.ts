@@ -30,11 +30,12 @@ export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string; rea
 
 /**
  * One message in a T3 thread, as `read` returns it. `role: 'user'` is a message sent into the thread,
- * an envelope among them; `assistant` is the thread's agent, which may quote an envelope. `truncated`:
+ * an envelope among them; `assistant` is the thread's agent, which may quote an envelope; `other` is
+ * any other item T3 lists, such as a proposed plan, which is never a message. `truncated`:
  * T3 cut the text, or gave none, so it may not end as the message did. `runId`: the turn (run) the
  * message belongs to, when T3 says: an envelope and the answer to it share one (P4).
  */
-export type T3Message = { id: string; position: number; role: 'user' | 'assistant'; text: string; createdAt: string; truncated?: true; runId?: string }
+export type T3Message = { id: string; position: number; role: 'user' | 'assistant' | 'other'; text: string; createdAt: string; truncated?: true; runId?: string }
 
 /**
  * One of a thread's newest runs (turns), as a read lists them (P4): its ID and T3's status for it,
