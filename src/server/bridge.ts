@@ -619,11 +619,14 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     // The watch is saved before `fwd`, so no crash leaves a delivery T3 took unwatched; until the
     // attempt goes, the watch waits, and one whose message never gets `fwd` is dropped (`runWatches`).
     // The 24 hours start at the try T3 took, not the first: an earlier one may have timed out.
+    // Without a run, a send's watch looks for the try T3 showed; a launch's for each of its tries,
+    // since T3 answers a retry with the thread an earlier try may have started (`clientRequestId`).
     const mark = async (taken: Taken) => {
       const { accepted, runId, status } = taken
       if (watch) {
+        const keys = target ? [accepted.key] : (state.attempts[id]?.tries ?? [accepted]).map(({ key }) => key)
         state.watches[id] = {
-          ...watch(taken), sentAt: accepted.at, ...(runId ? { runId } : { keys: [accepted.key] }), state: status === 'queued' ? 'busy' : 'watching',
+          ...watch(taken), sentAt: accepted.at, ...(runId ? { runId } : { keys }), state: status === 'queued' ? 'busy' : 'watching',
         }
         await save()
       }

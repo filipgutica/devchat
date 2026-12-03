@@ -2260,3 +2260,25 @@ test('A launch with no coordinator reads waiting before its first run, and a lau
   assert.deepEqual(host.fake.launched.map(({ title }) => title), ['Fix the flaky push test'])
   assert.deepEqual(await host.bridge().deliveries([ui(2)]), {})
 })
+
+test('A launch whose answer named no run, after a lost answer and Send again, is watched by every try\'s attempt line: T3 may have started the thread with the first', async (t) => {
+  const host = await startOriginHost(t, {
+    coordinator: false, mirror: true,
+    wrap: (port) => ({ ...port, launch: async (input) => ({ threadId: (await port.launch(input)).threadId }) }),
+  })
+  await launchRoot(host, 1)
+  host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+  await host.bridge().run()
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+  await host.bridge().run()
+  // The same clientRequestId in the same session: T3 answers the first thread, whose first message holds the first try's key.
+  assert.equal(host.fake.accepted.launch, 1)
+  const threadId = host.fake.launched[0]?.threadId ?? ''
+  assert.equal((await host.posted(ui(1))).labels.thread, threadId)
+  const runId = host.fake.runs(threadId)[0]?.runId ?? ''
+  host.fake.post(threadId, 'assistant', 'Done.', { runId })
+  host.fake.setRun(runId, 'completed')
+  for (let n = 0; n < 3; n += 1) await turn(host)
+  const root = await host.posted(ui(1))
+  assert.deepEqual((await host.handle.thread(root.id)).replies.filter(({ labels }) => labels.via === 't3').map(({ text }) => text), ['Done.'])
+})
