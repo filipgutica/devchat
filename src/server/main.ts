@@ -18,8 +18,9 @@ process.env.BOARD_URL = boardUrl(settings)
 const { version } = z.object({ version: z.string() })
   .parse(JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')))
 const writer = createStateWriter({ settings, stateFile: join(hostPaths.stateDir, 'app-state.json') })
-// The T3 connection and the bridge with `t3` set; the coordinator, and so any delivery, only with `coordinator` too (§13, hub plan §3.6).
-const t3 = createT3Connection({ settings, stateDir: hostPaths.stateDir, version })
+// The T3 connection and the bridge with `t3` set; the coordinator only with `coordinator` too (§13,
+// hub plan §3.6). The bridge mirrors a thread's answer through the writer (hub plan §3.3).
+const t3 = createT3Connection({ settings, stateDir: hostPaths.stateDir, version, mirror: writer.mirror })
 const push = await createPush({ enabled: settings.push?.enabled === true, file: join(hostPaths.stateDir, 'push.json'), ...(t3 ? { reminder: t3.client.reminder } : {}) })
 const loop = createIngestLoop({ pass: () => writer.pass(), push, t3: t3 ?? undefined })
 // A UI write wakes the ingest loop, so a pass runs right after it (§12).

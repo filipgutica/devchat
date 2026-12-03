@@ -491,11 +491,40 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
   }
 
+  /**
+   * Writes a T3 thread's answer to the user's message `re` as the app (hub plan §3.3): a note under
+   * the work root `root`, `re=<re>`, `by` the thread's `<machine>-<harness>`, and `via=t3`, then folds
+   * the thread as for an agent's `work note --re`. It runs in the writer's queue, so no ingest pass
+   * runs between its check and its write. What came of it:
+   * - `written`: the note is on the board now.
+   * - `answered`: a live reply by someone other than the user already has `re=<re>`, such as the
+   *   thread's own `work note --re`, or this note from an earlier call, so nothing is written. This
+   *   check comes before the rid's: T3 may give the same answer's text cut otherwise on a later read.
+   * - `refused`: the root is gone, is no work item, or its repo is off the allowlist; `rid` holds
+   *   another post; or Board refused the post for good. Nothing is written, now or on a retry.
+   */
+  async function mirrorAnswer({ root: rootRid, re, rid, by, text }: { root: string; re: string; rid: string; by: string; text: string }): Promise<'written' | 'answered' | 'refused'> {
+    const port = createBoardPort(openBoard())
+    if (by === 'user') return 'refused'
+    const target = await userWriteRoot(port, rootRid, [channels.work])
+    if (!target || target.labels.repo === undefined || !isAllowlisted(target.labels.repo, settings.allowlist)) return 'refused'
+    const { replies } = await readWholeThread(port, target.id)
+    if (replies.some(({ deleted, labels }) => !deleted && labels.re === re && labels.by !== 'user')) return 'answered'
+    const id = `app:${rid}`
+    if (await findOwn(port, id)) return 'refused'
+    const post = withDigest({ text, labels: { rid, by, kind: 'note', re, via: 't3' } })
+    const reply = await writeCanonical(() => port.reply(target.id, { id, ...post }))
+    if (typeof reply === 'string') return 'refused'
+    await foldThread(port, target.id)
+    return 'written'
+  }
+
   return {
     pass: () => exclusive(runPass),
     writeUser: (write: UserPostWrite) => exclusive(() => writeUserPost(write)),
     /** Runs another UI write, such as a guidance write, in the same queue, so it never interleaves with a pass or a post. */
     serialize: <T>(task: () => Promise<T>) => exclusive(task),
+    mirror: (input: Parameters<typeof mirrorAnswer>[0]) => exclusive(() => mirrorAnswer(input)),
     stats: () => ({ inboxSchedulesCanceled }),
   }
 }

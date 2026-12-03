@@ -1,4 +1,4 @@
-import { T3Error, type T3Link, type T3Message, type T3Port, type T3Project, type T3Status } from '../server/t3-port.ts'
+import { T3Error, type T3Link, type T3Message, type T3Port, type T3Project, type T3Run, type T3Status } from '../server/t3-port.ts'
 
 type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' } | { kind: 'missing' }
 /** `ok` lets one call through, so a failure queued after it lands on a later call. */
@@ -13,6 +13,11 @@ type Queued = Failure | { kind: 'ok' }
  * Each thread lives on one machine: the host's (`hostEnvironment`), or the one a launch or
  * `addThread` named. A call with another `environmentId` finds no such thread, as T3 answers there.
  * `targets` records the `environmentId` of each launch, send, and read, in order.
+ *
+ * Each message a launch or send makes starts a run (P4), `queued` while another run of its thread
+ * has not ended, else `running`. A test ends one with `setRun` and posts the agent's answer into it
+ * with `post(…, { runId })`. A read lists the thread's newest runs, newest first, up to `runLimit`
+ * (10 by default, as T3).
  */
 export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvironment = 'env-host' }: { pageSize?: number; now?: () => Date; hostEnvironment?: string } = {}) {
   const threads = new Map<string, T3Message[]>()
@@ -34,6 +39,11 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
   let position = 0
   const next: Queued[] = []
   let always: T3Status['state'] | null = null
+  /** Each thread's runs, oldest first. */
+  const runs = new Map<string, T3Run[]>()
+  /** The run each message a launch or send made started. */
+  const runOf = new Map<string, string>()
+  const ended = new Set(['completed', 'interrupted', 'failed', 'cancelled', 'rolled_back'])
 
   /** The failure this call meets, if any: every call's under `failAll`, else the next queued one. */
   function failure(): Failure | null {
@@ -50,13 +60,29 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
       : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) })
   }
 
-  function add(threadId: string, role: T3Message['role'], text: string) {
+  function add(threadId: string, role: T3Message['role'], text: string, runId?: string) {
     const list = threads.get(threadId)
     if (!list) throw missing(threadId)
     position += 1
-    const message = { id: `m${position}`, position, role, text, createdAt: now().toISOString() }
+    const message: T3Message = { id: `m${position}`, position, role, text, createdAt: now().toISOString(), ...(runId ? { runId } : {}) }
     list.push(message)
     return message
+  }
+
+  /** A sent message and the run it starts: queued behind a run of its thread that has not ended. */
+  function addTurn(threadId: string, text: string) {
+    const list = runs.get(threadId) ?? []
+    const run = { runId: `run:${threadId}:${list.length + 1}`, status: list.some(({ status }) => !ended.has(status)) ? 'queued' : 'running' }
+    const message = add(threadId, 'user', text, run.runId)
+    runs.set(threadId, [...list, run])
+    runOf.set(message.id, run.runId)
+    return message
+  }
+  /** What a send answers for a message: its ID, its run, and the run's status now. */
+  function sentAs(messageId: string) {
+    const runId = runOf.get(messageId)
+    const run = [...runs.values()].flat().find((one) => one.runId === runId)
+    return { messageId, ...(run ? { runId: run.runId, status: run.status } : {}) }
   }
 
   /** The machine a call acts on: the host's own without `environmentId`. */
@@ -87,7 +113,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
         threads.set(id, [])
         homes.set(id, machine(environmentId))
         meta.set(id, { projectId, title, providerInstanceId: model.split('/', 1)[0] ?? model })
-        add(id, 'user', message)
+        addTurn(id, message)
         launched.push({ threadId: id, projectId, title, message })
         return id
       })
@@ -102,12 +128,12 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
       if (!on(threadId, environmentId)) throw missing(threadId)
       const messageId = once(clientRequestId, () => {
         accepted.send += 1
-        return add(threadId, 'user', message).id
+        return addTurn(threadId, message).id
       })
       if (failed) throw thrown(failed)
-      return { messageId }
+      return sentAs(messageId)
     },
-    async read({ threadId, limit, beforePosition, environmentId }) {
+    async read({ threadId, limit, beforePosition, environmentId, runLimit = 10 }) {
       calls.read += 1
       targets.push({ call: 'read', threadId, environmentId })
       const failed = failure()
@@ -119,8 +145,9 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
       const messages = list.slice(-Math.min(limit, pageSize))
       const shown = meta.get(threadId)
       return {
-        messages, earlierPosition: messages.length === list.length ? null : messages[0]?.position ?? null,
+        messages: messages.map((message) => ({ ...message })), earlierPosition: messages.length === list.length ? null : messages[0]?.position ?? null,
         ...(shown ? { thread: { title: shown.title, providerInstanceId: shown.providerInstanceId } } : {}),
+        runs: (runs.get(threadId) ?? []).slice(-runLimit).reverse().map((run) => ({ ...run })),
       }
     },
     async links() {
@@ -176,8 +203,16 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
     setLinks: (list: T3Link[]) => { links = list.map((link) => ({ ...link })) },
     /** The projects on a machine: the host's own without `environmentId`. */
     setProjects: (list: T3Project[], environmentId?: string) => { projectLists.set(machine(environmentId), list) },
-    /** A message from the thread's agent, or another sender, in a thread. */
-    post: (threadId: string, role: T3Message['role'], text: string) => add(threadId, role, text),
+    /** A message from the thread's agent, or another sender, in a thread; in a run when `runId` names one. */
+    post: (threadId: string, role: T3Message['role'], text: string, { runId }: { runId?: string } = {}) => add(threadId, role, text, runId),
+    /** A thread's runs, oldest first. */
+    runs: (threadId: string) => (runs.get(threadId) ?? []).map((run) => ({ ...run })),
+    /** Sets a run's status, as T3 moves it from `queued` to `running` to `completed`, `failed`, or `cancelled`. */
+    setRun: (runId: string, status: string) => {
+      const run = [...runs.values()].flat().find((one) => one.runId === runId)
+      if (!run) throw new Error(`no run ${runId}`)
+      run.status = status
+    },
     /**
      * The next calls fail in this order: `definite` acts not at all; `lost` acts and then throws an
      * uncertain error; `timeout` throws an uncertain error and acts not at all, as when T3 never got it;

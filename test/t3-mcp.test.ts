@@ -69,6 +69,8 @@ async function startStub(t: TestContext) {
     rawAnswer: undefined as ((id: unknown, result: unknown) => unknown) | undefined,
     /** An event stream sends T3's own request, with the call's id, before the answer. */
     serverRequestFirst: false,
+    /** Sends and reads leave out `runId`, `status`, and `recentRuns`, as an older peer may; else they carry the fake's, with null for a message in no run. */
+    bareRuns: false,
     /** Messages whose text a read gives as cut (`textTruncated`), by their whole text. */
     truncate: new Set<string>(),
     /** The next initialize names the session with these `mcp-session-id` values, each a session the stub then serves. */
@@ -139,12 +141,12 @@ async function startStub(t: TestContext) {
         if (stub.archived.has(threadId)) return { error: `Thread ${threadId} is archived and cannot receive messages.` }
         // T3's declared failure (P6): JSON with the code that says it, in the wording of 20261202.
         if (stub.aboveLimit) return { error: JSON.stringify({ _tag: 'OrchestratorMcpFailure', code: 'runtime_mode_escalation_denied', message: aboveLimitText(threadId) }) }
-        const { messageId } = await fake.port.send({ threadId, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })
+        const { messageId, runId, status } = await fake.port.send({ threadId, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })
         const after = stub.afterSend
         stub.afterSend = undefined
         if (after === 'rpc-internal') return { rpcError: -32603 }
         if (after === 'tool-unknown') return { error: 'The run could not be queued.' }
-        return { threadId, messageId, runId: 'run-1', status: 'running', delivery: 'queued' }
+        return { threadId, messageId, ...(stub.bareRuns ? {} : { runId, status }), delivery: 'queued' }
       }
       if (name === t3Tools.read) {
         assert.equal(args.view, 'messages')
@@ -153,14 +155,18 @@ async function startStub(t: TestContext) {
           const newest = stub.fake.messages(threadId).at(-1)?.position ?? 0
           return { thread: { threadId }, recentRuns: [], nextPosition: null, hasMore: true, earlierPosition: newest + 1, items: [] }
         }
-        const { messages, thread } = await fake.port.read({ threadId, limit: Number(args.limit), ...(args.beforePosition === undefined ? {} : { beforePosition: Number(args.beforePosition) }), ...target })
+        const { messages, thread, runs = [] } = await fake.port.read({
+          threadId, limit: Number(args.limit), ...(args.beforePosition === undefined ? {} : { beforePosition: Number(args.beforePosition) }),
+          ...(args.runLimit === undefined ? {} : { runLimit: Number(args.runLimit) }), ...target,
+        })
         return {
-          thread: { threadId, ...thread, model: 'model-1', runtimeMode: 'full-access', archived: false }, recentRuns: [], nextPosition: null, hasMore: false,
+          thread: { threadId, ...thread, model: 'model-1', runtimeMode: 'full-access', archived: false }, nextPosition: null, hasMore: false,
+          ...(stub.bareRuns ? {} : { recentRuns: runs.map(({ runId, status }, n) => ({ runId, ordinal: runs.length - n, status, providerInstanceId: 'codex', model: 'model-1', requestedAt: '2026-12-03T00:00:00.000Z', startedAt: null, completedAt: null })) }),
           // Null once the page reaches the thread's first message, as T3 answers.
           earlierPosition: messages[0] === undefined || messages[0].position === stub.fake.messages(threadId)[0]?.position ? null : messages[0].position,
-          items: messages.map(({ id, position, role, text, createdAt }) => ({
-            itemId: id, position, visibility: 'local', sourceThreadId: threadId, runId: null, messageId: null, createdBy: role === 'user' ? 'user' : 'agent',
-            creationSource: 'mcp', type: role === 'user' ? 'user_message' : 'assistant_message', status: 'completed', title: null,
+          items: messages.map(({ id, position, role, text, createdAt, runId }) => ({
+            itemId: id, position, visibility: 'local', sourceThreadId: threadId, ...(stub.bareRuns ? {} : { runId: runId ?? null }), messageId: null, createdBy: role === 'user' ? 'user' : 'agent',
+            creationSource: 'mcp', type: role === 'user' ? 'user_message' : role === 'assistant' ? 'assistant_message' : 'proposed_plan', status: 'completed', title: null,
             ...(stub.truncate.has(text) ? { text: text.slice(0, 2), textTruncated: true } : { text, textTruncated: false }), updatedAt: createdAt,
           })),
         }
@@ -407,6 +413,40 @@ test('environmentId goes to T3 on launch, send, and read, and only when given; a
   assert.deepEqual(projects[1], { projectId: 'project-1', title: 'p1' })
   assert.deepEqual(await client.projects({}), [], 'the host has no projects in the fake')
   assert.deepEqual(stub.log.filter(({ tool }) => tool === t3Tools.projects).map(({ environmentId }) => environmentId), ['env-laptop', 'env-laptop', undefined])
+})
+
+test('A send answers its run and status, and a read each item\'s run and the newest runs up to runLimit; a peer that leaves them out still parses', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  stub.fake.addThread({ threadId: 'thread-a', title: 'A', providerInstanceId: 'codex' })
+  const first = await client.send({ threadId: 'thread-a', message: 'one', clientRequestId: 'a' })
+  const second = await client.send({ threadId: 'thread-a', message: 'two', clientRequestId: 'b' })
+  assert.deepEqual([first.runId, first.status, second.runId, second.status], ['run:thread-a:1', 'running', 'run:thread-a:2', 'queued'])
+  stub.fake.setRun('run:thread-a:1', 'completed')
+  stub.fake.post('thread-a', 'assistant', 'Done.', { runId: 'run:thread-a:1' })
+  stub.fake.post('thread-a', 'assistant', 'A note in no run.')
+  const read = await client.read({ threadId: 'thread-a', limit: 10, runLimit: 1 })
+  assert.deepEqual(read.messages.map(({ text, runId }) => [text, runId]), [['one', 'run:thread-a:1'], ['two', 'run:thread-a:2'], ['Done.', 'run:thread-a:1'], ['A note in no run.', undefined]])
+  assert.deepEqual(read.runs, [{ runId: 'run:thread-a:2', status: 'queued' }], 'runLimit reaches T3: only the newest run')
+  assert.equal(stub.log.filter(({ tool }) => tool === t3Tools.read).length, 1)
+  stub.bareRuns = true
+  const bare = await client.send({ threadId: 'thread-a', message: 'three', clientRequestId: 'c' })
+  assert.deepEqual(bare, { messageId: bare.messageId })
+  const old = await client.read({ threadId: 'thread-a', limit: 10 })
+  assert.equal(old.runs, undefined)
+  assert.ok(old.messages.every(({ runId }) => runId === undefined))
+})
+
+test('A read keeps an item that is neither a user nor an assistant message, such as a proposed plan, as `other`, in its place and run', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  stub.fake.addThread({ threadId: 'thread-a', title: 'A', providerInstanceId: 'codex' })
+  await client.send({ threadId: 'thread-a', message: 'Plan it.', clientRequestId: 'a' })
+  const runId = 'run:thread-a:1'
+  stub.fake.post('thread-a', 'assistant', 'Here is the plan.', { runId })
+  stub.fake.post('thread-a', 'other', '1. Do it.', { runId })
+  const read = await client.read({ threadId: 'thread-a', limit: 10 })
+  assert.deepEqual(read.messages.map(({ role, position, runId: run }) => [role, position, run]), [['user', 1, runId], ['assistant', 2, runId], ['other', 3, runId]])
 })
 
 test('A send to an archived thread is a definite refusal: T3 refuses it before dispatch', async (t) => {
