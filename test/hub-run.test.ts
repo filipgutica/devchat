@@ -119,8 +119,9 @@ test('A mint T3 refuses leaves no session, no code, and no directory, and says s
  * A script run as the host user would, against the fake T3: a fake app stands in for devchat through
  * `--url` (its `/devchat.json`, and empty UI reads), and `--machine` gives the map. `stateHome` is
  * where the run's directory goes; `onSpawn` gets the child, the output directory, and the fake `t3`'s directory on PATH.
+ * `drop` names reads the fake app answers 404.
  */
-async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake: Awaited<ReturnType<typeof startT3>>, onSpawn?: (child: ReturnType<typeof spawn>, out: string, bin: string) => void) {
+async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake: Awaited<ReturnType<typeof startT3>>, onSpawn?: (child: ReturnType<typeof spawn>, out: string, bin: string) => void, drop: readonly string[] = []) {
   const reads: Record<string, unknown> = {
     '/devchat.json': { version: '1.22.0', contract: 4, mcp: 1, t3: { state: 'connected', origin: fake.origin } },
     '/api/ui/send-work/projects': { projects: [] },
@@ -129,7 +130,8 @@ async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake:
     '/api/ui/needs-you': { open: [] },
   }
   const app = createServer((request, response) => {
-    const read = reads[new URL(request.url ?? '/', 'http://app.invalid').pathname]
+    const path = new URL(request.url ?? '/', 'http://app.invalid').pathname
+    const read = drop.includes(path) ? undefined : reads[path]
     response.writeHead(read === undefined ? 404 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(read ?? {}))
   })
   app.listen(0, '127.0.0.1')
@@ -209,7 +211,7 @@ test('A t3 gone from PATH after the token is issued still wipes the run\'s direc
   const result = await runScript(t, 'hub-demo', fake, (_child, _out, dir) => { bin = dir })
   assert.equal(result.code, 1, result.stderr)
   assert.deepEqual(await readdir(result.stateHome), [])
-  assert.match(result.stdout, /run token: the cleanup did not finish:\n.*could not revoke the run token's session labeled devchat-hub-demo-[0-9a-f]{16} \(t3 is not on PATH/s)
+  assert.match(result.stdout, /run token: the cleanup did not finish:\n.*could not revoke the run token's session labeled devchat-hub-demo-[0-9a-f]{16} \(t3 is not on PATH\); revoke it with t3 auth session revoke\n/s)
   assert.doesNotMatch(`${result.stdout}${result.stderr}`, /revoked, and its directory wiped|the run token is revoked/)
   // The token's session is still there for the user to revoke, as the problem says.
   assert.deepEqual(hubSessions(fake).length, 1)
@@ -261,6 +263,17 @@ test('A completed demo and proof write hub-demo.json and hub-proof.md with no co
   assert.match(proof.files, /\| 2 \| Links \|/)
   assert.deepEqual([...fake.sessions.keys()], ['session-app'])
   assertNoSecret(fake, { stdout: `${demo.stdout}${demo.files}${proof.stdout}${proof.files}`, stderr: `${demo.stderr}${proof.stderr}` })
+})
+
+test('A demo whose cleanup search fails exits 1, with the token revoked and the problem in hub-demo.json', async (t) => {
+  const fake = await startT3(t, { mcpSessions: true, mcp: 'tools' })
+  fake.sessions.set('session-app', { label: 'devchat' })
+  const result = await runScript(t, 'hub-demo', fake, undefined, ['/api/ui/search'])
+  assert.equal(result.code, 1, result.stderr)
+  // The exit is the cleanup's problem, not the token's: that cleanup finished.
+  assert.match(result.stdout, /run token: revoked, and its directory wiped\n$/)
+  assert.ok(result.files.includes('"could not search the board for items that came late; resolve any \\"hub demo:\\" item left open in the UI"'), result.files)
+  assertNoSecret(fake, { stdout: `${result.stdout}${result.files}`, stderr: result.stderr })
 })
 
 test('The machine map comes from --machine flags, else app.json; an app.json the user cannot read says to pass the flags', async (t) => {

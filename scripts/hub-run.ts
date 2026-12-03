@@ -89,7 +89,8 @@ export async function openRunToken({ origin, version, run, stateHome = process.e
     try {
       return [...step()]
     } catch (error) {
-      return [problem(error instanceof T3ConnectFailure ? error.message : 'it failed')]
+      // The one failure the cleanup's `t3` calls throw, rather than answer, is a missing `t3`.
+      return [problem(error instanceof T3ConnectFailure ? 't3 is not on PATH' : 'it failed')]
     }
   }
   function close() {
