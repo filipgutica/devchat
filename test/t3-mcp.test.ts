@@ -1152,7 +1152,8 @@ test('With t3 and no coordinator, /devchat.json says connected, the user\'s answ
   await connection.client.connect('AUTO-FIRST0000001')
   // The work item's thread runs on the laptop, under Codex, though the client said Claude Code; the host links to the laptop.
   stub.fake.addThread({ threadId: 't3-thread-1', title: 'Ship the draft PR', providerInstanceId: 'codex', environmentId: 'env-laptop' })
-  stub.fake.setLinks([{ environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: '2027-01-01T00:00:00.000Z' }])
+  // The app runs on the wall clock, so the link expires a month after it, not on a fixed date.
+  stub.fake.setLinks([{ environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }])
   // First enable: the bridge starts after every post on the board.
   await loop.wake()
   // The user's message root, and the user's answer to an agent's question in a work item with a thread.
