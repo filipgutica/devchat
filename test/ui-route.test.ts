@@ -751,7 +751,9 @@ test('Send again reaches the bridge only through the UI route and its guards; an
 
   const read = await host.call(`/api/ui/deliveries?rid=${held}&rid=${other}`)
   assert.deepEqual([read.status, read.json<object>()], [200, { deliveries: { [held]: 'uncertain' }, resends: { [held]: 2 } }])
-  assert.equal((await host.call('/api/ui/deliveries')).status, 400)
+  // None asked: the bridge still answers the deliveries that show asked or not.
+  const none = await host.call('/api/ui/deliveries')
+  assert.deepEqual([none.status, none.json<object>()], [200, { deliveries: {}, resends: { [held]: 2 } }])
   assert.equal((await host.call(`/api/ui/deliveries?${Array.from({ length: 51 }, () => `rid=${uiRid()}`).join('&')}`)).status, 400)
 
   await host.submit({ v: 1, by: 'coordinator', rid: 'resend-1', kind: 'resend', delivery: held } as unknown as Intent)

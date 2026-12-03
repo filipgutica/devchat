@@ -302,6 +302,8 @@ export async function startUiHost({
     writes,
     /** The in-memory T3 behind the bridge, when `t3` is set: a test can fail its calls or read what it got. */
     t3: bridge ? fake : undefined,
+    /** Sets the machines the host's T3 links to, as `seed` does, for a test that seeds its own items. */
+    setLinks: (list: T3Link[]) => { links = list },
     /** Every push the app sent, when `push` is on. */
     pushes,
     /** The board's owner, to read what the app wrote, or to write a post as an earlier app did. */

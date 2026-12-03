@@ -343,8 +343,9 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
    */
   async function deliveries(_port: BoardPort, query: URLSearchParams): Promise<[number, unknown]> {
     const rids = query.getAll('rid')
-    if (rids.length === 0 || rids.length > maxDeliveries || !rids.every((one) => uiRid.safeParse(one).success)) {
-      return [400, { error: `rid must name 1 to ${maxDeliveries} UI messages` }]
+    // None asked is allowed: the answer still holds the deliveries that show asked or not, such as a watched one.
+    if (rids.length > maxDeliveries || !rids.every((one) => uiRid.safeParse(one).success)) {
+      return [400, { error: `rid must name 0 to ${maxDeliveries} UI messages` }]
     }
     return [200, bridge ? { deliveries: await bridge.deliveries(rids), resends: await bridge.resends() } : { deliveries: {}, resends: {} }]
   }

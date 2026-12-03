@@ -146,8 +146,8 @@ export const maxDeliveries = 50
  */
 export type DeliveryRead = { deliveries: Record<string, DeliveryState>; resends: Record<string, number> }
 
+/** Read with no rids too: the answer adds the deliveries that show asked or not, such as a watched one whose message has `fwd`. */
 export async function readDeliveries(rids: string[]): Promise<DeliveryRead> {
-  if (rids.length === 0) return { deliveries: {}, resends: {} }
   const query = new URLSearchParams(rids.slice(0, maxDeliveries).map((rid) => ['rid', rid]))
   const body = await read<Partial<DeliveryRead>>(`deliveries?${query}`)
   return { deliveries: body.deliveries ?? {}, resends: body.resends ?? {} }
