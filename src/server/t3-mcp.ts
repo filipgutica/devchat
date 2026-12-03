@@ -117,12 +117,14 @@ const missingThread = (message: string, threadId: string) =>
 const archivedThread = (message: string, threadId: string) => message === `Thread ${threadId} is archived and cannot receive messages.`
 /**
  * T3's words for a linked machine that did not answer (T3 0.1.14 `PeerMcpClient`): its reachability
- * check, after the machine's name and address, or the session it did not start. T3's code for these
+ * check, after the machine's name and address; the session it did not start; or a tunnel or proxy in
+ * front of it that answered a gateway timeout (504, or Cloudflare's 524) for it. T3's code for these
  * is the generic `orchestration_error`, so only the words tell them apart.
  */
 const unansweredMachine = (message: string) =>
   message.includes(' It may be offline or asleep, or its address may have changed, and the call did not run there.')
   || message.startsWith('The linked environment answered a reachability check, then did not start a session.')
+  || ['504', '524'].some((status) => message.startsWith(`The linked environment's address answered HTTP ${status} instead of T3 Code.`))
 
 /**
  * A tool's failure as a `T3Error`, in fixed words: T3's text can quote what the call carried, so it

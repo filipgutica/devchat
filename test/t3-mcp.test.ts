@@ -422,13 +422,20 @@ test('A send to an archived thread is a definite refusal: T3 refuses it before d
   await assert.rejects(client.send({ threadId, message: 'x', clientRequestId: 'c' }), (error) => error instanceof T3Error && error.kind === 'uncertain')
 })
 
-/** T3's words, as of 0.1.14-nightly.20261202, for a linked machine that did not answer: `PeerLinks.resolve` with `transportFailure.unreachable`, and `transportFailure.sessionNotStarted`. */
+/**
+ * T3's words, as of 0.1.14-nightly.20261202, for a linked machine that did not answer: `PeerLinks.resolve`
+ * with `transportFailure.unreachable`, `transportFailure.sessionNotStarted`, and `transportFailure.gateway`
+ * for a gateway timeout (504, Cloudflare's 524).
+ */
+const gatewayText = (status: number) => `The linked environment's address answered HTTP ${status} instead of T3 Code. That is usually a tunnel or proxy in front of it reporting that T3 Code there is down, restarting, or took too long. The call may still have run there.`
 const unansweredText = [
   'laptop did not answer at https://laptop.example.ts.net. It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.',
   'The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.',
+  gatewayText(504),
+  gatewayText(524),
 ]
 
-test('A linked machine that did not answer, in T3\'s words, plain or with its code, is a timeout there; a lost reply is not', async (t) => {
+test('A linked machine that did not answer, or a gateway timeout for it, in T3\'s words, plain or with its code, is a timeout there; a lost reply or another gateway status is not', async (t) => {
   const { stub, client } = await startClient(t)
   await client.connect('AUTO-FIRST0000001')
   const timeout = (error: unknown) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === 'timeout' && error.state === undefined
@@ -438,8 +445,11 @@ test('A linked machine that did not answer, in T3\'s words, plain or with its co
     stub.toolError = JSON.stringify({ code: 'orchestration_error', message })
     await assert.rejects(client.read({ threadId: 't-1', limit: 1, environmentId: 'env-laptop' }), timeout)
   }
-  stub.toolError = 'The connection to the linked environment dropped before its reply arrived. The call may still have run there.'
-  await assert.rejects(client.send({ threadId: 't-1', message: 'x', clientRequestId: 'b', environmentId: 'env-laptop' }), (error) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === undefined)
+  // A lost reply, and a gateway that answered for a machine without a timeout, are not.
+  for (const [n, message] of ['The connection to the linked environment dropped before its reply arrived. The call may still have run there.', gatewayText(502)].entries()) {
+    stub.toolError = message
+    await assert.rejects(client.send({ threadId: 't-1', message: 'x', clientRequestId: `b${n}`, environmentId: 'env-laptop' }), (error) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === undefined)
+  }
 })
 
 test('An mcp-session-id sent twice, with a space or a character past ASCII, or over 1024 characters is refused, and no call goes out under it', async (t) => {
