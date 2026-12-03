@@ -301,14 +301,17 @@ test('A retried post answers the first decision and writes nothing twice; the sa
   assert.equal((await host.inbox()).filter(({ text }) => text.includes('work-retry')).length, 1)
 })
 
-test('A rid that names one of the app\'s own posts, such as its marker app, is refused rid and marks or labels nothing', async (t) => {
+test('A rid that names one of the app\'s own client IDs takes none of them: not the marker app, nor the canonical ID app:<rid> a later intent needs', async (t) => {
   const host = await startHost(t)
   await host.writer.pass()
   const marker = await host.owner.posted(appMarker.id)
-  assert.deepEqual(await host.post(work('app')), { rid: 'app', refused: 'rid' })
+  assert.equal((await host.post(work('app')))?.applied, true)
   const after = await host.owner.posted(appMarker.id)
-  assert.deepEqual(after.labels, marker.labels)
-  assert.equal(after.text, marker.text)
+  assert.deepEqual([after.id, after.text], [marker.id, marker.text])
+  // A rid spelled as another intent's canonical client ID, then that intent: both apply.
+  assert.equal((await host.post(work('app:work-later')))?.applied, true)
+  assert.equal((await host.post(work('work-later')))?.applied, true)
+  assert.equal((await host.rootLabels('work-later')).mv, '1')
 })
 
 test('A root post wrote keeps mv when a later process re-reads the same inbox post without the mark', async (t) => {

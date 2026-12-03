@@ -212,6 +212,14 @@ type WriterOptions = {
 /** What the route's T3 check found for a launch: the root's `env` from the machine map, and its repo from T3's project. */
 type LaunchChecked = { env: string; repo: string }
 
+/**
+ * The client ID of the app's own `inbox` post for an MCP `post` of `rid`. Client IDs are scoped by
+ * author, so the app's IDs share one space: a bare rid would let a caller take an ID the app needs
+ * later, such as `app:<rid>` for a canonical post or `out:<id>` for a delivery record. No other
+ * app post uses the `mcp:` prefix, and `rid`'s 196 characters leave room for it in Board's 200.
+ */
+const mcpInboxId = (rid: string) => `mcp:${rid}`
+
 /** The app's mark on an `inbox` post MCP `post` wrote: the intent's rid, the machine whois verified, and the board epoch then. */
 type VerifiedPost = { rid: string; machine: string; epoch: string | null }
 
@@ -451,7 +459,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   /** What the app decided for its own `inbox` post `id` of `rid`, or null while no pass has. */
   async function decisionOf(port: BoardPort, rid: string, id: string): Promise<PostDecision | null> {
-    const { refused: label } = (await port.getPost(rid)).labels
+    const { refused: label } = (await port.getPost(mcpInboxId(rid))).labels
     const refused = refusalReasons.find((reason) => reason === label)
     if (refused) return { rid, inbox: id, refused }
     const applied = (await findOwn(port, appMarker.id))?.labels.applied
@@ -459,12 +467,12 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /**
-   * MCP `post` (hub plan §1.2): writes `intent` into `inbox` as the app, with the intent's rid as its
-   * client ID and a `digest` label, marks it with `machine` when whois verified it, runs one pass,
-   * and answers the decision. Board answers a repeat of the app's own client ID with the post that
-   * landed, whatever its text (Board 0.56.1, `docs/04-reference/02-board.md`, `post`), so a retry
-   * writes nothing twice and answers the first decision; a `digest` that differs means the rid holds
-   * another post of the app's, such as a marker, and refuses it `rid` with nothing marked. A client's
+   * MCP `post` (hub plan §1.2): writes `intent` into `inbox` as the app, with `mcp:<rid>` as its
+   * client ID (`mcpInboxId`) and a `digest` label, marks it with `machine` when whois verified it,
+   * runs one pass, and answers the decision. Board answers a repeat of the app's own client ID with
+   * the post that landed, whatever its text (Board 0.56.1, `docs/04-reference/02-board.md`, `post`),
+   * so a retry writes nothing twice and answers the first decision; a `digest` that differs means an
+   * earlier `post` of the rid with another intent, and refuses it `rid` with nothing marked. A client's
    * own `inbox` post with the same rid is another post (`verifiedPosts`); the pass decides between
    * the two as for any reused rid. It runs in the writer's queue, so it never interleaves with a
    * pass. It can overlap the bridge's run after a pass, as a UI write does.
@@ -473,7 +481,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const port = createBoardPort(openBoard())
     const { rid } = intent
     const { text, labels } = withDigest<{ text: string; labels: Labels }>({ text: JSON.stringify(intent), labels: {} })
-    const message = await writeCanonical(() => port.post(channels.inbox, { id: rid, text, labels }))
+    const message = await writeCanonical(() => port.post(channels.inbox, { id: mcpInboxId(rid), text, labels }))
     if (message === 'invalid') return { rid, refused: 'invalid' }
     if (message === 'taken' || message.labels.digest !== labels.digest) return { rid, refused: 'rid' }
     const decided = await decisionOf(port, rid, message.id)
