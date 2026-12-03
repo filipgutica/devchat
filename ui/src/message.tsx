@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { Icon } from './icons.tsx'
-import { authorName, clock, dayLabel, initials, isAgent, when } from './format.ts'
+import { authorName, clock, dayLabel, initials, readableName, when } from './format.ts'
 
 /** Every author name on screen, so two profiles never share an avatar's initials. */
 export const AuthorsInView = createContext<readonly string[]>([])
@@ -14,12 +14,14 @@ function StatusTag({ status }: { status: RowStatus }) {
   if (status.kind === 'blocked') return <span className="tag warning">Blocked on you</span>
   // A list of resolved roots names the resolver; the resolving post itself is by the resolver.
   const verb = status.kind === 'resolved' ? 'Resolved' : 'Dropped'
-  const text = status.by ? `${verb} by ${authorName(status.by)}` : `${verb} the thread`
+  const text = status.by ? `${verb} by ${readableName(status.by)}` : `${verb} the thread`
   return <span className="tag resolved">{status.kind === 'resolved' && <Icon name="check" />}{text}</span>
 }
 
 type RowProps = {
   by: string
+  /** The name the header shows; by default the profile as `readableName` reads it. */
+  name?: string
   at: string
   /** A continuation row in its group: no avatar or header. */
   cont?: boolean
@@ -30,19 +32,17 @@ type RowProps = {
 }
 
 /** One message: a flat row with the avatar, the header line, and the body (components.md, Message row). */
-export function MessageRow({ by, at, cont = false, current = false, status, children }: RowProps) {
-  const name = authorName(by)
-  const agent = isAgent(by)
+export function MessageRow({ by, at, name = readableName(by), cont = false, current = false, status, children }: RowProps) {
   const inView = useContext(AuthorsInView)
   return (
     <li className={cont ? 'msg cont' : 'msg'} aria-current={current ? 'true' : undefined}>
       {cont
         ? <span className="gutter" aria-hidden="true">{clock(at)}</span>
-        : <span className="avatar" aria-hidden="true">{initials(name, inView)}</span>}
+        : <span className="avatar" aria-hidden="true">{initials(authorName(by), inView)}</span>}
       <div>
         {cont ? <span className="sr-only">{name}, {when(at)}</span> : (
           <div className="msg-head">
-            <span className={agent ? 'author agent' : 'author'}>{name}</span>
+            <span className="author">{name}</span>
             {status && <StatusTag status={status} />}
             <time dateTime={at}>{when(at)}</time>
           </div>

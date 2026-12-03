@@ -1398,5 +1398,15 @@
       "exit": 1,
       "reason": "src"
     }
+  ],
+  "states": [
+    {
+      "name": "a reply with no record from before the bridge's cutover, under a root with machine and thread but no env",
+      "state": "unsent"
+    },
+    {
+      "name": "an answer in work with no record, under a root with no thread, while no coordinator is set",
+      "state": "untargeted"
+    }
   ]
 }

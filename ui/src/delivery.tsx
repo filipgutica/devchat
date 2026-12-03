@@ -11,6 +11,8 @@ export const undeliveredAfterMs = 10 * 60_000
 /** What the delivery lines read from the page: the coordinator's state, each delivery's state, and how to send one again. */
 export type Deliveries = {
   t3: T3State
+  /** The last read of T3's state answered, and said `off`: false before it answers, or after a failed read. */
+  t3Off: boolean
   /** By message rid: only the messages the bridge took up (`GET /api/ui/deliveries`). */
   states: Record<string, DeliveryState>
   /** By message rid: how many Send again requests the bridge has sent for each held delivery. */
@@ -18,7 +20,7 @@ export type Deliveries = {
   offline: boolean
   onSaved: (announcement: string) => Promise<void>
 }
-export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', states: {}, resends: {}, offline: false, onSaved: async () => {} })
+export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', t3Off: false, states: {}, resends: {}, offline: false, onSaved: async () => {} })
 
 /** Whether a root is one the user's Send work made, which the bridge starts as a T3 thread (hub plan §3.4). */
 export const isLaunchRoot = (message: Message) => message.re === null && message.channel === 'work' && message.labels.by === 'user' && message.labels.mv === '1'
@@ -56,16 +58,23 @@ const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string>
   'given-up': 'Stopped: T3 refused this send',
   // Stopped while an earlier try was unresolved: a refused resend, or a check that kept failing.
   'given-up-unconfirmed': 'Stopped trying; delivery could not be confirmed',
+  // Written before devchat could send to its root's thread; the bridge never sends it.
+  unsent: 'Not sent: sent before devchat could deliver it. Send it again.',
+  // An answer whose root names no thread, with no coordinator set: it stays on the board.
+  untargeted: 'Saved. No thread to deliver to.',
 }
 
 /**
  * The thread an answer under this root goes to when the root names its own T3 thread (hub plan
- * §3.1, as the bridge reads it: `env` and `thread`), with the thread's name and the root's machine.
- * Null for any other root, whose messages go to the coordinator.
+ * §3.1, as the bridge reads it: `thread`, and `env` or a `machine` the host's map names), with the
+ * thread's name and the root's machine. Null for any other root, whose messages go to the
+ * coordinator. The page has no machine map, so a root whose `machine` the map lacks reads as an
+ * origin here too; the bridge reports nothing for its answers when no coordinator is set.
  */
 export function originTarget(root: Message) {
   const { thread, env, machine, title } = root.labels
-  return thread && env ? { thread, name: threadName({ thread, title }), machine: machine ?? env } : null
+  const on = machine ?? env
+  return thread && on ? { thread, name: threadName({ thread, title }), machine: on } : null
 }
 
 /**
@@ -117,15 +126,16 @@ function launchText(root: Message, state: DeliveryState | undefined, t3: T3State
  * state the bridge reports reads as `stateText` says. A message the bridge took up but has not sent
  * for 10 minutes is not delivered. Only a message the bridge took up can read as not delivered: one
  * from before it was on never will. Otherwise a message in `msg` is saved, or waits while the
- * coordinator is not connected; an answer in a work thread shows a line only once something
- * happened to it. An answer under a root with its own thread (`originTarget` of `root`, the
+ * coordinator is not connected; an answer in a work thread with nothing else to show reads Saved to
+ * the board, so it never shows no line. One the bridge reports has nowhere to go (`untargeted`)
+ * says so, as does one whose root names no thread once T3 says it is off, and one written before devchat could send it (`unsent`) says to send it again. An answer under a root with its own thread (`originTarget` of `root`, the
  * message's root) names that thread and its machine instead of the coordinator: `fwd` equal to the
  * root's thread reads Delivered, and an older answer that went to the coordinator still reads so.
  * Once delivered there, the bridge's watch of its turn can say more: waiting for the thread's turn,
  * answered, the turn ended without an answer, or no answer yet (`watchText`). Null for a post the
  * bridge never forwards. Never "seen".
  */
-export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 't3' | 'states'>, root: Message = message, now = Date.now()) {
+export function deliveryText(message: Message, { t3, t3Off, states }: Pick<Deliveries, 't3' | 't3Off' | 'states'>, root: Message = message, now = Date.now()) {
   if (!isUserMessage(message)) return null
   if (isLaunchRoot(message)) return launchText(message, message.labels.rid === undefined ? undefined : states[message.labels.rid], t3, now)
   // An answer under Send work's item goes only to the thread it starts, never to the coordinator.
@@ -146,7 +156,9 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs
   if (origin && state) return late ? origin.late : origin.waiting
   if (late) return 'Not delivered to the coordinator'
-  if (message.channel !== 'msg') return null
+  // An answer in a work thread always says where it stands. Once T3 says it is off nothing reads
+  // deliveries, and no answer under a root that names no thread can go anywhere.
+  if (message.channel !== 'msg') return t3Off && !target ? stateText.untargeted : 'Saved to the board'
   if (t3 === 'off' || t3 === 'connected') return 'Saved to the board'
   return 'Coordinator not connected'
 }

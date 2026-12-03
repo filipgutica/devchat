@@ -16,9 +16,10 @@ async function startHost(t: TestContext, machines: Record<string, string> = {}) 
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-origins-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: { laptop: 'env-laptop', ...machines } }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
+  const map = { laptop: 'env-laptop', ...machines }
+  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: map }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
   const fake = createT3Fake()
-  const fill = createOriginFill({ t3: fake.port, openBoard: () => handle, readsPerRun: 3 })
+  const fill = createOriginFill({ t3: fake.port, openBoard: () => handle, readsPerRun: 3, machines: map })
   const submit = async (...intents: Intent[]) => {
     for (const [n, intent] of intents.entries()) await handle.post('inbox', { id: `${intent.rid}-${Date.now()}-${n}`, text: JSON.stringify(intent) })
     await writer.pass()
@@ -57,6 +58,17 @@ test('A root with env and thread gets its title and T3\'s harness once, read in 
   await host.fill.run()
   assert.equal(host.fake.calls.read, 3)
   assert.equal((await host.labels('work-a')).title, 'Fix the export')
+})
+
+test('A root with machine and thread but no env, as one from before the machine map, gets its title read in the env the map names, ignoring case; env stays unwritten', async (t) => {
+  const host = await startHost(t)
+  host.fake.addThread({ threadId: 'thread-a', title: 'Plan the nightly backup', providerInstanceId: 'claudeAgent', environmentId: 'env-laptop' })
+  // The map has `laptop`, so the writer gives `LAPTOP` no env.
+  await host.submit({ ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', repo: 'example/project', machine: 'LAPTOP', thread: 'thread-a' })
+  assert.equal((await host.labels('work-a')).env, undefined)
+  await host.fill.run()
+  assert.deepEqual(host.fake.targets.map(({ threadId, environmentId }) => [threadId, environmentId]), [['thread-a', 'env-laptop']])
+  assert.deepEqual(await host.labels('work-a').then(({ title, harness, env }) => [title, harness, env]), ['Plan the nightly backup', 'claude', undefined])
 })
 
 test('A client\'s replay of its work intent after the fill changed harness and set title is still a replay, not a reused rid', async (t) => {

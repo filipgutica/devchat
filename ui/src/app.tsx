@@ -10,7 +10,6 @@ import { AuthorsInView } from './message.tsx'
 import { parseRoute, routeHref, type Route, type View } from './route.ts'
 import { T3Notice } from './t3-notice.tsx'
 import { ThreadPane } from './thread-pane.tsx'
-import { GuidanceView } from './guidance.tsx'
 import { SendWorkSheet } from './send-work.tsx'
 import { ChannelView, NeedsYouView, NotFoundView, SearchView } from './views.tsx'
 
@@ -21,21 +20,44 @@ const pollMs = 15_000
 const viewKey = (view: View) => JSON.stringify(view)
 
 /**
- * The rids of the shown messages the bridge may still be delivering: the user's messages and
- * answers without `fwd`, the open thread's first, then the newest, up to what one deliveries read
- * takes. The read adds every held, undeliverable, and watched delivery, so an older one beyond the cap, or a
- * forwarded one, shows too.
+ * The rids of the shown messages the bridge may still be delivering, the user's messages and answers
+ * without `fwd`, in deliveries reads of up to `maxDeliveries` each: every one the open thread shows,
+ * since a state such as `unsent` comes only when asked, then the newest of the lists, as far as the
+ * first read has room. Each read adds every held, undeliverable, and watched delivery, so an older
+ * listed one beyond the cap, or a forwarded one, shows too. One read, of no rids, when none is shown.
  */
 function undelivered(open: (Message | null | undefined)[], listed: (Message | null | undefined)[]) {
   const waiting = (posts: (Message | null | undefined)[]) => posts
     .filter((post): post is Message => Boolean(post && isUserMessage(post) && !post.labels.fwd && post.labels.rid))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((post) => post.labels.rid!)
-  return [...new Set([...waiting(open), ...waiting(listed)])].slice(0, maxDeliveries)
+  const opened = [...new Set(waiting(open))]
+  const rest = [...new Set(waiting(listed))].filter((rid) => !opened.includes(rid))
+  const rids = [...opened, ...rest.slice(0, Math.max(0, maxDeliveries - opened.length))]
+  const reads: string[][] = []
+  for (let at = 0; at === 0 || at < rids.length; at += maxDeliveries) reads.push(rids.slice(at, at + maxDeliveries))
+  return reads
+}
+
+/**
+ * The deliveries reads for `undelivered`'s batches, as one update of the states shown: the messages
+ * of a batch whose read failed keep the states shown before, and every read that answered applies.
+ * Undefined when no read answered, so the page keeps what it shows.
+ */
+async function readAllDeliveries(batches: string[][]): Promise<((shown: DeliveryRead) => DeliveryRead) | undefined> {
+  const reads = await Promise.allSettled(batches.map(readDeliveries))
+  const answered = reads.flatMap((read) => (read.status === 'fulfilled' ? [read.value] : []))
+  if (answered.length === 0) return undefined
+  const failed = new Set(batches.filter((_, index) => reads[index]?.status === 'rejected').flat())
+  const kept = <T,>(shown: Record<string, T>) => Object.fromEntries(Object.entries(shown).filter(([rid]) => failed.has(rid)))
+  return (shown) => ({
+    deliveries: Object.assign(kept(shown.deliveries), ...answered.map(({ deliveries }) => deliveries)),
+    resends: Object.assign(kept(shown.resends), ...answered.map(({ resends }) => resends)),
+  })
 }
 
 async function readList(view: View): Promise<ThreadSummary[] | null> {
-  if (view.kind === 'needs-you' || view.kind === 'not-found' || view.kind === 'guidance') return null
+  if (view.kind === 'needs-you' || view.kind === 'not-found') return null
   if (view.kind === 'channel') return readChannel(view)
   if (!view.q) return []
   return (await read<{ threads: ThreadSummary[] }>(`search?q=${encodeURIComponent(view.q)}`)).threads
@@ -62,7 +84,7 @@ function WrongHostText({ hosts }: { hosts: string[] }) {
 
 /**
  * The devchat web UI (§12): Needs you, the channels with their Messages, Todos, and Work tabs, search,
- * Guidance (D3.2), and the thread pane. It polls every 15 s. When the host can't be reached it says so, keeps what it has
+ * and the thread pane. It polls every 15 s. When the host can't be reached it says so, keeps what it has
  * shown, and queues nothing.
  */
 export function App() {
@@ -71,6 +93,8 @@ export function App() {
   const [repos, setRepos] = useState<string[]>([])
   const [t3Info, setT3Info] = useState<T3Info>({ state: 'off' })
   const t3 = t3Info.state
+  /** Whether the last refresh read T3's state and it said `off`; not before it answers, nor after a failed read. */
+  const [t3Off, setT3Off] = useState(false)
   const [deliveryRead, setDeliveryRead] = useState<DeliveryRead>({ deliveries: {}, resends: {} })
   const [list, setList] = useState<{ key: string; threads: ThreadSummary[] | null }>()
   /** The open thread as last read, and the stamp of that read's finish. */
@@ -109,17 +133,18 @@ export function App() {
         opened,
       ])
       // Which delivery each shown message has, read after the lists that name the messages. A failed
-      // read keeps the states shown before, so the rest of the page still updates.
-      const states = coordinator.state === 'off' ? { deliveries: {}, resends: {} } : await readDeliveries(undelivered(
+      // read keeps the states shown before for the messages it asked about, so the rest of the page still updates.
+      const states = coordinator.state === 'off' ? { deliveries: {}, resends: {} } : await readAllDeliveries(undelivered(
         [open?.root, ...(open?.replies ?? [])],
         [...needs.open, ...needs.answered, ...(threads ?? [])].flatMap(({ message, last, turn }) => [message, last, turn]),
-      )).catch(() => undefined)
+      ))
       // A newer read started meanwhile: its answer is the one to show.
       if (run !== latest.current) return
       if (states) setDeliveryRead(states)
       setNeedsYou(needs)
       setRepos(channels.repos)
       setT3Info(coordinator)
+      setT3Off(coordinator.saidOff === true)
       setList({ key: viewKey(asked.view), threads })
       if (!rid) setThread(undefined)
       setOffline(false)
@@ -127,6 +152,7 @@ export function App() {
       setLoadedAt(new Date().toISOString())
     } catch (error) {
       if (run !== latest.current) return
+      setT3Off(false)
       if (error instanceof Unreachable) {
         setOffline(true)
         return
@@ -211,7 +237,7 @@ export function App() {
   const summaries = [...(needsYou?.open ?? []), ...(needsYou?.answered ?? []), ...(threads ?? [])]
   const posts = [...summaries.flatMap(({ message, last, turn }) => [message, last, turn]), ...(thread ? [thread.value?.root, ...(thread.value?.replies ?? [])] : [])]
   const authors = [...new Set(posts.flatMap((post) => (post ? [authorName(byOf(post))] : [])))]
-  const deliveries = useMemo(() => ({ t3, states: deliveryRead.deliveries, resends: deliveryRead.resends, offline, onSaved }), [t3, deliveryRead, offline, onSaved])
+  const deliveries = useMemo(() => ({ t3, t3Off, states: deliveryRead.deliveries, resends: deliveryRead.resends, offline, onSaved }), [t3, t3Off, deliveryRead, offline, onSaved])
 
   return (
     <>
@@ -238,12 +264,11 @@ export function App() {
               <div className="alert danger" role="alert"><Icon name="alert" /><WrongHostText hosts={refused.hosts} /></div>
             </main>
           ) : (
-            <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate}>
+            <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} t3={t3} offline={offline}>
               <main id="main" tabIndex={-1}>
                 {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
                 {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
                 {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
-                {view.kind === 'guidance' && <GuidanceView key={view.channel ?? ''} channel={view.channel} offline={offline} refreshed={loadedAt} onSaved={onSaved} />}
                 {view.kind === 'not-found' && <NotFoundView />}
               </main>
               {route.thread && (

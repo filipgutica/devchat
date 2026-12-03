@@ -1,16 +1,21 @@
+import { Button } from '@ui-sdk/react/button'
 import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle, DrawerTrigger } from '@ui-sdk/react/drawer'
 import { Input } from '@ui-sdk/react/input'
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { channelName } from './format.ts'
 import { Icon } from './icons.tsx'
-import type { Tab } from './api.ts'
+import type { T3State, Tab } from './api.ts'
 import { parseRoute, routeHref, type Route, type View } from './route.ts'
+import { openSendWork } from './send-work.tsx'
 
 type NavigationProps = {
   view: View
   repos: string[]
   waiting: number
   navigate: (route: Route) => void
+  /** Send work shows only with T3 set up on the host, and waits while devchat can't be reached. */
+  t3: T3State
+  offline: boolean
   /** The page's content, main and the thread pane, which sits between the app bar and the bottom bar. */
   children: ReactNode
 }
@@ -46,10 +51,11 @@ function keptChannel(): ChannelPlace {
 /**
  * The app's navigation around its content. Wider screens show the sidebar. Phones show the app bar
  * (the view's name and search) on top and the bottom bar below the content: Needs you, the last
- * channel visited, and Channels, which opens the drawer that lists every view and channel. Guidance
- * lives in the drawer, beside Needs you, not in the bottom bar: it is occasional upkeep, not triage.
+ * channel visited, and Channels, which opens the drawer that lists every view and channel. Send work,
+ * the one way to start new work, stays in reach on every view: first in the sidebar, and last in the
+ * bottom bar. From a channel it opens on that channel's repo.
  */
-export function AppNavigation({ view, repos, waiting, navigate, children }: NavigationProps) {
+export function AppNavigation({ view, repos, waiting, navigate, t3, offline, children }: NavigationProps) {
   const [query, setQuery] = useState(view.kind === 'search' ? view.q : '')
   const [drawerOpen, setDrawerOpen] = useState(false)
   // The bottom bar's channel: the one in view, else the last one visited, kept across reloads; #global at first.
@@ -110,20 +116,20 @@ export function AppNavigation({ view, repos, waiting, navigate, children }: Navi
 
   const title = view.kind === 'channel' ? channelName(view.repo, repos)
     : view.kind === 'search' ? 'Search'
-    : view.kind === 'guidance' ? 'Guidance'
     : view.kind === 'not-found' ? 'Not found' : 'Needs you'
   const channelRoute = (repo: string | null): Route => ({
     view: { kind: 'channel', repo, tab: view.kind === 'channel' ? view.tab : 'todos', resolved: false },
     thread: null,
   })
+  const sendWork = t3 === 'off' ? null : {
+    disabled: offline,
+    open: () => openSendWork(view.kind === 'channel' && view.repo ? { repo: view.repo } : {}),
+  }
   const nav = (
     <>
       <nav className="navlist" aria-label="Views">
         <a href={routeHref({ view: { kind: 'needs-you' }, thread: null })} aria-current={view.kind === 'needs-you' ? 'page' : undefined}>
           Needs you{waiting > 0 && <span className="count">{waiting}</span>}
-        </a>
-        <a href={routeHref({ view: { kind: 'guidance', channel: null }, thread: null })} aria-current={view.kind === 'guidance' ? 'page' : undefined}>
-          Guidance
         </a>
       </nav>
       <nav className="navlist" aria-label="Channels">
@@ -173,11 +179,12 @@ export function AppNavigation({ view, repos, waiting, navigate, children }: Navi
       {view.kind === 'search' && searchForm(true)}
       <aside className="sidebar navigation" aria-label="devchat">
         <p className="app-name">devchat</p>
+        {sendWork && <Button className="sidebar-send" disabled={sendWork.disabled} onClick={sendWork.open}><Icon name="send" />Send work</Button>}
         {searchForm(false)}
         {nav}
       </aside>
       {children}
-      {/* Phones only: one tap from the thumb to Needs you, the last channel, or the drawer of channels. */}
+      {/* Phones only: one tap from the thumb to Needs you, the last channel, the drawer of channels, or Send work. */}
       <nav className="tabbar" aria-label="Switch view">
         {/* The name reads the count as words, after the visible label. */}
         <a href={routeHref({ view: { kind: 'needs-you' }, thread: null })} aria-current={view.kind === 'needs-you' ? 'page' : undefined}
@@ -189,6 +196,7 @@ export function AppNavigation({ view, repos, waiting, navigate, children }: Navi
           <span className="tabbar-label">{channelName(lastChannel.repo, repos)}</span>
         </a>
         <DrawerTrigger ref={channels} aria-expanded={drawerOpen} aria-controls="mobile-navigation">Channels</DrawerTrigger>
+        {sendWork && <button type="button" className="tabbar-send" disabled={sendWork.disabled} onClick={sendWork.open}><Icon name="send" />Send work</button>}
       </nav>
     </Drawer>
   )

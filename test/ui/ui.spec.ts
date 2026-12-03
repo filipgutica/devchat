@@ -34,8 +34,8 @@ test('Needs you lists open and blocked questions first, then the threads the use
   await open(page, host)
   // Answer C in its thread, so it moves to the second list.
   await page.getByRole('link', { name: 'Reply: Keep the old URL?' }).click()
-  await composer(page, 'Answer laptop-claude').fill('Yes, keep it.')
-  await composer(page, 'Answer laptop-claude').press('Enter')
+  await composer(page, 'Answer laptop · Claude Code').fill('Yes, keep it.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
   await expect(page.getByText('Saved to the board. Waiting for the agent.')).toBeVisible()
 
   await expect(rows(page, 'Needs you')).toHaveCount(2)
@@ -74,7 +74,8 @@ test('A channel lists its own todos and work items, by tab; #global holds those 
   await expect(rows(page, 'Open todos in #global')).toContainText('Global todo.')
   const todoList = page.getByRole('list', { name: 'Open todos in #global' })
   await expect(todoList).toHaveClass('rows')
-  await expect(todoList.getByRole('link', { name: 'Global todo.' })).toHaveCSS('white-space', 'nowrap')
+  // A todo wraps to three lines at most, so a long one is still readable in the list.
+  await expect(todoList.getByRole('link', { name: 'Global todo.' })).toHaveCSS('-webkit-line-clamp', '3')
   await expect(todoList.locator('+ .row-more').getByRole('link', { name: 'Show resolved' })).toBeVisible()
   await page.getByRole('tab', { name: 'Work' }).click()
   await expect(rows(page, 'Open work items in #global')).toHaveText([/Global work\./])
@@ -310,8 +311,8 @@ test('An answer goes under the work item with re set to the question the pane sh
   await expect(pane.getByRole('heading', { name: /Thread/ })).toBeFocused()
   await expect(pane.locator('.pane-head .badge.info')).toHaveText('Needs you')
   await expect(rows(page, 'Replies').first()).not.toContainText('Asks you')
-  await composer(page, 'Answer desktop-codex').fill('Use 8443.')
-  await composer(page, 'Answer desktop-codex').press('Enter')
+  await composer(page, 'Answer desktop · Codex').fill('Use 8443.')
+  await composer(page, 'Answer desktop · Codex').press('Enter')
   await expect(rows(page, 'Replies')).toHaveCount(2)
   await expect(pane.locator('.pane-head .badge')).toHaveCount(0)
   await expect(pane.getByText('Saved to the board. Waiting for the agent.')).toBeVisible()
@@ -344,8 +345,8 @@ test('Resolve hides a thread from the default view; Show resolved lists it with 
   await expect(resolved.first()).toContainText('Resolved by You')
   await expect(resolved.first().locator('.row-meta time')).toHaveText(/^Today \d/)
 
-  await composer(page, 'Reply to laptop-claude').fill('Reopening: the exporter drops a column.')
-  await composer(page, 'Reply to laptop-claude').press('Enter')
+  await composer(page, 'Reply to laptop · Claude Code').fill('Reopening: the exporter drops a column.')
+  await composer(page, 'Reply to laptop · Claude Code').press('Enter')
   await expect(pane.getByRole('button', { name: 'Resolve' })).toBeVisible()
   await expect(page.getByText('No resolved work items in #one.')).toBeVisible()
   await page.getByRole('link', { name: 'Show open' }).click()
@@ -367,7 +368,7 @@ test('Search finds a resolved thread', async ({ page, host }) => {
   await expect(page.getByText('1 thread matches “parrot”.')).toBeVisible()
   await expect(rows(page, 'Results for parrot')).toHaveCount(1)
   await expect(rows(page, 'Results for parrot').first()).toContainText('Feed the parrot.')
-  await expect(rows(page, 'Results for parrot').first()).toContainText('Resolved by laptop-claude')
+  await expect(rows(page, 'Results for parrot').first()).toContainText('Resolved by laptop · Claude Code')
 })
 
 test('A retry after a dropped answer resends the same rid and body, and the board gets one post', async ({ page, host }) => {
@@ -768,7 +769,7 @@ test('A reply stays bound to the question it started under: a new question block
   await open(page, host, '#/needs-you?thread=work-1')
   // By role alone: the field's name changes to "Reply to …" once a read shows the answer.
   const field = page.getByRole('complementary', { name: /Thread/ }).getByRole('textbox')
-  await expect(field).toHaveAccessibleName('Answer laptop-claude')
+  await expect(field).toHaveAccessibleName('Answer laptop · Claude Code')
   await field.fill('Use 8443.')
 
   await host.submit({ ...agent, rid: 'ask-2', root: 'work-1', kind: 'ask', text: 'Which host?' })
@@ -795,8 +796,8 @@ test('"You answered" shows the user\'s answer, not an agent note posted after it
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
   await open(page, host, '#/needs-you?thread=work-1')
-  await composer(page, 'Answer laptop-claude').fill('Use 8443.')
-  await composer(page, 'Answer laptop-claude').press('Enter')
+  await composer(page, 'Answer laptop · Claude Code').fill('Use 8443.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
   await expect(page.locator('.thread-pane .composer-hint')).toContainText('Saved to the board.')
   // The pending guard skips this note for the root's state, but it is the thread's last post.
   await host.submit({ ...agent, rid: 'note-1', root: 'work-1', kind: 'note', text: 'Still building.' })
@@ -829,11 +830,13 @@ test('A work item shows its issue and pull requests, linked only from values tha
   // A pull request in another repo opens there, never on the item's repo.
   await expect(pane.getByRole('link', { name: 'PR example/service#35' })).toHaveAttribute('href', 'https://github.com/example/service/pull/35')
   await expect(pane.getByRole('link', { name: 'PR example/docs#35' })).toHaveAttribute('href', 'https://github.com/example/docs/pull/35')
-  // The source thread is a bare T3 Code thread ID: text, with a button that copies it.
-  await expect(pane.getByText('From thread thread-7f3a')).toBeVisible()
+  // The source thread is a bare T3 Code thread ID: no raw ID in the thread, and the pane's menu copies it.
+  await expect(pane.getByText('From thread')).toHaveCount(0)
   await expect(pane.getByRole('link', { name: /thread-7f3a/ })).toHaveCount(0)
-  await pane.getByRole('button', { name: 'Copy ID' }).click()
-  await expect(pane.getByRole('button', { name: 'Copied' })).toBeVisible()
+  await pane.getByRole('button', { name: 'Thread actions' }).click()
+  await page.getByRole('menuitem', { name: 'Copy thread ID' }).click()
+  await expect(pane.getByRole('status')).toHaveText('Copied the thread ID')
+  await expect(pane.getByRole('button', { name: 'Thread actions' })).toBeFocused()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('thread-7f3a')
 
   await open(page, host, '#/needs-you?thread=work-2')
@@ -843,11 +846,11 @@ test('A work item shows its issue and pull requests, linked only from values tha
   await expect(pane.getByText('PR #8')).toBeVisible()
   await expect(pane.getByRole('link', { name: /^PR/ })).toHaveCount(0)
   await expect(pane.getByRole('link', { name: /example\.com/ })).toHaveCount(0)
-  await expect(pane.getByText('From thread https://example.com/t/1')).toBeVisible()
+  await expect(pane.getByRole('button', { name: 'Thread actions' })).toBeVisible()
   expect(await page.locator('a[href^="javascript:" i]').count()).toBe(0)
 })
 
-test('Without the Clipboard API, as on the tailnet plain-http origin, Copy ID copies through the copy command', async ({ page, host }) => {
+test('Without the Clipboard API, as on the tailnet plain-http origin, Copy thread ID copies through the copy command', async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', thread: 'thread-7f3a' })
   await host.pass()
   await page.addInitScript(() => {
@@ -858,8 +861,9 @@ test('Without the Clipboard API, as on the tailnet plain-http origin, Copy ID co
   })
   await open(page, host, '#/needs-you?thread=work-1')
   const pane = page.getByRole('complementary', { name: /Thread/ })
-  await pane.getByRole('button', { name: 'Copy ID' }).click()
-  await expect(pane.getByRole('button', { name: 'Copied' })).toBeVisible()
+  await pane.getByRole('button', { name: 'Thread actions' }).click()
+  await page.getByRole('menuitem', { name: 'Copy thread ID' }).click()
+  await expect(pane.getByRole('status')).toHaveText('Copied the thread ID')
   expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe('thread-7f3a')
 })
 
@@ -1033,8 +1037,9 @@ test('Yes sends one answer on a double tap, then focus advances; No sends down a
 
   await page.getByRole('button', { name: 'No', exact: true }).click()
   const summary = page.locator('.answered summary')
-  // The two this test answered, and the seed's four: a message and the work items on desktop, laptop, and server.
-  await expect(summary).toHaveText('You answered 6 · waiting for the agents')
+  // The two this test answered, and the seed's six: a message, the work items on desktop, laptop, and
+  // server, and the two in #global whose replies predate the release.
+  await expect(summary).toHaveText('You answered 8 · waiting for the agents')
   await expect(summary).toBeFocused()
   expect(host.writes).toHaveLength(2)
   expect(JSON.parse(host.writes[1]!)).toMatchObject({ kind: 'react', root: 'seed-work-2', re: 'seed-ask-2', react: 'down' })
@@ -1324,15 +1329,15 @@ test.describe('with a coordinator', () => {
     await expect(line).toHaveText('Sent to the coordinator')
   })
 
-  test('A reply in a work thread gets no delivery line, since one from before the bridge was on is never sent', async ({ page, host }) => {
+  test('A reply in a work thread whose root names no thread, waiting for the coordinator, reads Saved to the board', async ({ page, host }) => {
     await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
     await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
     await host.pass()
     await open(page, host, '#/global?tab=work&thread=work-1')
-    await composer(page, 'Answer laptop-claude').fill('Use port 4101.')
-    await composer(page, 'Answer laptop-claude').press('Enter')
+    await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+    await composer(page, 'Answer laptop · Claude Code').press('Enter')
     await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
-    await expect(page.locator('.thread-pane .delivery')).toHaveCount(0)
+    await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved to the board')
   })
 })
 
@@ -1341,12 +1346,12 @@ test.describe('delivery lines with a coordinator', () => {
 
   test('A message from before the bridge was on never reads as not delivered, however old', async ({ page, host }) => {
     await page.clock.install()
-    // Written before the bridge's first run: first enable leaves it unsent, and it has no record.
-    await open(page, host, '#/global?tab=messages')
-    await messageCoordinator(page, host, 'Written before the bridge.')
-    await host.pass()
+    // The seed's message an earlier app saved before the bridge was on: first enable leaves it unsent,
+    // and it has no record. One the UI route takes now goes, even before the bridge's first run.
+    await host.seed()
+    await open(page, host, '#/repo/example/devchat?tab=messages')
     await page.clock.runFor(11 * 60_000)
-    await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText('Saved to the board')
+    await expect(rows(page, 'Open messages in #devchat').filter({ hasText: 'Draft the release notes for 0.3.' }).locator('.delivery')).toHaveText('Saved to the board')
   })
 
   test('A forwarded answer in a work thread reads Sent to the coordinator, and the thread still waits for the agent', async ({ page, host }) => {
@@ -1355,8 +1360,10 @@ test.describe('delivery lines with a coordinator', () => {
     await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
     await host.pass()
     await open(page, host, '#/global?tab=work&thread=work-1')
-    await composer(page, 'Answer laptop-claude').fill('Use port 4101.')
-    await composer(page, 'Answer laptop-claude').press('Enter')
+    await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+    await composer(page, 'Answer laptop · Claude Code').press('Enter')
+    // The pass must come after the write is on the board.
+    await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
     await host.pass()
     await page.reload()
     const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' })
@@ -1924,6 +1931,19 @@ test('On the desktop there is no bottom bar, and the sidebar and the composer ke
   expect(await bottomOf(page.locator('.view-foot'))).toBe(800)
 })
 
+test('The UI shows no Guidance: no link in the sidebar or the phone drawer, and the old #/guidance link opens Needs you', async ({ page, host }) => {
+  await host.seed()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await open(page, host, '#/guidance')
+  await expect(page.getByRole('heading', { level: 1, name: 'Needs you' })).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'devchat' }).getByRole('link', { name: 'Guidance' })).toHaveCount(0)
+  await page.setViewportSize(phone)
+  await page.getByRole('button', { name: 'Channels', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'devchat' })
+  await expect(drawer.getByRole('link', { name: 'Needs you' })).toBeVisible()
+  await expect(drawer.getByText('Guidance')).toHaveCount(0)
+})
+
 for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: '?tab=work', label: 'New work item in #global' }]) {
   test(`On a phone the ${label} composer sits at the screen's foot above the bottom bar, which hides while it has focus @composer`, async ({ page, host }) => {
     await page.setViewportSize(phone)
@@ -2158,365 +2178,6 @@ test.describe('the T3 connection notice, mode denied', () => {
   })
 })
 
-// The Guidance tab (D3.2), over the seed's guidance records.
-
-/** The live guidance roots in a channel, by their text. */
-async function guidance(host: UiHost, channel: string) {
-  const { threads } = await host.owner.threads({ channel, limit: 100 })
-  return new Map(threads.map(({ message }) => message).filter((message) => !message.deleted && message.re === null).map((message) => [message.text, message.labels]))
-}
-const guideList = (page: Page, name = 'Guidance in Global') => page.getByRole('list', { name, exact: true }).locator(':scope > li')
-const guideItem = (page: Page, text: string) => page.locator('.guide-record').filter({ has: page.getByText(text, { exact: true }) })
-
-test('Guidance opens from the sidebar and from the phone drawer; its picker lists Global and allowlisted repos only; an empty one says so', async ({ page, host }) => {
-  await host.seedGuidance()
-  await page.setViewportSize({ width: 1280, height: 800 })
-  await open(page, host, '#/needs-you')
-  await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Guidance' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Guidance' })).toBeVisible()
-  await expect(guideList(page)).toHaveCount(4)
-  // Pinned first, then newest first; retired records below, replaced ones folded away.
-  await expect(guideList(page).first()).toContainText('Run the full test suite before you open a pull request.')
-  await expect(guideList(page, 'Retired guidance in Global')).toHaveCount(2)
-  await expect(page.getByRole('list', { name: 'Replaced guidance in Global' })).toBeHidden()
-  await page.getByText('Replaced by an edit · 1').click()
-  await expect(guideList(page, 'Replaced guidance in Global')).toContainText('Keep pull request descriptions under ten lines.')
-  const picker = page.getByRole('combobox', { name: 'Scope' })
-  await expect(picker.locator('option')).toHaveText(['Global', 'example/annoterm', 'example/devchat'])
-  await picker.selectOption('guide/gh/example/devchat')
-  await expect(page).toHaveURL(/#\/guidance\?channel=guide%2Fgh%2Fexample%2Fdevchat$/)
-  await expect(guideList(page, 'Guidance in example/devchat')).toHaveCount(2)
-  await picker.selectOption('guide/gh/example/annoterm')
-  await expect(page.getByText('No guidance in example/annoterm yet.')).toBeVisible()
-  // On a phone the drawer holds Guidance beside Needs you; the bottom bar keeps its three items.
-  await page.setViewportSize({ width: 375, height: 812 })
-  await open(page, host, '#/needs-you')
-  await expect(page.getByRole('navigation', { name: 'Switch view' }).locator(':scope > *')).toHaveCount(3)
-  await page.getByRole('button', { name: 'Channels', exact: true }).click()
-  await page.getByRole('dialog', { name: 'devchat' }).getByRole('link', { name: 'Guidance' }).click()
-  await expect(page.getByRole('dialog', { name: 'devchat' })).toBeHidden()
-  await expect(page.locator('.appbar h1')).toHaveText('Guidance')
-  await expect(guideList(page)).toHaveCount(4)
-})
-
-test('Edit saves the edited text as a new explicit record and keeps the old one as replaced; the 400 limit and [confirmed] keep Save off', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const old = 'Write the commit subject in the imperative mood.'
-  const next = 'Write the commit subject in the imperative mood, under 60 characters.'
-  await guideItem(page, old).getByRole('button', { name: 'Edit' }).click()
-  const field = page.getByRole('textbox', { name: 'Edit guidance' })
-  await expect(field).toBeFocused()
-  await expect(field).toHaveValue(old)
-  await expect(page.getByText(`${old.length} of 400 characters`)).toBeVisible()
-  const save = page.getByRole('button', { name: 'Save' })
-  await field.fill('a'.repeat(401))
-  await expect(field).toHaveAttribute('aria-invalid', 'true')
-  await expect(page.getByText('401 of 400 characters: shorten it by 1.')).toBeVisible()
-  await expect(page.getByRole('status').filter({ hasText: 'Over the 400-character limit' })).toBeAttached()
-  await expect(save).toBeDisabled()
-  await field.fill(`${next} [confirmed]`)
-  await expect(page.getByText('Guidance can’t hold the marker [confirmed]. Remove it to save.')).toBeVisible()
-  await expect(save).toBeDisabled()
-  const before = host.writes.length
-  await field.fill(next)
-  await save.click()
-  await expect(field).toBeHidden()
-  await expect(guideItem(page, next)).toContainText('Set by you')
-  await expect(page.locator(`#${await guideItem(page, next).locator('.guide-text').getAttribute('id')}`)).toBeFocused()
-  await expect(page.getByRole('status').filter({ hasText: 'Saved the edit as a new record' })).toBeAttached()
-  // The board: a new active explicit record, and the old one superseded by it.
-  const records = await guidance(host, 'guide/global')
-  const written = records.get(next)!
-  expect([written.state, written.origin, written.act]).toEqual(['active', 'explicit', '1'])
-  expect(written.rid).toMatch(/^g-[0-9a-f]{32}$/)
-  expect([records.get(old)!.state, records.get(old)!['superseded-by']]).toEqual(['superseded', written.rid])
-  // One write, which carried no label, `by`, or marker.
-  const sent = host.writes.slice(before).map((body) => JSON.parse(body) as Record<string, unknown>)
-  expect(sent).toHaveLength(1)
-  expect(Object.keys(sent[0]!).sort()).toEqual(['act', 'channel', 'kind', 'rid', 'target', 'text'])
-  await page.getByText('Replaced by an edit · 2').click()
-  await expect(guideList(page, 'Replaced guidance in Global').filter({ hasText: old })).toContainText('Replaced')
-})
-
-test('Retire moves a record to Retired and Undo restores it; Pin and Unpin keep act; each write is the board’s', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const text = 'Write the commit subject in the imperative mood.'
-  await guideItem(page, text).getByRole('button', { name: 'Pin' }).click()
-  await expect(guideItem(page, text).getByText('Pinned')).toBeVisible()
-  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ pin: '1', act: '1', state: 'active' })
-  await guideItem(page, text).getByRole('button', { name: 'Unpin' }).click()
-  await expect(guideItem(page, text).getByRole('button', { name: 'Pin' })).toBeVisible()
-  expect((await guidance(host, 'guide/global')).get(text)?.pin).toBeUndefined()
-  await guideItem(page, text).getByRole('button', { name: 'Retire' }).click()
-  await expect(guideList(page, 'Retired guidance in Global').filter({ hasText: text })).toContainText('Retired')
-  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ state: 'withdrawn', act: '2' })
-  await guideItem(page, text).getByRole('button', { name: 'Undo' }).click()
-  await expect(guideList(page).filter({ hasText: text })).toBeVisible()
-  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ state: 'active', act: '3' })
-})
-
-test('A write the board finds stale reloads the record and says so; an open edit keeps its draft', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const text = 'Write the commit subject in the imperative mood.'
-  await expect(guideItem(page, text)).toBeVisible()
-  // Every read of the page's first load has finished, so the records stay as read until a write.
-  await page.waitForLoadState('networkidle')
-  // Another device retires the record and restores it, after the page read it at act 1.
-  const id = (await host.owner.threads({ channel: 'guide/global', text, limit: 5 })).threads[0]!.message.id
-  await host.owner.label(id, { set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } })
-  await host.owner.label(id, { set: { state: 'active', act: '3' }, if: { state: 'withdrawn', act: '2' } })
-  await guideItem(page, text).getByRole('button', { name: 'Retire' }).click()
-  await expect(guideItem(page, text).locator('.alert')).toHaveText('Not saved: this guidance changed since it loaded. It now shows the current version.')
-  expect((await guidance(host, 'guide/global')).get(text)).toMatchObject({ state: 'active', act: '3' })
-  // Now at act 3, the same Retire goes through.
-  await guideItem(page, text).getByRole('button', { name: 'Retire' }).click()
-  await expect(guideList(page, 'Retired guidance in Global').filter({ hasText: text })).toBeVisible()
-  // An edit begun before another write: Save is refused, the draft stays, and the record shows its new state.
-  const other = 'Run the full test suite before you open a pull request.'
-  await guideItem(page, other).getByRole('button', { name: 'Edit' }).click()
-  await page.getByRole('textbox', { name: 'Edit guidance' }).fill('Run the whole test suite before every pull request.')
-  const otherId = (await host.owner.threads({ channel: 'guide/global', text: other, limit: 5 })).threads[0]!.message.id
-  await host.owner.label(otherId, { set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } })
-  await page.getByRole('button', { name: 'Save' }).click()
-  await expect(guideItem(page, other).locator('.alert')).toContainText('Not saved: this guidance changed since it loaded.')
-  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toHaveValue('Run the whole test suite before every pull request.')
-  await expect(guideItem(page, other).getByText('Retired', { exact: true })).toBeVisible()
-  expect([...(await guidance(host, 'guide/global')).keys()]).not.toContain('Run the whole test suite before every pull request.')
-})
-
-test('A failed guidance read shows why; a link to a channel devchat does not list offers Global', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance?channel=guide/gh/other/tools')
-  await expect(page.getByRole('alert')).toContainText("devchat doesn't list this guidance channel")
-  await page.getByRole('link', { name: 'Show Global guidance' }).click()
-  await expect(guideList(page)).toHaveCount(4)
-  await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"board unreachable"}' }))
-  await open(page, host, '#/guidance?channel=guide/gh/example/devchat')
-  await expect(page.getByRole('alert')).toContainText('devchat refused a read (500): board unreachable')
-})
-
-test('Guidance on a board with none yet says so', async ({ page, host }) => {
-  await open(page, host, '#/guidance')
-  await expect(page.getByText('No guidance in Global yet.')).toBeVisible()
-  await expect(page.getByRole('combobox', { name: 'Scope' }).locator('option')).toHaveText(['Global'])
-})
-
-test('A stale answer that carries the replacement record leaves the draft on the edited record’s act', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const text = 'Write the commit subject in the imperative mood.'
-  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
-  await page.getByRole('textbox', { name: 'Edit guidance' }).fill('Write the commit subject in the imperative mood, briefly.')
-  // The first save meets a replacement another writer changed: the answer carries that record, at act 7.
-  let first = true
-  await page.route('**/api/ui/posts', async (route) => {
-    if (!first) return route.continue()
-    first = false
-    const body = { error: 'changed', refused: 'stale', record: { id: '99', channel: 'guide/global', text: 'Another record.', labels: { rid: 'g-77777777777777777777777777777777', state: 'active', act: '7', subject: 'commit-messages', origin: 'explicit', created: '2026-12-01' }, createdAt: '2026-12-01T00:00:00.000Z' } }
-    await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify(body) })
-  })
-  await page.getByRole('button', { name: 'Save' }).click()
-  await expect(guideItem(page, text).locator('.alert')).toContainText('changed since it loaded')
-  // Saved again, the edit still holds on the edited record's act 1, and goes through.
-  const before = host.writes.length
-  await page.getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
-  expect((JSON.parse(host.writes[before]!) as { act: string | null }).act).toBe('1')
-})
-
-test('While Save is in flight the edit field is read-only, so a keystroke then cannot be lost', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const text = 'Write the commit subject in the imperative mood.'
-  const draft = 'Write the commit subject in the imperative mood, briefly.'
-  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
-  const field = page.getByRole('textbox', { name: 'Edit guidance' })
-  await field.fill(draft)
-  let release = () => {}
-  const held = new Promise<void>((done) => { release = done })
-  await page.route('**/api/ui/posts', async (route) => {
-    await held
-    await route.continue()
-  })
-  await page.getByRole('button', { name: 'Save' }).click()
-  await expect(field).toHaveAttribute('readonly', '')
-  await field.press('End')
-  await page.keyboard.type(' More.')
-  await expect(field).toHaveValue(draft)
-  release()
-  await expect(field).toBeHidden()
-  expect([...(await guidance(host, 'guide/global')).keys()]).toContain(draft)
-})
-
-test('While a Guidance save is in flight every other action waits, so its answer cannot close a draft opened since', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const text = 'Write the commit subject in the imperative mood.'
-  const other = guideItem(page, 'Run the full test suite before you open a pull request.')
-  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
-  await page.getByRole('textbox', { name: 'Edit guidance' }).fill('Write the commit subject in the imperative mood, briefly.')
-  let release = () => {}
-  const held = new Promise<void>((done) => { release = done })
-  await page.route('**/api/ui/posts', async (route) => {
-    await held
-    await route.continue()
-  })
-  await page.getByRole('button', { name: 'Save' }).click()
-  for (const name of ['Edit', 'Retire', 'Unpin']) await expect(other.getByRole('button', { name })).toBeDisabled()
-  await expect(guideItem(page, 'Ask before running a database migration.').getByRole('button', { name: 'Undo' })).toBeDisabled()
-  release()
-  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
-  // Once the save answers, the other record's actions come back, and a draft opened there stays open.
-  await other.getByRole('button', { name: 'Edit' }).click()
-  await expect(other.getByRole('textbox', { name: 'Edit guidance' })).toHaveValue('Run the full test suite before you open a pull request.')
-})
-
-test('While a Guidance save is in flight, Cancel and Escape wait, so a save that fails keeps its draft', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
-  await edited.getByRole('button', { name: 'Edit' }).click()
-  const draft = 'Use an imperative verb in the commit subject.'
-  const field = edited.getByRole('textbox', { name: 'Edit guidance' })
-  await field.fill(draft)
-  let fail = () => {}
-  const held = new Promise<void>((done) => { fail = done })
-  await page.route('**/api/ui/posts', async (route) => {
-    await held
-    await route.abort()
-  })
-  await edited.getByRole('button', { name: 'Save' }).click()
-  await expect(edited.getByRole('button', { name: 'Cancel' })).toBeDisabled()
-  await field.press('Escape')
-  await expect(field).toBeVisible()
-  fail()
-  await expect(edited.getByRole('status').filter({ hasText: "Not saved: devchat can't be reached." })).toBeVisible()
-  await expect(field).toHaveValue(draft)
-  await expect(edited.getByRole('button', { name: 'Cancel' })).toBeEnabled()
-})
-
-test('A Guidance save that never answers times out: the actions come back, and Save again sends the same request ID', async ({ page, host }) => {
-  await host.seedGuidance()
-  await page.clock.install()
-  await open(page, host, '#/guidance')
-  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
-  const other = guideItem(page, 'Run the full test suite before you open a pull request.')
-  await edited.getByRole('button', { name: 'Edit' }).click()
-  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill('Use an imperative verb in the commit subject.')
-  let end = () => {}
-  const never = new Promise<void>((done) => { end = done })
-  await page.route('**/api/ui/posts', async (route) => {
-    await never
-    await route.abort()
-  }, { times: 1 })
-  const first = page.waitForRequest('**/api/ui/posts')
-  await edited.getByRole('button', { name: 'Save' }).click()
-  const sent = (await first).postDataJSON() as { rid: string }
-  await expect(other.getByRole('button', { name: 'Edit' })).toBeDisabled()
-  await page.clock.runFor(30_000)
-  await expect(edited.getByRole('status').filter({ hasText: "Not saved: devchat didn't answer in time." })).toBeVisible()
-  await expect(other.getByRole('button', { name: 'Edit' })).toBeEnabled()
-  const again = page.waitForRequest('**/api/ui/posts')
-  await edited.getByRole('button', { name: 'Save' }).click()
-  expect(((await again).postDataJSON() as { rid: string }).rid).toBe(sent.rid)
-  await expect(edited.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
-  end()
-})
-
-test('An edit that saved only in part says so, closes its editor, shows both records, and keeps the draft to copy', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const text = 'Write the commit subject in the imperative mood.'
-  const draft = 'Use an imperative verb in the commit subject.'
-  const edited = guideItem(page, text)
-  await edited.getByRole('button', { name: 'Edit' }).click()
-  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill(draft)
-  // The edit lands; another device retires its replacement before the app's read, which answers incomplete.
-  await page.route('**/api/ui/posts', async (route) => {
-    const landed = await route.fetch()
-    const { record } = await landed.json() as { record: { id: string; labels: Record<string, string> } }
-    const act = Number(record.labels.act)
-    await host.owner.label(record.id, { set: { state: 'withdrawn', act: String(act + 1) }, if: { state: 'active', act: String(act) } })
-    const now = (await host.owner.threads({ channel: 'guide/global', text, limit: 5 })).threads[0]!.message
-    await route.fulfill({ status: 409, json: { error: 'incomplete', refused: 'incomplete', record: { ...now, createdAt: now.createdAt } } })
-  }, { times: 1 })
-  await edited.getByRole('button', { name: 'Save' }).click()
-  const notice = edited.getByRole('status').filter({ hasText: 'Saved only in part: check both records below.' })
-  await expect(notice).toBeVisible()
-  await expect(notice).toContainText(`Your edit: “${draft}”`)
-  await expect(page.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
-  // Both records show as they are: the edited one under Replaced, opened for its notice; the replacement under Retired.
-  await expect(edited.getByText('Replaced', { exact: true })).toBeVisible()
-  await expect(guideItem(page, draft).getByText('Retired', { exact: true })).toBeVisible()
-})
-
-test('While a Guidance save is in flight, a script submitting the form sends no second request', async ({ page, host }) => {
-  await host.seedGuidance()
-  await open(page, host, '#/guidance')
-  const edited = guideItem(page, 'Write the commit subject in the imperative mood.')
-  await edited.getByRole('button', { name: 'Edit' }).click()
-  await edited.getByRole('textbox', { name: 'Edit guidance' }).fill('Use an imperative verb in the commit subject.')
-  const sent: string[] = []
-  let release = () => {}
-  const held = new Promise<void>((done) => { release = done })
-  await page.route('**/api/ui/posts', async (route) => {
-    sent.push((route.request().postDataJSON() as { rid: string }).rid)
-    await held
-    await route.continue()
-  })
-  await edited.getByRole('button', { name: 'Save' }).click()
-  await expect.poll(() => sent.length).toBe(1)
-  await edited.locator('form.guide-edit').evaluate((form: HTMLFormElement) => form.requestSubmit())
-  // Give a second request time to reach the route before the first one answers.
-  await page.waitForTimeout(300)
-  release()
-  await expect(edited.getByRole('textbox', { name: 'Edit guidance' })).toBeHidden()
-  expect(sent).toHaveLength(1)
-})
-
-test('A Guidance read that fails alone says so, and keeps the records it already showed', async ({ page, host }) => {
-  await host.seedGuidance()
-  await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))
-  await open(page, host, '#/guidance')
-  await expect(page.getByRole('alert')).toContainText("devchat can't be reached")
-  await expect(page.getByText('Loading…')).toBeHidden()
-  await page.unroute('**/api/ui/guide*')
-  await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  await expect(guideList(page)).toHaveCount(4)
-  await expect(page.getByRole('alert')).toBeHidden()
-  await page.route('**/api/ui/guide*', (route) => route.fulfill({ status: 502 }))
-  await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  await expect(page.getByRole('alert')).toContainText("devchat can't be reached")
-  await expect(guideList(page)).toHaveCount(4)
-})
-
-test('The scope picker fills the phone toolbar, and a record’s alert is as wide as its edit field', async ({ page, host }) => {
-  await host.seedGuidance()
-  await page.setViewportSize({ width: 375, height: 812 })
-  await open(page, host, '#/guidance?channel=guide/gh/example/annoterm')
-  const picker = page.getByRole('combobox', { name: 'Scope' })
-  const toolbar = (await page.locator('.toolbar').boundingBox())!
-  const select = (await picker.boundingBox())!
-  // The select runs to the toolbar's end padding (16px), past its own content.
-  expect(toolbar.x + toolbar.width - (select.x + select.width)).toBeLessThanOrEqual(17)
-  await page.setViewportSize({ width: 1280, height: 800 })
-  await open(page, host, '#/guidance')
-  await page.waitForLoadState('networkidle')
-  const text = 'Write the commit subject in the imperative mood.'
-  await guideItem(page, text).getByRole('button', { name: 'Edit' }).click()
-  const id = (await host.owner.threads({ channel: 'guide/global', text, limit: 5 })).threads[0]!.message.id
-  await host.owner.label(id, { set: { state: 'withdrawn', act: '2' }, if: { state: 'active', act: '1' } })
-  await host.owner.label(id, { set: { state: 'active', act: '3' }, if: { state: 'withdrawn', act: '2' } })
-  await page.getByRole('button', { name: 'Save' }).click()
-  const alert = guideItem(page, text).locator('.alert')
-  await expect(alert).toBeVisible()
-  const field = page.getByRole('textbox', { name: 'Edit guidance' })
-  expect((await alert.boundingBox())!.width).toBeCloseTo((await field.boundingBox())!.width, 0)
-})
-
 test('Each todo and work row shows its origin on a muted second line, and the thread pane shows it too', async ({ page, host }) => {
   await host.seed()
   const origin = (list: string) => rows(page, list).locator('.row-origin')
@@ -2535,7 +2196,20 @@ test('Each todo and work row shows its origin on a muted second line, and the th
     const heights = await rows(page, 'Open work items in #devchat').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height))
     expect(heights.filter((height) => !Number.isInteger(height)), `row heights at ${width}px: ${heights.join(', ')}`).toEqual([])
     await open(page, host, '#/repo/example/devchat?tab=todos')
-    await expect(origin('Open todos in #devchat')).toHaveText(['laptop', 'laptop · Claude Code', 'You · devchat'])
+    await expect(origin('Open todos in #devchat')).toHaveText(['laptop', 'laptop · Claude Code', 'desktop · Claude Code', 'You · devchat'])
+    // A long todo wraps to three lines and is cut there; its link keeps the whole text as its name.
+    const longTodo = rows(page, 'Open todos in #devchat').filter({ hasText: 'Move the 7 old board exports' }).getByRole('link')
+    const lines = await longTodo.evaluate((element) => {
+      // A clamped box reports no overflow, so an unclamped copy at the same width shows what was cut.
+      const whole = element.cloneNode(true) as HTMLElement
+      Object.assign(whole.style, { position: 'absolute', visibility: 'hidden', display: 'block', webkitLineClamp: 'none', width: `${element.clientWidth}px` })
+      element.after(whole)
+      const full = whole.clientHeight
+      whole.remove()
+      return { shown: element.clientHeight / parseFloat(getComputedStyle(element).lineHeight), cut: full > element.clientHeight }
+    })
+    expect(lines).toEqual({ shown: 3, cut: true })
+    await expect(longTodo).toHaveAccessibleName(/Then update the export log\.$/)
     await open(page, host, '#/global?tab=todos')
     await expect(origin('Open todos in #global')).toHaveText(['Origin not recorded'])
     // A long machine name ends in an ellipsis inside the row, never wider than the page.
@@ -2545,8 +2219,14 @@ test('Each todo and work row shows its origin on a muted second line, and the th
     expect(await long.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(width === 375)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   }
+  // In the pane the root reads as written by its origin, in the body face, with no second machine line.
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
-  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · thread 4b9e2c17')
+  const author = page.getByRole('list', { name: 'Thread root' }).locator('.author')
+  await expect(author).toHaveText('desktop · Codex · thread 4b9e2c17')
+  expect(await author.evaluate((element) => getComputedStyle(element).fontFamily)).not.toMatch(/Mono/)
+  await expect(page.getByRole('list', { name: 'Thread root' }).locator('.msg-links')).toHaveCount(0)
+  // A reply by an agent reads as its machine and harness, not its profile handle.
+  await expect(page.getByRole('list', { name: 'Replies' }).locator('.author').first()).toHaveText('desktop · Codex')
 })
 
 test.describe('with T3 connected', () => {
@@ -2578,7 +2258,69 @@ test.describe('with T3 connected', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     }
     await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
-    await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · Docs preview deploys for pull requests')
+    await expect(page.getByRole('list', { name: 'Thread root' }).locator('.author')).toHaveText('desktop · Codex · Docs preview deploys for pull requests')
+  })
+})
+
+test.describe('with T3 connected and no coordinator, as the hub runs', () => {
+  test.use({ hostOptions: { t3: 'connected', coordinator: false } })
+
+  test('A reply under a root with no thread reads Saved. No thread to deliver to., as the bridge reports it', async ({ page, host }) => {
+    await host.seed()
+    await open(page, host, '#/global?tab=work&thread=seed-work-42')
+    await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use the old drive for now.' }).locator('.delivery'))
+      .toHaveText('Saved. No thread to deliver to.')
+  })
+})
+
+test('With T3 off, a reply under a root with no thread reads Saved. No thread to deliver to.', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+  await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+  await host.pass()
+  await open(page, host, '#/global?tab=work&thread=work-1')
+  await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
+  await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
+  await page.reload()
+  await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved. No thread to deliver to.')
+})
+
+test('With T3 off, a reply under a root with no thread reads Saved to the board until the T3 status says off', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+  await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+  await host.pass()
+  await open(page, host, '#/global?tab=work&thread=work-1')
+  await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
+  await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
+  // The thread opens on its own read; the T3 status answers only once released.
+  let release = () => {}
+  const released = new Promise<void>((done) => { release = done })
+  await page.route('**/api/ui/t3', async (route) => {
+    await released
+    await route.continue()
+  })
+  await page.reload()
+  const delivery = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' }).locator('.delivery')
+  await expect(delivery).toHaveText('Saved to the board')
+  release()
+  await expect(delivery).toHaveText('Saved. No thread to deliver to.')
+})
+
+test.describe('with a coordinator set but T3 not connected', () => {
+  test.use({ hostOptions: { t3: 'not-connected' } })
+
+  test('A reply under a root with no thread waits for the coordinator: it reads Saved to the board, never No thread to deliver to.', async ({ page, host }) => {
+    await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+    await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+    await host.pass()
+    await open(page, host, '#/global?tab=work&thread=work-1')
+    await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+    await composer(page, 'Answer laptop · Claude Code').press('Enter')
+    await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
+    await host.pass()
+    await page.reload()
+    await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved to the board')
   })
 })
 
@@ -2609,6 +2351,80 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await page.reload()
     await expect(answer('And label it.')).toHaveText('Sending to Rotate the nightly backup on server…')
     await expect(answer('Yes, keep it for a month.')).toHaveText('Waiting: server is offline')
+  })
+
+  test('Every user reply shows a state line: one from before this release under a root without env is not sent, a later one goes through the machine map, and one under a root with no thread is saved', async ({ page, host }) => {
+    await host.seed()
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    await open(page, host, '#/global?tab=work&thread=seed-work-41')
+    // The root has machine and thread but no env; the app took its title through the machine map.
+    await expect(page.getByRole('list', { name: 'Thread root' }).locator('.author')).toHaveText('Desktop · Claude Code · Restore the board backup to the old drive')
+    // The agent's profile spells the machine desktop; the thread names it one way, as its root does.
+    await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Did the restore finish?' }).locator('.author'))
+      .toHaveText('Desktop · Claude Code')
+    await expect(page.getByRole('textbox', { name: /Desktop · Claude Code$/ })).toBeVisible()
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+    await expect(answer('Sending it again: check the counts next.')).toHaveText('Delivered to Restore the board backup to the old drive on Desktop')
+    expect(host.t3?.messages('6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61').map(({ text }) => text.split('\n', 1)[0]))
+      .toEqual(['[devchat delivery] id=ui-00000000-0000-4000-8000-000000000043'])
+    // With a coordinator set, the bridge would send a reply under a root with no thread to it; this
+    // one is from before the bridge was on, so it is only saved.
+    await open(page, host, '#/global?tab=work&thread=seed-work-42')
+    await expect(answer('Use the old drive for now.')).toHaveText('Saved to the board')
+    // No user reply in the seed's work threads shows a blank state line.
+    for (const thread of ['seed-work-3', 'seed-work-4', 'seed-work-21', 'seed-work-33']) {
+      await open(page, host, `#/repo/example/devchat?tab=work&thread=${thread}`)
+      const mine = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { has: page.locator('.author', { hasText: /^You$/ }) })
+      await expect(mine.first()).toBeVisible()
+      for (const reply of await mine.all()) await expect(reply.locator('.delivery')).not.toHaveText('')
+    }
+  })
+
+  test('The pane asks about every reply it shows: an unsent reply keeps its line under 50 newer replies the bridge has not sent', async ({ page, host }) => {
+    await host.seed()
+    await open(page, host, '#/global?tab=work&thread=seed-work-41')
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+    // 50 newer replies through the UI route, with no pass after them, so none is forwarded yet.
+    await page.evaluate(async () => {
+      for (let n = 0; n < 50; n++) {
+        const rid = `ui-00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`
+        const response = await fetch('/api/ui/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'answer', rid, root: 'seed-work-41', text: `Follow-up ${n}.` }) })
+        if (!response.ok) throw new Error(`write ${n}: ${response.status}`)
+      }
+    })
+    await page.reload()
+    await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Follow-up 49.' })).toBeVisible()
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+  })
+
+  test('A failed deliveries read of one batch keeps that batch\'s lines, and the batches read meanwhile still update', async ({ page, host }) => {
+    await host.seed()
+    await open(page, host, '#/global?tab=work&thread=seed-work-41')
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    const unsent = 'ui-00000000-0000-4000-8000-000000000041'
+    // 50 newer replies with no pass after them: the oldest reply goes in a second read of its own.
+    await page.evaluate(async () => {
+      for (let n = 0; n < 50; n++) {
+        const rid = `ui-00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`
+        const response = await fetch('/api/ui/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'answer', rid, root: 'seed-work-41', text: `Follow-up ${n}.` }) })
+        if (!response.ok) throw new Error(`write ${n}: ${response.status}`)
+      }
+    })
+    await page.reload()
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+    await expect(answer('Follow-up 49.')).not.toHaveText('Waiting for T3 to confirm')
+    // The read with the old reply fails; the other answers that every reply it asks about is sent.
+    await page.route('**/api/ui/deliveries?*', (route) => {
+      const rids = new URL(route.request().url()).searchParams.getAll('rid')
+      if (rids.includes(unsent)) return route.fulfill({ status: 500, json: { error: 'the board did not answer' } })
+      return route.fulfill({ json: { deliveries: Object.fromEntries(rids.map((rid) => [rid, 'confirming'])), resends: {} } })
+    })
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(answer('Follow-up 49.')).toHaveText('Waiting for T3 to confirm')
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
   })
 
   test('Once delivered, an answer says what came of the thread\'s turn: waiting for it, answered with the mirrored final message, ended, or no answer yet', async ({ page, host }) => {
@@ -2643,8 +2459,8 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await host.pass()
     const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Yes, wait for it.' }).locator('.delivery')
     await open(page, host, '#/repo/example/devchat?tab=work&thread=work-x')
-    await composer(page, 'Answer desktop-codex').fill('Yes, wait for it.')
-    await composer(page, 'Answer desktop-codex').press('Enter')
+    await composer(page, 'Answer desktop · Codex').fill('Yes, wait for it.')
+    await composer(page, 'Answer desktop · Codex').press('Enter')
     await expect(answer).toHaveText(/^Sending to/)
     await host.pass()
     await page.reload()
@@ -2680,6 +2496,10 @@ test('An origin line shows whichever parts a root has, as plain text, and cuts a
   await expect.soft(origin('No origin.')).toHaveText('Origin not recorded')
   await expect.soft(origin('Unknown harness.')).toHaveText('laptop · thread 0d6a71fb')
   await open(page, host, '#/global?tab=work&thread=origin-odd')
-  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('<svg onload=x> · thread 1234567😀')
-  await expect(page.locator('#thread-pane .thread-origin *')).toHaveCount(0)
+  const author = page.getByRole('list', { name: 'Thread root' }).locator('.author')
+  await expect(author).toHaveText('<svg onload=x> · thread 1234567😀')
+  await expect(author.locator('*')).toHaveCount(0)
+  // A root with some origin parts but no machine reads as its origin in the pane too, not its profile.
+  await open(page, host, '#/global?tab=work&thread=origin-partial')
+  await expect(author).toHaveText('Codex · thread 0d6a71fb')
 })

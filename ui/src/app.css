@@ -43,6 +43,8 @@
 .navigation { display: flex; flex-direction: column; gap: var(--space-4); }
 .sidebar { min-height: 0; overflow: auto; padding: var(--space-3); border-right: 1px solid var(--color-border-subtle); background: var(--color-surface); }
 .app-name { padding: var(--space-1) var(--space-2); font-weight: var(--weight-semibold); }
+/* Send work: the sidebar's one primary action, the full width of the column, above search. */
+.sidebar-send { width: 100%; }
 .navigation .navlist { width: auto; }
 .navigation .navlist a { gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
 .navigation .navlist .count { margin-left: auto; color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
@@ -61,68 +63,46 @@ main:focus { outline: none; }
    has one, without the time. */
 @media (max-width: 800px) { .rows .row-meta:has(> .row-time-sep) > :is(.row-time-sep, time) { display: none; } }
 .view-foot { padding: 0 var(--space-6) var(--space-4); }
-/* A todo or work row's origin (its machine, harness, and thread): a muted second line under the
-   text, cut short with an ellipsis like the text, so a long machine name never widens the row. The
+/* A todo or work row: its text wraps to at most three lines (the catalogue's `.row-text.wrap`, at three
+   lines here, since one line cut most items to a fragment), then a muted origin line (its machine,
+   harness, and thread), cut short with an ellipsis so a long machine name never widens the row. The
    link stays the row's direct child, as the list row's focus ring and stretched target need; a grid
-   puts the origin under it, with the mark and the metadata centred across both lines. */
-/* Each line's track is its line height rounded up to a whole pixel (21px and 20px at the default
-   tokens), so a row is a whole number of pixels tall in every engine. A fractional row (47.98px)
-   made a long list's scroll extent fractional, which WebKit rounds, so its last row could not
-   scroll its final half pixel clear of a phone's pinned composer. The first declaration is the
-   fallback where round() is not supported. */
+   puts the origin under it. */
+/* Each line is a whole number of pixels tall (21px and 20px at the default tokens), so a row is too in
+   every engine: a fractional row made a long list's scroll extent fractional, which WebKit rounds, so
+   its last row could not scroll its final half pixel clear of a phone's pinned composer. The first
+   declaration of each pair is the fallback where round() is not supported. */
+.rows .row-text.wrap { -webkit-line-clamp: 3; line-clamp: 3; line-height: var(--leading); line-height: round(up, 1lh, 1px); }
 .rows > li:has(> .row-origin) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3);
-  grid-template-rows: 1lh auto;
-  grid-template-rows: round(up, 1lh, 1px) round(up, calc(var(--text-xs) * var(--leading)), 1px);
+  grid-template-rows: auto auto;
+  grid-template-rows: auto round(up, calc(var(--text-xs) * var(--leading)), 1px);
 }
 .rows > li:has(> .row-check):has(> .row-origin) { grid-template-columns: auto minmax(0, 1fr) auto; }
 .rows > li:has(> .row-origin) > .row-check { grid-column: 1; grid-row: 1 / span 2; }
-/* The link's box covers both lines, its text on the first, so it spans the row's content box
-   whatever height a browser gives each line; the origin paints over its lower half. */
-.rows > li:has(> .row-origin) > .row-text { grid-column: -3 / -2; grid-row: 1 / span 2; align-self: stretch; }
+.rows > li:has(> .row-origin) > .row-text { grid-column: -3 / -2; grid-row: 1; }
 .rows > li:has(> .row-origin) > .row-meta { grid-column: -2 / -1; grid-row: 1 / span 2; }
 .rows .row-origin { grid-column: -3 / -2; grid-row: 2; overflow: hidden; color: var(--color-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
-/* On a wide screen the mark and the metadata line up with the text's line; a phone centres them on the row. */
-@media (min-width: 801px) { .rows > li:has(> .row-origin) > :is(.row-check, .row-meta) { grid-row: 1; } }
-/* In the thread a long origin wraps: the pane is where the reader looks for the detail. */
-.thread-origin { overflow-wrap: anywhere; }
+/* On a wide screen the mark and the metadata sit on the text's first line; a phone centres them on the row. */
+@media (min-width: 801px) {
+  .rows > li:has(> .row-origin) > :is(.row-check, .row-meta) { grid-row: 1; align-self: start; }
+  .rows > li:has(> .row-origin) > .row-check { margin-block-start: calc((round(up, 1lh, 1px) - 16px) / 2); }
+  .rows > li:has(> .row-origin) > .row-meta { line-height: round(up, calc(var(--text-sm) * var(--leading)), 1px); }
+}
+/* The thread pane's note on Copy thread ID: one muted line above the thread. */
+.pane-note { margin: 0 var(--space-2) var(--space-3); color: var(--color-muted); font-size: var(--text-sm); }
 /* A message's delivery line (§12): muted like the rest of the links line, with the check once sent. */
 .msg-links .delivery { display: inline-flex; align-items: center; gap: var(--space-1); }
 /* Its Send again and Stop trying sit on the line's baseline, and start flush when the line wraps. */
 .msg-links:has(> [data-slot="button"]) { align-items: baseline; }
 .msg-links > [data-slot="button"][data-variant="text"] { padding-inline: 0; }
 .quiet { padding: var(--space-2); color: var(--color-muted); font-size: var(--text-sm); }
-/* Guidance (D3.2): the scope picker in the toolbar, then each record as a sentence, its state and
-   source on a muted line, and its actions as text buttons that start flush with the text. */
-.guide-picker { display: inline-flex; align-items: center; gap: var(--space-2); margin-inline-start: auto; color: var(--color-muted); font-size: var(--text-sm); }
-.guide-picker .select { position: relative; display: inline-flex; }
-.guide-picker select { width: auto; min-width: 12rem; max-width: 16rem; appearance: none; }
-/* A native select draws no ::after, so its wrapper draws the select trigger's chevron. */
-.guide-picker .select::after { content: ""; position: absolute; right: var(--space-3); top: 50%; width: var(--space-2); height: var(--space-2); border-right: 1.5px solid var(--color-muted); border-bottom: 1.5px solid var(--color-muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
-.guide-records { display: grid; margin: 0; padding: 0; list-style: none; }
-/* One column at the record's measure, so the text, an alert, and the edit field share one width. */
-.guide-record { display: grid; grid-template-columns: minmax(0, var(--measure)); gap: var(--space-1); padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--color-border-subtle); }
-.guide-record:last-child { border-bottom: 0; }
-.guide-text { overflow-wrap: anywhere; }
-/* The alert's own measure is set in its smaller type, so here it takes the record's column instead. */
-.guide-record > .alert { max-width: none; }
-.guide-draft { margin-top: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.guide-text:focus { outline: none; }
-.guide-text:focus-visible { border-radius: var(--radius-inline); outline: var(--focus-width) solid var(--color-focus); outline-offset: 2px; }
-.guide-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.guide-actions { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
-.guide-actions > [data-slot="button"][data-variant="text"] { padding-inline: 0; }
-.guide-edit { display: grid; gap: var(--space-2); }
-.guide-edit .guide-actions { gap: var(--space-2); }
-.guide-heading { margin-top: var(--space-4); padding: 0 var(--space-2); color: var(--color-muted); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 .view-body > .answered { padding-inline: var(--space-2); }
 /* Turn on notifications (§14): one line of text and its button, which wraps below the text when narrow. */
 .push-setting { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2); font-size: var(--text-sm); }
 .push-setting > .field-error { flex-basis: 100%; }
 .push-setting > [data-slot="button"][data-variant="text"] { padding-inline: 0; }
 .alert-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
-.source-thread { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; }
-.source-thread > button { white-space: nowrap; }
 .composer-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); font-size: var(--text-sm); }
 .thread-pane { min-height: 0; max-width: 100%; }
 .thread-pane > .composer { padding-top: var(--space-2); }
@@ -143,6 +123,9 @@ main:focus { outline: none; }
 .tabbar > :is(a, button):focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(var(--focus-width) * -1); }
 .tabbar .count { color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .tabbar-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The bar's Send work: the accent's text colour marks it as the action among the views. */
+.tabbar > .tabbar-send { gap: var(--space-1); color: var(--color-nav-current-text); font-weight: var(--weight-medium); white-space: nowrap; }
+.tabbar > .tabbar-send:disabled { opacity: 0.58; cursor: not-allowed; }
 @media (forced-colors: active) { .tabbar > [aria-current="page"] { border-block-end: 2px solid Highlight; } }
 
 @media (max-width: 800px) {
@@ -165,13 +148,16 @@ main:focus { outline: none; }
   /* A row's link is one line centred in its touch-height row: focus scrolls the whole row clear of the
      footer, not just the link's line. */
   .rows .row-text { scroll-margin-block: calc((var(--control-touch) - 1lh) / 2); }
-  /* With the origin under it, the link's box covers both lines, so the row's padding is the whole margin. */
-  .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1); }
+  /* With the origin under it, focus scrolls the link and the row's padding clear of the footer. */
+  .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1) calc(var(--space-1) + round(up, calc(var(--text-xs) * var(--leading)), 1px)); }
   .tabbar {
     position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1);
     height: var(--tabbar-height); padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
     border-top: 1px solid var(--color-border-subtle); background: var(--color-bg);
   }
+  /* With Send work as a fourth item, each fixed item takes its one-line width and the last channel the rest, cut with an ellipsis. */
+  .tabbar:has(> .tabbar-send) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .tabbar:has(> .tabbar-send) > :is(a, button) { white-space: nowrap; }
   /* While a composer has focus the keyboard is up: the bar steps aside, and the composer rises to the
      visible edge, onto the keyboard, and clear of the home indicator when there is no keyboard. */
   :root:has(.composer:focus-within) {
@@ -182,10 +168,6 @@ main:focus { outline: none; }
   :root:has(.composer:focus-within) .view-foot { padding-bottom: calc(var(--space-2) + var(--foot-safe)); }
   :root:has(.composer:focus-within) .thread-pane > .composer { padding-bottom: calc(var(--space-3) + var(--foot-safe)); }
   .sidebar, .view-heading, .toolbar h1 { display: none; }
-  /* The app bar names the view, so the scope picker leads the toolbar. */
-  .guide-picker { flex: 1; margin-inline-start: 0; }
-  .guide-picker .select { flex: 1; min-width: 0; }
-  .guide-picker select { width: 100%; min-width: 0; max-width: none; }
   .navigation .navlist a { min-height: var(--control-touch); }
   .mobile-search { display: block; margin: var(--space-2) var(--space-4); }
   .view-body { overflow: visible; }
@@ -214,7 +196,7 @@ main:focus { outline: none; }
 .send-work-body > .alert { margin: 0; }
 .send-work .select { position: relative; display: block; width: 100%; }
 .send-work select { appearance: none; }
-/* A native select draws no ::after, so its wrapper draws the select trigger's chevron, as in Guidance. */
+/* A native select draws no ::after, so its wrapper draws the select trigger's chevron. */
 .send-work .select::after { content: ""; position: absolute; right: var(--space-3); top: 50%; width: var(--space-2); height: var(--space-2); border-right: 1.5px solid var(--color-muted); border-bottom: 1.5px solid var(--color-muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
 .send-work [data-slot="field"] { justify-items: stretch; }
 .send-work [data-slot="field"] > p > button { vertical-align: baseline; }

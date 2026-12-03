@@ -84,6 +84,11 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
   const [model, setModel] = useState<string | null>(pendingBody?.model ?? null)
   /** The fields the last Start found missing; shown until they are filled. */
   const [missing, setMissing] = useState<{ machine?: boolean; text?: boolean }>({})
+  /**
+   * The search for a machine that has the prefilled repo, when none was named: running, found on none,
+   * or found on none while a machine's list could not be read.
+   */
+  const [search, setSearch] = useState<{ repo: string; state: 'looking' | 'none' | 'failed' } | null>(null)
   /** Counts the machine picks, so only the latest pick's repo read is shown. */
   const projectsRequest = useRef(0)
   const machineGroup = useRef<HTMLFieldSetElement>(null)
@@ -107,6 +112,36 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
     const wanted = machine ?? prefill.machine
     const usable = read.value.machines.find(({ name, state }) => name === wanted && state === 'reachable')
     if (usable) void pickMachine(usable.name)
+    else if (!wanted && prefill.repo) void pickMachineWithRepo(read.value.machines, prefill.repo)
+  }
+
+  /**
+   * Opened on a repo with no machine, as from a channel: picks the first online machine, in the
+   * sheet's order, whose T3 lists that repo, ignoring case, and selects the repo there. It reads one
+   * machine's projects at a time and stops at the first match, or as soon as the user picks a machine.
+   * A machine whose list it cannot read is passed over, and the search then says so if none matched.
+   */
+  async function pickMachineWithRepo(machines: LaunchMachine[], repo: string) {
+    const request = projectsRequest.current
+    const wanted = repo.toLowerCase()
+    let failed = false
+    setSearch({ repo, state: 'looking' })
+    for (const { name, state } of machines) {
+      if (state !== 'reachable') continue
+      const read = await readLaunchProjects(name)
+      if (request !== projectsRequest.current) return setSearch(null)
+      if (!read.ok) failed = true
+      const project = read.ok ? read.value.find((one) => one.repo.toLowerCase() === wanted) : undefined
+      if (read.ok && project) {
+        projectsRequest.current += 1
+        setSearch(null)
+        setMachine(name)
+        setProjects({ machine: name, read })
+        setProjectId(project.projectId)
+        return
+      }
+    }
+    setSearch({ repo, state: failed ? 'failed' : 'none' })
   }
   useEffect(() => void loadOffer(), [])
 
@@ -123,6 +158,7 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
 
   async function pickMachine(name: string) {
     const request = ++projectsRequest.current
+    setSearch(null)
     setMachine(name)
     setMissing((current) => ({ ...current, machine: false }))
     setProjects(undefined)
@@ -170,7 +206,10 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
   const machines = offer?.ok ? offer.value.machines : []
   const models = offer?.ok ? offer.value.models : []
   const textMissing = missing.text === true && text.trim() === ''
-  const repoNote = !machine ? { text: 'Pick a machine to list its repos.' }
+  const repoNote = !machine && search?.state === 'looking' ? { text: `Looking for ${search.repo} on your machines…` }
+    : !machine && search?.state === 'none' ? { text: `No online machine lists ${search.repo}. Pick a machine to list its repos.` }
+    : !machine && search?.state === 'failed' ? { text: `Couldn't check every machine for ${search.repo}. Try again, or pick a machine.`, error: true, retry: true }
+    : !machine ? { text: 'Pick a machine to list its repos.' }
     : !listed ? { text: `Loading the repos on ${machine}…` }
     : !listed.ok ? { text: readProblem(listed.refused, machine), error: true, retry: listed.refused === 't3' || listed.refused === 'unreachable' }
     : listed.value.length === 0 ? { text: `${machine} has no repo devchat can use. Add a project for a GitHub repo on the host's allowlist in T3 Code on ${machine}, then try again.`, retry: true }
@@ -226,7 +265,10 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
               {repoNote && (
                 <p id={`${id}-repo-note`} data-slot={repoNote.error ? 'field-error' : 'field-description'} role={repoNote.error ? 'alert' : undefined}>
                   {repoNote.text}
-                  {repoNote.retry && machine && <> <Button data-variant="text" data-size="sm" onClick={() => void pickMachine(machine)}>Try again</Button></>}
+                  {repoNote.retry && (machine || search) && (
+                    <> <Button data-variant="text" data-size="sm"
+                      onClick={() => void (machine ? pickMachine(machine) : search && pickMachineWithRepo(machines, search.repo))}>Try again</Button></>
+                  )}
                 </p>
               )}
             </div>

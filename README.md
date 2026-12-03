@@ -8,7 +8,7 @@ Status: under construction. The client CLI ships as the `devchat` plugin in [`pl
 
 ## Web UI
 
-The app serves the web UI at `/` on the devchat origin: Needs you, a channel for #global and each repo with items, the Todos and Work tabs, search, a thread pane to answer and resolve, and Guidance, where the user edits, retires, restores, and pins guidance records. It builds from `ui/` with Vite into `dist/ui`, which the package ships. The page polls every 15 s, says so when the host is unreachable, and queues nothing.
+The app serves the web UI at `/` on the devchat origin: Needs you, a channel for #global and each repo with items, the Todos and Work tabs, search, and a thread pane to answer and resolve. The UI no longer shows guidance; the app's guidance routes stay until they are removed with the rest of the server side. It builds from `ui/` with Vite into `dist/ui`, which the package ships. The page polls every 15 s, says so when the host is unreachable, and queues nothing.
 
 To work on it, run it against a local board with sample items. It needs no sudo and no host install:
 
@@ -16,6 +16,8 @@ To work on it, run it against a local board with sample items. It needs no sudo 
 pnpm install
 pnpm dev            # http://127.0.0.1:5180/ or http://localhost:5180/
 pnpm dev --serve    # on this node's Tailscale address only; prints its MagicDNS URL
+pnpm dev --coordinator off  # no coordinator thread, as the hub runs
+pnpm dev --t3 off           # no T3 connection and no bridge
 ```
 
 `pnpm dev` builds the UI once, so restart it after a change. `pnpm build && pnpm test:ui` runs the Playwright tests in `test/ui/` against a real local board.

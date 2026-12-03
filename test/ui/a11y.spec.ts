@@ -19,10 +19,11 @@ const screens = [
   { name: 'search results', hash: '#/search?q=backup', ready: 'match “backup”' },
   { name: 'not found', hash: '#/repo/example', ready: 'This link doesn' },
   { name: 'navigation drawer', hash: '#/needs-you', ready: 'You answered' },
-  { name: 'Guidance', hash: '#/guidance', ready: 'Run the full test suite before you open' },
-  // An edit open, over the limit, with the replaced records shown and a stale write's notice.
-  { name: 'Guidance edit', hash: '#/guidance', ready: 'Run the full test suite before you open' },
-  { name: 'empty Guidance', hash: '#/guidance?channel=guide/gh/example/annoterm', ready: 'No guidance in example/annoterm yet.' },
+  // A reply from before this release under a root without env, and one under a root with no thread.
+  { name: 'a reply not sent', hash: '#/global?tab=work&thread=seed-work-41', ready: 'Not sent: sent before devchat could deliver it' },
+  { name: 'a reply with no thread', hash: '#/global?tab=work&thread=seed-work-42', ready: 'Use the old drive for now.' },
+  // The thread pane's overflow menu, open, and the note Copy thread ID leaves.
+  { name: 'thread actions', hash: '#/repo/example/devchat?tab=work&thread=seed-work-3', ready: 'Only for pull requests.' },
 ]
 
 for (const colorScheme of ['light', 'dark'] as const) {
@@ -46,14 +47,13 @@ for (const colorScheme of ['light', 'dark'] as const) {
           await pane.getByRole('textbox').fill('A **formatted** draft.\n'.repeat(14))
           if (width <= 800) await pane.getByRole('button', { name: 'Formatting', exact: true }).click()
         }
-        if (screen.name === 'Guidance edit') {
-          // The page stays open across widths, so the disclosure and the edit may be open already.
-          const replaced = page.locator('.answered:not([open]) > summary')
-          if (await replaced.isVisible()) await replaced.click()
-          const field = page.getByRole('textbox', { name: 'Edit guidance' })
-          if (!await field.isVisible()) await page.locator('.guide-record').filter({ hasText: 'Write the commit subject' }).getByRole('button', { name: 'Edit' }).click()
-          await field.fill('a'.repeat(401))
-          await expect(page.getByText('401 of 400 characters')).toBeVisible()
+        if (screen.name === 'thread actions') {
+          await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+          await page.getByRole('button', { name: 'Thread actions' }).click()
+          await page.getByRole('menuitem', { name: 'Copy thread ID' }).click()
+          await expect(page.getByText('Copied the thread ID')).toBeVisible()
+          await page.getByRole('button', { name: 'Thread actions' }).click()
+          await expect(page.getByRole('menuitem', { name: 'Copy thread ID' })).toBeVisible()
         }
         if (screen.name === 'navigation drawer') {
           await page.getByRole('button', { name: 'Channels', exact: true }).click()
@@ -62,7 +62,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']).analyze()
         expect(violations.map(({ id, nodes }) => `${screen.name} at ${width}px: ${id} ${nodes.map((node) => node.target.join(' ')).join(', ')}`)).toEqual([])
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${screen.name} at ${width}px`).toBe(true)
-        if (screen.name === 'navigation drawer') await page.keyboard.press('Escape')
+        if (screen.name === 'navigation drawer' || screen.name === 'thread actions') await page.keyboard.press('Escape')
       }
     }
   })
@@ -82,10 +82,10 @@ test('The keyboard reaches every control in order, each with a visible focus rin
   await host.seed()
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-1')
   await expect(page.getByText('Should the composer keep a draft').first()).toBeVisible()
-  // desktop-claude and desktop-codex would both be "DC": each takes its last part's first two letters.
+  // The profiles desktop-claude and desktop-codex would both be "DC": each takes its last part's first two letters.
   const avatar = (author: string) => page.locator('.thread-pane li.msg', { has: page.locator('.author', { hasText: author }) }).locator('.avatar').first()
-  await expect(avatar('desktop-claude')).toHaveText('CL')
-  await expect(avatar('desktop-codex')).toHaveText('CO')
+  await expect(avatar('desktop · Claude Code')).toHaveText('CL')
+  await expect(avatar('desktop · Codex')).toHaveText('CO')
   await page.locator('body').focus()
   const reached: string[] = []
   for (let step = 0; step < 52; step++) {
@@ -113,7 +113,7 @@ test('The keyboard reaches every control in order, each with a visible focus rin
     reached.push(focused.name)
   }
   for (const control of ['a:Skip to content', 'input:Search todos and work', 'a:Needs you2', 'a:#global', 'a:#devchat', 'tab:Work', 'a:Show resolved',
-    'textbox:New work item in #devchat', 'button:Send', 'button:Bold', 'button:Italic', 'button:Code', 'button:Code block', 'button:List', 'button:Link', 'separator:Resize thread panel', 'button:Resolve', 'button:Close thread', 'textbox:Answer desktop-claude', 'region:Table', 'a:release notes']) {
+    'textbox:New work item in #devchat', 'button:Send', 'button:Bold', 'button:Italic', 'button:Code', 'button:Code block', 'button:List', 'button:Link', 'separator:Resize thread panel', 'button:Resolve', 'button:Close thread', 'textbox:Answer desktop · Claude Code', 'region:Table', 'a:release notes']) {
     expect(reached.some((name) => name.startsWith(control)), `${control} in ${reached.join(' | ')}`).toBe(true)
   }
 })

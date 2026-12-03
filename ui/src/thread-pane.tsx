@@ -1,14 +1,15 @@
 import { Button } from '@ui-sdk/react/button'
+import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { newRid, type Message, type T3State, type Thread } from './api.ts'
 import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { Composer, type Question } from './composer.tsx'
 import { DeliveryLine, messageHint } from './delivery.tsx'
-import { byOf, channelName, originLine, replyCount, showsOrigin } from './format.ts'
+import { byOf, channelName, postAuthor, readableName, replyCount } from './format.ts'
 import { Icon } from './icons.tsx'
 import { MessageMarkdown } from './markdown.tsx'
 import { MessageRow, MessageStream, type RowStatus } from './message.tsx'
-import { ThreadRefs } from './refs.tsx'
+import { copyText, ThreadRefs } from './refs.tsx'
 
 type ThreadPaneProps = {
   rid: string
@@ -90,7 +91,8 @@ function PaneResize({ width, onWidth }: { width: number; onWidth: (rem: number) 
 function composerWording({ root, replies }: Thread, t3: T3State) {
   const { ask, status, turn } = root.labels
   const lastAgent = [root, ...replies].reverse().find((post) => byOf(post) !== 'user')
-  const label = !lastAgent ? 'Reply in this thread' : ask === 'open' ? `Answer ${byOf(lastAgent)}` : `Reply to ${byOf(lastAgent)}`
+  const agentName = lastAgent && readableName(byOf(lastAgent), root.labels.machine)
+  const label = !agentName ? 'Reply in this thread' : ask === 'open' ? `Answer ${agentName}` : `Reply to ${agentName}`
   // In `msg` a reply goes to the coordinator too, so the hint says how it gets there.
   const hint = isResolved(status) ? 'A reply reopens the thread.' : ask === 'answered' ? 'Waiting for the agent.'
     : root.channel === 'msg' ? messageHint(t3) : undefined
@@ -111,6 +113,13 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
   const [width, setWidth] = useState(defaultWidth)
   const resolveKey = `resolve:${rid}`
   const { status: resolveStatus, pending: resolvePending } = useComposerState(resolveKey)
+  /** What the last Copy thread ID came to, shown and announced in the pane for a few seconds. */
+  const [copied, setCopied] = useState<string | null>(null)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(null), 5_000)
+    return () => clearTimeout(timer)
+  }, [copied])
 
   // Opening a thread moves focus to the pane's heading.
   useEffect(() => heading.current?.focus(), [rid])
@@ -168,11 +177,21 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
             Resolve
           </Button>
         )}
+        {/* The source thread's ID is for pasting into T3 Code, an occasional need, so it waits in the overflow menu. */}
+        {root?.labels.thread && (
+          <Menu onAction={async () => setCopied(await copyText(root.labels.thread ?? '') ? 'Copied the thread ID' : 'Copy failed: select the ID in T3 Code instead')}>
+            <MenuTrigger aria-label="Thread actions"><Icon name="more" /></MenuTrigger>
+            <MenuContent align="end">
+              <MenuItem value="copy-thread">Copy thread ID</MenuItem>
+            </MenuContent>
+          </Menu>
+        )}
         <Button className="pane-close" data-variant="ghost" data-size="sm" data-icon-only aria-label="Close thread" onClick={onClose}>
           <Icon name="close" />
         </Button>
       </div>
       <div className="pane-body">
+        <p className={copied ? 'pane-note' : 'sr-only'} role="status">{copied}</p>
         {resolveError && (
           <div className="alert danger" role="alert">
             <Icon name="alert" />
@@ -193,10 +212,9 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
         {root && (
           <>
             <ol className="stream" aria-label="Thread root">
-              <MessageRow by={byOf(root)} at={root.createdAt}>
+              {/* A todo or work root reads as written by its origin: machine, harness, and thread. */}
+              <MessageRow by={byOf(root)} name={postAuthor(root)} at={root.createdAt}>
                 <MessageMarkdown text={root.text} />
-                {/* The origin first, as the rows show it; the refs below keep the full thread ID to copy. */}
-                {showsOrigin(root) && <p className="msg-links thread-origin">{originLine(labels)}</p>}
                 <ThreadRefs root={root} />
                 <DeliveryLine message={root} />
               </MessageRow>
@@ -208,7 +226,7 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
               return {
                 key: reply.id, by: byOf(reply), at: reply.createdAt, status,
                 row: (cont: boolean) => (
-                  <MessageRow key={reply.id} by={byOf(reply)} at={reply.createdAt} cont={cont} status={status}>
+                  <MessageRow key={reply.id} by={byOf(reply)} name={postAuthor(reply, root)} at={reply.createdAt} cont={cont} status={status}>
                     {/* A resolution posted from a button has no body. */}
                     {!resolution && <MessageMarkdown text={reply.text} />}
                     <DeliveryLine message={reply} root={root} />

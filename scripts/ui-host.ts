@@ -7,17 +7,14 @@ import { fileURLToPath } from 'node:url'
 import { board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
 import { createApp } from '../src/server/app.ts'
-import { createBridge } from '../src/server/bridge.ts'
+import { createBridge, cutoverFileOf } from '../src/server/bridge.ts'
 import { createOriginFill } from '../src/server/origins.ts'
 import { createSendWork } from '../src/server/send-work.ts'
 import { approvalCode, T3ConnectError } from '../src/server/t3-mcp.ts'
 import { T3Error, type T3Link } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { createPush, type PushSend } from '../src/server/push.ts'
-import { createBoardPort } from '../src/server/board-port.ts'
-import { writeGuide } from '../src/server/guide-ui.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { captureRecord, guideLifecycle, pinChange } from '../src/shared/guide.ts'
 import type { Intent } from '../src/shared/layout.ts'
 import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
 
@@ -43,6 +40,11 @@ type UiHostOptions = {
    * approval code in the UI connects it again. Off when unset.
    */
   t3?: T3Seed
+  /**
+   * With `t3`, whether the bridge has a coordinator thread, as the host's `coordinator` setting gives
+   * it: without one, as the hub runs, a message whose root names no thread goes nowhere. On by default.
+   */
+  coordinator?: boolean
   /**
    * Push on (§14), over a sender that only records each push: nothing reaches a push service. Each
    * pass then runs push after the writer, and the Needs you view offers Turn on notifications. Off when unset.
@@ -72,7 +74,7 @@ const shell = join(repoRoot, 'dist', 'ui')
  */
 export async function startUiHost({
   bind = '127.0.0.1', port = 0, host = '127.0.0.1', login = 'user@example.com', allowlist = ['example'],
-  guard = true, ingestEvery, t3, push: pushOn = false, directory = join(repoRoot, '.board', 'ui-host'), loopbackAliases = [],
+  guard = true, ingestEvery, t3, coordinator: coordinatorOn = true, push: pushOn = false, directory = join(repoRoot, '.board', 'ui-host'), loopbackAliases = [],
 }: UiHostOptions = {}) {
   await mkdir(directory, { recursive: true })
   const server = await startBoardServer({ directory })
@@ -167,15 +169,18 @@ export async function startUiHost({
     now: () => new Date(Date.now() + clockShift),
     // A thread's answer comes back through the writer, as on the host (hub plan §3.3).
     mirror: { write: writer.mirror, allowlist },
-    async coordinatorThread(date) {
-      if (goneThread) return goneThread
-      const thread = coordinator.get(date) ?? await seedThread(`devchat coordinator ${date}`, `coordinator@${date}`)
-      coordinator.set(date, thread)
-      return thread
-    },
+    machines,
+    ...(coordinatorOn ? {
+      async coordinatorThread(date: string) {
+        if (goneThread) return goneThread
+        const thread = coordinator.get(date) ?? await seedThread(`devchat coordinator ${date}`, `coordinator@${date}`)
+        coordinator.set(date, thread)
+        return thread
+      },
+    } : {}),
   })
   /** With `t3`, the origin fill: a root's title and harness from its T3 thread, once the token works. */
-  const origins = t3 && createOriginFill({ t3: t3Port })
+  const origins = t3 && createOriginFill({ t3: t3Port, machines })
   /** With `t3`, Send work: the seed's machines, their links, and each machine's projects in the fake. */
   const sendWork = t3 ? createSendWork({ t3: t3Port, settings: { machines, allowlist } }) : undefined
 
@@ -215,6 +220,8 @@ export async function startUiHost({
       ...(sendWork ? { sendWork } : {}),
     },
   })
+  // As the host's app does, the bridge's cutover comes before the app takes a write.
+  await bridge?.cutover()
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   const appPort = (app.address() as AddressInfo).port
@@ -374,8 +381,9 @@ export async function startUiHost({
     submit,
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
-     * todos in #global and a project channel, among them the user's own, a resolved todo, every
-     * origin line a root shows, and a queued message whose question the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
+     * todos in #global and a project channel, among them the user's own, a long one, a resolved todo, every
+     * origin line a root shows, a root from before the machine map (no `env`) and one with no thread, each
+     * with a reply from before this release first ran, and a queued message whose question the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
      * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
      * one whose coordinator thread is gone, one T3 took whose thread then went before the bridge
      * could confirm it, one T3 refuses (paused, with Stop trying), one the user stopped trying, one
@@ -385,21 +393,43 @@ export async function startUiHost({
      * thread (hub plan §3.5): one delivered on desktop, one waiting while the host's link to laptop
      * has expired, and one waiting while server is offline; and on desktop, as the bridge watches
      * each turn, one whose turn waits behind another, one answered with the turn's final message,
-     * which the app mirrored, one whose turn failed, and one with no answer after 24 hours. It seeds
-     * the guidance records of `seedGuidance` too.
+     * which the app mirrored, one whose turn failed, and one with no answer after 24 hours.
      */
     async seed() {
+      // Two work items in #global with the user's reply from before this release first ran. One is from
+      // a T3 thread on desktop, written before the host had a machine map (release 1.4.0): its root has
+      // `machine` and `thread` but no `env`, made here by a machine name the map spells in another case.
+      // The bridge sends to it through the map now, but never sends that old reply ("Not sent: … Send it
+      // again."). The other names no thread: its reply goes to the coordinator, and with `coordinator`
+      // off it has nowhere to go ("Saved. No thread to deliver to.").
+      const oldThread = '6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61'
+      fake.addThread({ threadId: oldThread, title: 'Restore the board backup to the old drive', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })
+      await this.submit({ v: 1, by: 'desktop-claude', rid: 'seed-work-41', kind: 'work', channel: 'work', text: 'Restore last week\'s board backup to the old drive', machine: 'Desktop', harness: 'claude', thread: oldThread })
+      await this.submit({ v: 1, by: 'desktop-claude', rid: 'seed-ask-41', kind: 'ask', root: 'seed-work-41', text: 'Did the restore finish?' })
+      await this.submit({ v: 1, by: 'laptop-claude', rid: 'seed-work-42', kind: 'work', channel: 'work', text: 'Swap the backup drive', machine: 'laptop' })
+      await this.submit({ v: 1, by: 'laptop-claude', rid: 'seed-ask-42', kind: 'ask', root: 'seed-work-42', text: 'Which drive should I use until the new one arrives?' })
+      await pass()
+      const oldReplies = async () => {
+        await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000041', root: 'seed-work-41', re: 'seed-ask-41', text: 'Restored. Check the counts next.' })
+        await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000042', root: 'seed-work-42', re: 'seed-ask-42', text: 'Use the old drive for now.' })
+      }
       if (bridge) {
         // A message from before the bridge was on: first enable starts after every post on the board,
-        // so the bridge never sends it. The write and the reset run as one task in the pass queue, so
-        // no bridge run reads the channel between them.
+        // so the bridge never sends it. The writes and the reset run as one task in the pass queue, so
+        // no bridge run reads the channel between them. The old replies come from an earlier release:
+        // the cutover is recorded again after them, as when this release first started.
         const early = passes.then(async () => {
           await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000004', text: 'Draft the release notes for 0.3.', repo: 'example/devchat' })
+          await oldReplies()
           await rm(bridgeStateFile, { force: true })
+          await rm(cutoverFileOf(bridgeStateFile))
+          await bridge.cutover()
         })
         passes = early.catch(() => {})
         await early
         await pass()
+      } else {
+        await oldReplies()
       }
       const agent = { v: 1, by: 'laptop-claude' } as const
       if (bridge) {
@@ -421,6 +451,9 @@ export async function startUiHost({
         { ...agent, rid: 'seed-todo-1', kind: 'todo', channel: 'todos', text: 'Rotate the backup drive before Friday.' },
         { ...agent, rid: 'seed-todo-2', kind: 'todo', channel: 'todos', text: 'Write the release notes for 0.2.', repo: 'example/devchat', machine: 'laptop' },
         { ...agent, rid: 'seed-todo-4', kind: 'todo', channel: 'todos', text: 'Review the board backup checklist.', repo: 'example/devchat', machine: 'laptop', harness: 'claude' },
+        // A long todo, which its row cuts at three lines.
+        { ...agent, by: 'desktop-claude', rid: 'seed-todo-5', kind: 'todo', channel: 'todos', repo: 'example/devchat', machine: 'desktop', harness: 'claude',
+          text: 'Move the 7 old board exports off the laptop\'s data drive, with their checksums: ~/exports/2026-10/{board,sys}.tar.zst, ~/exports/2026-11/{board,sys}.tar.zst, ~/exports/archive/board-before-restore-20261012.tar.zst, ~/exports/push.json, ~/exports/out.jsonl, ~/exports/inbox.jsonl, ~/exports/sched.jsonl. Check that no nightly snapshot kept a copy of them, on the laptop or on the old drive, and move those too, keeping the folder layout and the file dates. Then update the export log.' },
         { ...agent, rid: 'seed-todo-3', kind: 'todo', channel: 'todos', text: 'Renew the tailnet certificate.' },
         { ...agent, rid: 'seed-done-3', kind: 'done', root: 'seed-todo-3', text: '' },
         { ...agent, by: 'desktop-claude', rid: 'seed-work-1', kind: 'work', channel: 'work', text: 'devchat: build the web UI', repo: 'example/devchat',
@@ -474,7 +507,8 @@ export async function startUiHost({
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000014', root: 'seed-work-4', re: 'seed-ask-5', text: 'Into a fresh board, please.' })
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000015', root: 'seed-work-6', re: 'seed-ask-6', text: 'Yes, keep it for a month.' })
       await writer.writeUser({ kind: 'react', rid: 'ui-00000000-0000-4000-8000-000000000003', root: message, re: 'seed-ask-4', react: 'up' })
-      await this.seedGuidance()
+      // The user sends the old reply again: this one goes to the thread through the machine map.
+      await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000043', root: 'seed-work-41', text: 'Sending it again: check the counts next.' })
       if (bridge) {
         const order = 'ui-00000000-0000-4000-8000-000000000005'
         await writer.writeUser({ kind: 'msg', rid: order, repo: 'example/devchat',
@@ -521,43 +555,6 @@ export async function startUiHost({
         await seedWatches()
         await seedSendWork()
       }
-    },
-    /**
-     * Guidance records (D3.2), as clients capture them, in every state the Guidance tab shows: in
-     * #global an active pinned record, an active inferred one, a candidate, a retired one, an archived
-     * one, and one an earlier UI edit replaced; in example/devchat an active and a candidate record; an
-     * empty listed channel, example/annoterm; and a record under a repo off the allowlist, which the tab
-     * does not list.
-     */
-    async seedGuidance() {
-      const capture = async (input: Parameters<typeof captureRecord>[0]) => {
-        const record = captureRecord(input)
-        const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: record.channel, id: record.id, text: record.text, labels: record.labels } })
-        if (response.status !== 201) throw new Error(`guidance post failed: ${response.status} ${response.body}`)
-        return { ...record, id: (JSON.parse(response.body) as { message: { id: string } }).message.id }
-      }
-      const owner = board()
-      const base = { channel: 'guide/global', generic: true, created: '2026-11-20' } as const
-      const pinned = await capture({ ...base, subject: 'pr-review', text: 'Run the full test suite before you open a pull request.', state: 'active', origin: 'explicit', triggers: ['pr-open'] })
-      await owner.label(pinned.id, pinChange(true))
-      await capture({ ...base, subject: 'commit-messages', text: 'Write the commit subject in the imperative mood.', state: 'active', origin: 'inferred' })
-      await capture({ ...base, subject: 'code-review', text: 'Name the reviewer in the description when a change needs a second look.', state: 'candidate', origin: 'inferred', created: '2026-11-28' })
-      const retired = await capture({ ...base, subject: 'commit-messages', text: 'Squash fixup commits before review.', state: 'active', origin: 'inferred' })
-      await owner.label(retired.id, guideLifecycle.retire(retired.labels)!)
-      const archived = await capture({ ...base, subject: 'migrations', text: 'Ask before running a database migration.', state: 'active', origin: 'explicit', created: '2026-10-02' })
-      await owner.label(archived.id, { set: { state: 'archived', act: '2' }, if: { state: 'active', act: '1' } })
-      // An earlier UI edit, through the route's own code: the first wording is replaced by the second.
-      const edited = await capture({ ...base, subject: 'pr-review', text: 'Keep pull request descriptions under ten lines.', state: 'active', origin: 'inferred', created: '2026-11-12' })
-      const edit = await writeGuide(createBoardPort(owner), {
-        kind: 'guide-edit', rid: 'ui-00000000-0000-4000-8000-000000000101', channel: 'guide/global', target: edited.labels.rid, act: '1',
-        text: 'Keep pull request descriptions short: a summary, then the test steps.',
-      }, guardReason, '2026-11-25')
-      if (edit.outcome !== 'written') throw new Error(`the seed's guidance edit was ${edit.outcome}`)
-      const project = { channel: 'guide/gh/example/devchat', generic: false, created: '2026-11-22' } as const
-      await capture({ ...project, subject: 'checks', text: 'Run pnpm verify before you push.', state: 'active', origin: 'explicit' })
-      await capture({ ...project, subject: 'ui-tests', text: 'Add a seed sample for every new UI state.', state: 'candidate', origin: 'inferred' })
-      await owner.createChannel('guide/gh/example/annoterm')
-      await capture({ channel: 'guide/gh/other/tools', generic: false, created: '2026-11-22', subject: 'style', text: 'Indent with tabs.', state: 'active', origin: 'inferred' })
     },
     /** Lets the next UI write reach the app, and drops its answer. */
     dropNextWriteResponse() {

@@ -1,4 +1,5 @@
 import { board, type Board, type MessageView } from '@vercel/board'
+import { machineKey } from '../host/settings.ts'
 import { channels } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
@@ -31,6 +32,19 @@ export function titleLabel(title: string) {
   return cut === '' || guardReason(cleaned) !== null || guardReason(cut) !== null ? null : cut
 }
 
+/**
+ * The T3 environment of the machine a todo or work root came from: its `env` label, or, for a root
+ * written before the host had a machine map (release 1.4.0) or under a name the map spells in
+ * another case, the map's entry for its `machine`, matched ignoring case. Derived each time and
+ * never written to the root: the writer set `env` once, from the intent, and nothing rewrites it.
+ * Undefined when neither names one.
+ */
+export function originEnv(labels: Readonly<Record<string, string | undefined>>, machines: Readonly<Record<string, string>>) {
+  if (labels.env !== undefined) return labels.env
+  const key = labels.machine === undefined ? undefined : machineKey(machines, labels.machine)
+  return key === undefined ? undefined : machines[key]
+}
+
 /** The title a launch gives its T3 thread when the user's text names none the guard passes. */
 export const launchFallbackTitle = 'Work from devchat'
 /** The most characters of the user's first line a launch title keeps. */
@@ -54,11 +68,13 @@ type OriginFillOptions = {
   openBoard?: () => Board
   /** T3 reads one run makes at most; the rest wait for the next run. */
   readsPerRun?: number
+  /** The host's machine map, for a root with `machine` and `thread` but no `env` (`originEnv`). */
+  machines?: Readonly<Record<string, string>>
 }
 
 /**
  * The origin fill (hub plan §2.1, §2.3): a todo or work root that names a T3 thread on a machine of
- * the host's map, `env` and `thread`, gets the thread's `title` from T3, and the `harness` of the
+ * the host's map, `env` (or one `originEnv` derives from its `machine`) and `thread`, gets the thread's `title` from T3, and the `harness` of the
  * provider T3 runs it on, which wins over the harness the client claimed. A client never sends a
  * title: the app writes both labels, once per root, with one read in the root's `env`. A root with a
  * `title` is done, so a later run reads nothing for it; old roots get theirs on the run after the
@@ -72,12 +88,13 @@ type OriginFillOptions = {
  * the other roots in its `env` for the rest of the run, so a machine that is off costs one timeout
  * and not one per root while the writer waits. A failure of the connection itself ends the run. Logs name the root's rid, never the title.
  */
-export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 20 }: OriginFillOptions) {
+export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 20, machines = {} }: OriginFillOptions) {
   /** Board IDs of roots this process gave up on: the thread is gone, or T3 names no title. */
   const skipped = new Set<string>()
 
+  const envOf = (root: MessageView) => originEnv(root.labels, machines)
   const wanted = (root: MessageView) => root.labels.title === undefined && root.labels.thread !== undefined
-    && root.labels.env !== undefined && !skipped.has(root.id)
+    && envOf(root) !== undefined && !skipped.has(root.id)
 
   /** Gives up on a root for this process, with one fixed log line. */
   function skip(root: MessageView, why: string) {
@@ -90,7 +107,8 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
    * end. `timedOut` collects the envs whose read ran out of time in this run.
    */
   async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView, timedOut: Set<string>) {
-    const { thread: threadId, env } = root.labels
+    const { thread: threadId } = root.labels
+    const env = envOf(root)
     if (threadId === undefined || env === undefined) return true
     let thread
     try {
@@ -137,7 +155,7 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     let reads = 0
     for (const root of roots) {
       if (reads >= readsPerRun) return
-      if (timedOut.has(root.labels.env ?? '')) continue
+      if (timedOut.has(envOf(root) ?? '')) continue
       reads += 1
       lastTried.set(root.id, runs)
       if (!await fill(port, root, timedOut)) return

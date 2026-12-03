@@ -945,6 +945,8 @@ async function startApp(t: TestContext) {
   const stub = await startStub(t)
   const { handle, close } = createMemoryBoard()
   t.after(close)
+  // Setup's board marker, which the bridge's cutover waits for.
+  await handle.post('sys', { id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
   const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-app-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const settings = {
@@ -971,6 +973,8 @@ async function startApp(t: TestContext) {
   })
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: bridge, every: 60_000 })
   t.after(() => loop.stop())
+  // As main does: the cutover before the app takes a write.
+  await bridge.cutover()
   const app = createApp({ version: '0.0.0', openBoard: () => handle, t3: { status: bridge.status, access: 'auto', origin: stub.origin }, ui: {
     settings: { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443, allowlist: ['example'] }, guard: () => null, writer,
     t3: { status: bridge.status, access: connection.client.access, connect: connection.client.connect },
@@ -1225,6 +1229,7 @@ test('With t3 and no coordinator, /devchat.json says connected, the user\'s answ
   const stub = await startStub(t)
   const { handle, close } = createMemoryBoard()
   t.after(close)
+  await handle.post('sys', { id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
   const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-hub-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const settings = { allowlist: ['example'], machines: { laptop: 'env-laptop' }, t3: { origin: stub.origin, access: 'auto' as const } }
@@ -1233,6 +1238,7 @@ test('With t3 and no coordinator, /devchat.json says connected, the user\'s answ
   assert.ok(connection)
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: connection, every: 60_000 })
   t.after(() => loop.stop())
+  await connection.bridge.cutover()
   const app = createApp({ version: '0.0.0', openBoard: () => handle, t3: { status: connection.bridge.status, access: connection.access, origin: connection.origin } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')

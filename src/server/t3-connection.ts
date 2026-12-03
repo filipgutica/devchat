@@ -47,8 +47,9 @@ export function createT3Connection({ settings: { allowlist, machines, t3, coordi
     ...(openBoard ? { openBoard } : {}),
     ...(daily && coordinator ? { coordinatorThread: daily.thread, summary: { time: coordinator.summaryTime, state: daily.summaryState } } : {}),
     ...(mirror ? { mirror: { write: mirror, allowlist } } : {}),
+    machines,
   })
-  const origins = createOriginFill({ t3: client, ...(openBoard ? { openBoard } : {}) })
+  const origins = createOriginFill({ t3: client, machines, ...(openBoard ? { openBoard } : {}) })
   // Send work (hub plan §3.4): what the UI can offer, and the check before a launch, read through the same client.
   const sendWork = createSendWork({ t3: client, settings: { allowlist, machines, ...(launchModels ? { launchModels } : {}) } })
   /** The bridge, then, while the token works, the origin fill. */
