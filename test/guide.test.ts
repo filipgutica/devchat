@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { board } from '@vercel/board'
 import { z } from 'zod'
 import { setupBoard } from '../src/host/grants.ts'
-import { migrationReceipt, sourceList, sourceListDigest } from '../src/host/migrate.ts'
+import { migrationReceipt, recordsDigest, sourceList, sourceListDigest } from '../src/host/migrate.ts'
 import { guardReason } from '../src/server/guard.ts'
 import {
   captureRecord, captureTextRefusal, fingerprintScope, guideChannelFor, guideFingerprint, guideLifecycle, guideRid,
@@ -546,6 +546,7 @@ test('guide.json migration: the source list and receipt labels are the ones devc
   assert.equal(receipt.example.kind, migrationReceipt.kind)
   for (const { name, ids, digest } of receipt.digests) assert.equal(sourceListDigest(ids), digest, name)
   assert.equal(receipt.digests[0]?.digest, createHash('sha256').update('').digest('hex'), 'an empty list hashes the empty string')
+  assert.equal(receipt.example.records, recordsDigest(''), 'a plan that posts no record binds the empty records file')
   // test/host-migrate.test.ts reads a real board with these queries.
 })
 

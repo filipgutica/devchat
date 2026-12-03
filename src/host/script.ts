@@ -407,21 +407,29 @@ if [ -e ${stateDir} ]; then run rm -rf ${stateDir}; applied '${stateDir} removed
 
 /**
  * The root script `devchat-host migrate <action>` runs: one `sys` write as the service account, from
- * the root-owned install, through loopback. `sources` reads its source IDs on stdin.
+ * the root-owned install, through loopback. `sources` reads its source IDs on stdin and takes
+ * `digests`, as the user's side read the files: `sources`, the source list's digest, which the
+ * service account checks stdin against, and `records`, the records file's, which it binds to the
+ * receipt. `release` reads the plan's records file on stdin.
  */
-export function migrateSteps({ action, plan }: { action: 'claim' | 'sources' | 'release'; plan: string }): Step[] {
+export function migrateSteps({ action, plan, digests }: { action: 'claim' | 'sources' | 'release' | 'abandon'; plan: string; digests?: { sources: string; records: string } | undefined }): Step[] {
   if (!/^[0-9a-f]{64}$/.test(plan)) throw new Error('A plan is its SHA-256 in lowercase hex')
+  if ((action === 'sources') !== (digests !== undefined) || (digests !== undefined && ![digests.sources, digests.records].every((digest) => /^[0-9a-f]{64}$/.test(digest)))) {
+    throw new Error('sources, and only sources, takes the source list\'s and the records file\'s digests: each a SHA-256 in lowercase hex')
+  }
+  const bind = digests === undefined ? '' : ` --sources-digest ${digests.sources} --records-digest ${digests.records}`
   const titles = {
     claim: `Claim the board marker for plan ${plan} (migrating, as ${account})`,
     sources: `Post plan ${plan}'s source list in sys (as ${account})`,
     release: `Release the board marker from plan ${plan} (migrating, as ${account})`,
+    abandon: `Let go of the board marker for plan ${plan} without completing it (migrating, as ${account})`,
   }
   return [{
     title: titles[action],
     bash: `command -v flock >/dev/null || fail 'missing flock'
 [ -f ${node} ] && [ -f ${hostCli} ] && [ -f ${configFile} ] || fail 'devchat is not installed here: run devchat-host install first'
 ${[node, hostCli, configFile].map((path) => `safe_path ${path}`).join('\n')}
-out=$(${hostCliRun} migrate-board ${action} --config ${configFile} --plan ${plan}) || { [ -z "$out" ] || printf '%s\\n' "$out" | sed 's/^/  /'; exit 1; }
+out=$(${hostCliRun} migrate-board ${action} --config ${configFile} --plan ${plan}${bind}) || { [ -z "$out" ] || printf '%s\\n' "$out" | sed 's/^/  /'; exit 1; }
 printf '%s\\n' "$out" | sed 's/^/  /'
 APPLIED=$((APPLIED + $(printf '%s\\n' "$out" | grep -c '^applied:' || true)))`,
   }]

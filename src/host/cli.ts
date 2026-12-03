@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { exportBoard } from './export.ts'
 import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
-import { claimMigration, migrateActions, migrateLockFile, parseSourceIds, planHash, postSources, releaseMigration, withHostLock } from './migrate.ts'
+import { abandonMigration, claimMigration, migrateActions, migrateContract, migrateLockFile, parsePlannedRecords, parseSourceIds, planHash, postSources, recordsDigest, releaseMigration, sourceListDigest, withHostLock } from './migrate.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
 import { installSteps, migrateSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
 import {
@@ -41,9 +41,14 @@ const usage = `usage: devchat-host <command> [options]
               --config <file> --dir <dir>
   migrate     a guidance migration's writes in sys, as the service account, with one sudo prompt each
               claim --plan <sha256>     hold the board marker for this plan (exit 0 if it already does)
-              sources --plan <sha256> --file <ids>
-                                        post the plan's source list: one Field Guide ID per line
-              release --plan <sha256>   let go of the board marker
+              sources --plan <sha256> --file <ids> --records <records>
+                                        post the plan's source list (one Field Guide ID per line), and
+                                        bind its records file to the plan's receipt
+              release --plan <sha256> --file <records>
+                                        complete the plan once each of its records stands, then let
+                                        go of the board marker
+              abandon --plan <sha256>   let go of the board marker without completing the plan
+              capabilities              print the migrate steps this devchat-host takes, without sudo
               [--dry-run]`
 
 const settingFlags = {
@@ -193,37 +198,62 @@ async function status(appPort: number, waitSeconds: number) {
 /** `devchat-host migrate <action>`: checks its input as the user, then runs the write with one sudo prompt. */
 function migrate(args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    plan: { type: 'string' }, file: { type: 'string' }, 'dry-run': { type: 'boolean' },
+    plan: { type: 'string' }, file: { type: 'string' }, records: { type: 'string' }, 'dry-run': { type: 'boolean' },
   } })
-  if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, or release')
+  if (positionals.length === 1 && positionals[0] === 'capabilities') {
+    console.log(`migrate ${migrateContract}`)
+    return 0
+  }
+  if (positionals.length !== 1) throw new Error('migrate takes one action: claim, sources, release, abandon, or capabilities')
   const action = z.enum(migrateActions).parse(positionals[0])
   const plan = planHash.parse(values.plan)
-  if ((action === 'sources') !== (values.file !== undefined)) throw new Error('--file goes with sources, and only with it')
+  // sources takes the plan's source IDs and records, and release the same records, which devchat migrate apply writes.
+  if ((action === 'sources' || action === 'release') !== (values.file !== undefined)) throw new Error('--file goes with sources and release, and only with them: devchat migrate apply runs both; to let go of the board, run migrate abandon')
+  if ((action === 'sources') !== (values.records !== undefined)) throw new Error('--records goes with sources, and only with it: devchat migrate apply runs it')
   // Checked here, before sudo, and again by the service account, which writes sys.
   const input = values.file === undefined ? undefined : readFileSync(values.file, 'utf8')
-  if (input !== undefined) console.log(`${parseSourceIds(input).length} source ID(s) in ${values.file}`)
-  return runAsRoot(migrateSteps({ action, plan }), values['dry-run'] ?? false, input)
+  let digests: { sources: string; records: string } | undefined
+  if (input !== undefined && action === 'sources') {
+    const records = readFileSync(values.records!, 'utf8')
+    const sources = parseSourceIds(input)
+    console.log(`${sources.length} source ID(s) in ${values.file}`)
+    console.log(`${parsePlannedRecords(records).length} planned record(s) in ${values.records}`)
+    // The service account checks its stdin against the list read here, so a stdin cut short never
+    // passes for the plan's list.
+    digests = { sources: sourceListDigest(sources), records: recordsDigest(records) }
+  }
+  if (input !== undefined && action === 'release') console.log(`${parsePlannedRecords(input).length} planned record(s) in ${values.file}`)
+  return runAsRoot(migrateSteps({ action, plan, digests }), values['dry-run'] ?? false, input)
 }
 
 /**
  * The service account's side of `migrate`: the `sys` write itself, under the host lock (`--lock`,
- * by default in the state directory). `sources` reads its IDs on stdin.
+ * by default in the state directory). `sources` reads its IDs on stdin, refuses them unless their
+ * digest is `--sources-digest`, and binds `--records-digest`; `release` reads the plan's records file.
  */
 async function migrateBoard(args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    config: { type: 'string' }, plan: { type: 'string' }, lock: { type: 'string' },
+    config: { type: 'string' }, plan: { type: 'string' }, lock: { type: 'string' }, 'records-digest': { type: 'string' }, 'sources-digest': { type: 'string' },
   } })
   const action = z.enum(migrateActions).parse(positionals[0])
   const plan = planHash.parse(values.plan)
   // Parsed before the board is opened, so a bad file writes nothing.
-  const sources = action === 'sources' ? parseSourceIds(readFileSync(0, 'utf8')) : []
+  const input = action === 'sources' || action === 'release' ? readFileSync(0, 'utf8') : ''
+  const sources = action === 'sources' ? parseSourceIds(input) : []
+  const digest = action === 'sources' ? z.string().regex(/^[0-9a-f]{64}$/, '--records-digest is a records file\'s SHA-256 in lowercase hex').parse(values['records-digest']) : ''
+  if (action === 'sources') {
+    const expected = z.string().regex(/^[0-9a-f]{64}$/, '--sources-digest is a source list\'s SHA-256 in lowercase hex').parse(values['sources-digest'])
+    const read = sourceListDigest(sources)
+    if (read !== expected) throw new Error(`the source IDs on stdin have digest ${read}, not ${expected}, the list devchat-host read: nothing was written. Run devchat migrate apply again`)
+  }
   process.env.BOARD_URL ??= boardUrl(await readSettings(values.config))
   const handle = await openBoardWhenReady(10)
   const log = (line: string) => console.log(line)
   await withHostLock(values.lock ?? migrateLockFile, async () => {
     if (action === 'claim') await claimMigration(handle, plan, log)
-    else if (action === 'release') await releaseMigration(handle, plan, log)
-    else await postSources(handle, plan, sources, log)
+    else if (action === 'release') await releaseMigration(handle, plan, input, log)
+    else if (action === 'abandon') await abandonMigration(handle, plan, log)
+    else await postSources(handle, plan, sources, digest, log)
   })
   return 0
 }

@@ -30,7 +30,7 @@ export const labelKeys = [
   'subject', 'origin', 'generic', 'created', 'linked', 'superseded-by', 'pin',
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
   'private', 'block', 'react', 'digest', 'nonce', 'undeliverable', 'unconfirmed',
-  'plan', 'sources', 'listed', 'edit',
+  'plan', 'sources', 'listed', 'edit', 'records',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
@@ -210,7 +210,7 @@ export const fitsGuideText = (text: string) => text.length <= guideTextMax
 /** A Field Guide guidance ID: `mig.<n>` labels and the migration source list name records by it (§9). */
 export const fieldGuideId = z.string().regex(/^guidance:v1:[0-9a-f]{64}$/, 'A Field Guide ID is guidance:v1:<64 hex>')
 /** A guidance record's `rid`: `g-` and 32 lowercase hex characters, a captured and a migrated record alike (`guideRid` in `guide.ts`). */
-const guideRecordRid = z.string().regex(/^g-[0-9a-f]{32}$/, 'A guidance record rid is g-<32 hex>')
+export const guideRecordRid = z.string().regex(/^g-[0-9a-f]{32}$/, 'A guidance record rid is g-<32 hex>')
 /** A subject key, Field Guide's portable slug. The hook renders it, so it holds no markup (§6). */
 export const subjectKey = z.string().max(128).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'A subject is a lowercase slug')
 const day = z.string().refine(isCalendarDate, 'A date is YYYY-MM-DD')

@@ -14,13 +14,14 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import {
   applyChange, captureRecord, captureTextRefusal, changeHeld, fitWholeRecords, globalChannel, guidanceSwitched, guideChannelFor, guideLifecycle,
   guideRepoRefusal, isGuideChannel, isGuideRecordLabels, isObservationLabels, isSubject, localRidOf, observationId, observationPost, observationSource,
-  matchRid, pinChange, promotedState, rankGuidance, recapture, recordLabels, uniqueByRid,
+  matchRid, migratedRid, pinChange, promotedState, rankGuidance, recapture, recordLabels, ridOf, uniqueByRid,
 } from './devchat-guide.mjs'
 import { readAuthority, removeEntry } from './devchat-authority.mjs'
 import { laneTextRefusal, openLanes, termsPathFor } from './devchat-lanes.mjs'
 import {
-  bundleOf, bundleProblem, bundleRecordOf, capCounts, capLines, chosenLines, hostBundleProblem, itemsOf, personalPlace, planHash, planProblem, previewLines,
-  readFieldGuideStore, resolvePlan, sourceConflict, storeChanges, storeDigest, workCandidates, workFinal,
+  boardIndexOf, bundleOf, bundleProblem, bundleRecordOf, capCounts, capLines, capOverflows, carriesSources, chosenLines, frozenPlanProblem,
+  hostBundleProblem, inHostIndex, isTooLong, itemsOf, lateHash, latePosts, onBoard, personalPlace, planHash, planProblem, previewLines, readFieldGuideStore,
+  resolveLate, resolvePlan, sourceConflict, sourceListDigest, storeChanges, storeDigest, unmappedStanding, workCandidates, workFinal,
 } from './devchat-migrate.mjs'
 
 /** The commands the skill shows agents. The skill's command block must list exactly these. */
@@ -942,13 +943,13 @@ const boardClient = ({ boardUrl, signal, onAnswer = () => {} }) => {
   }
 }
 
-/** Reads every thread root in a channel, page by page; with `label`, only roots that carry that label key. */
+/** Reads every thread root in a channel, page by page; with `label` (one filter or a list), only roots Board matches to every one. */
 const pullChannel = async ({ client, channel, label }) => {
   const roots = []
   let before = null
   do {
     const query = new URLSearchParams({ channel, limit: '500' })
-    if (label) query.set('label', label)
+    for (const each of label ? [label].flat() : []) query.append('label', each)
     if (before) query.set('before', before)
     const page = await client.get(`/threads?${query}`)
     if (!Array.isArray(page?.threads)) throw new SyncStop(`GET /threads?channel=${channel} sent an unexpected answer`)
@@ -1130,9 +1131,9 @@ const listGuideChannels = async ({ client, allowlist }) => {
   return [globalChannel, ...[...new Set(channels)].sort()]
 }
 
-const pullGuidance = async ({ client, allowlist }) => {
+const pullGuidance = async ({ client, allowlist, channels = [] }) => {
   const records = new Map()
-  for (const channel of await listGuideChannels({ client, allowlist })) {
+  for (const channel of new Set([...await listGuideChannels({ client, allowlist }), ...channels])) {
     for (const message of (await pullChannel({ client, channel })).filter((root) => isGuideRoot({ message: root, channel }))) {
       const { id, labels, text } = message
       const key = `${channel}\0${labels.rid}`
@@ -3743,11 +3744,15 @@ const guide = ({ args: [subcommand, ...args], ...context }) => {
   return guideCommands[subcommand]({ args, ...context })
 }
 
-// Migration (spec §9, R3.4a). `migrate collect` reads this machine's Field Guide store and writes
-// its bundle and manifest; `migrate plan` on the host reads every machine's bundle, prints the
-// items, and freezes the plan file the user approves under its hash. Neither opens a network
-// connection, writes to the board, or writes the switch flag. Every file is mode 600 under
-// `migrate/` in the state directory.
+// Migration (spec §9, R3.4a and R3.4b). `migrate collect` reads this machine's Field Guide store and
+// writes its bundle and manifest; `migrate plan` on the host reads every machine's bundle, prints
+// the items, and freezes the plan file the user approves under its hash (`plan --late` freezes a
+// late bundle whole). Neither writes to the board; only a work machine's `collect --late` opens a
+// connection, to read the board with GETs as its index (`guide/global` and the source list in
+// `sys`). `migrate apply` on the host is the one board writer: it runs `devchat-host migrate` for
+// the claim, the source list, and the release in `sys`, and between them posts the plan's records
+// to `guide/*` under the profile `migrate`. None of them writes the switch flag, `outbox/`, or the
+// snapshot. Every file is mode 600 under `migrate/` in the state directory.
 const migrateDir = (env) => join(stateDir(env), 'migrate')
 const manifestPath = (env) => join(migrateDir(env), 'collected.json')
 const hostBundlesDir = (env) => join(migrateDir(env), 'bundles')
@@ -3760,7 +3765,8 @@ const bundleName = ({ machine, late }) => `bundle-${machine.replace(/[^A-Za-z0-9
 const pathFrom = ({ cwd, path }) => (isAbsolute(path) ? path : join(cwd, path))
 
 const collectUsage = 'usage: devchat migrate collect [--guide-root <path>] [--index <host bundle>] [--late] [--lines <all|none|1,3-5> --yes <digest>]'
-const planUsage = 'usage: devchat migrate plan (--items --machines <a,b,...> | --from <plan.json>)'
+const planUsage = 'usage: devchat migrate plan (--items --machines <a,b,...> | --from <plan.json> | --late <bundle>)'
+const applyUsage = 'usage: devchat migrate apply --plan <hash> [--host-bin <path>]'
 
 // A machine with a term list or the work lanes on bundles only on the work path, which needs `--index`.
 // Whether `terms.txt` exists at all, a link or a broken file included: then the work path must read it.
@@ -3806,12 +3812,14 @@ const readIndex = (path) => {
 const collectRefusal = ({ values, manifest, config }) => {
   if (manifest !== null && !values.late) return 'this machine already collected its store: run devchat migrate collect --late for what changed since'
   if (manifest === null && values.late) return 'this machine has not collected its store yet: run devchat migrate collect first'
-  // On a work machine a late collect's index is the board itself, which `migrate apply` reads. A
-  // machine that collected on the work path stays a work machine, whatever its config says now.
-  const work = values.index !== undefined || isWorkMachine(config) || manifest?.collection !== 'personal'
-  if (values.late && work) return 'collect --late on a work machine comes with migrate apply'
-  return values.index === undefined && isWorkMachine(config) ? 'this machine has a term list or the work lanes on: pass the host\'s bundle as --index <file>' : null
+  // On a work machine a late collect's index is the board itself, read with GETs.
+  if (values.late && values.index !== undefined) return 'collect --late reads the board as its index: run it without --index'
+  if (values.late && isWorkCollect({ values, manifest, config }) && (config.mode === 'off' || config.boardUrl === undefined)) return 'collect --late on a work machine reads the board: set mode read or readwrite'
+  return !values.late && values.index === undefined && isWorkMachine(config) ? 'this machine has a term list or the work lanes on: pass the host\'s bundle as --index <file>' : null
 }
+
+// A machine that collected on the work path stays a work machine, whatever its config says now.
+const isWorkCollect = ({ values, manifest, config }) => values.index !== undefined || isWorkMachine(config) || (manifest !== null && manifest.collection !== 'personal')
 
 const personalLine = 'Bundling as a personal machine: shared records the guard passes, and project records of allowlisted github.com repos, leave this machine.'
 
@@ -3846,19 +3854,42 @@ const checkMachineName = ({ config, terms }) => {
 // The work path (plan §4): the host's records, then the approved candidates, each checked once more
 // against the term list as it is after the approval. No message names a term or quotes a record
 // that a check refused.
-const workBundle = ({ records, index, config, values, out, ask }) => {
+const workBundle = ({ records, onHost, late = false, kept = [], config, values, out, ask }) => {
   const terms = workTerms(config)
   checkMachineName({ config, terms })
   out(terms === null
     ? 'Bundling as a work machine with no term list: only shared records the host\'s bundle holds leave this machine.'
     : 'Bundling as a work machine: shared records the host\'s bundle holds leave this machine, and others only once you approve them.')
-  const { indexed, candidates } = workCandidates({ records, index, terms, guardReason })
+  const { indexed, candidates } = workCandidates({ records, onHost, terms, guardReason, late })
   const approved = approveCandidates({ candidates, config, values, out, ask })
   const now = workTerms(config)
   if (terms !== null && now === null) throw new UsageError('the term list went away during the collect. Nothing was written.')
   checkMachineName({ config, terms: now })
-  const kept = new Set(workFinal({ records: [...indexed, ...approved], terms: now, guardReason }))
-  return records.map((record) => (kept.has(record) ? { record } : { record, held: 'work' }))
+  // `kept` are records an earlier collect already bundled: checked again, never offered again.
+  const leaving = new Set(workFinal({ records: [...kept, ...indexed, ...approved], terms: now, guardReason }))
+  // A first collect holds every record that stays as `held:work`, as release 3's collect does; a
+  // late collect names an oversized one `held:too-long`.
+  return [...kept, ...records].map((record) => {
+    if (leaving.has(record)) return { record }
+    return { record, held: late && isTooLong(record) ? 'too-long' : 'work' }
+  })
+}
+
+// What the board holds of the migration, read with GETs: the `guide/global` records and the source
+// list, the index of a work machine's late collect. Only shared records leave a work machine. A
+// valid root stands for the learning its own subject and text say, under the rid they give, and
+// never its `rid` label: the tailnet login can write any label, and a preview edit keeps the
+// planned rid while it changes the text.
+const readWorkIndex = async (config) => {
+  const client = boardClient({ boardUrl: config.boardUrl })
+  try {
+    const records = (await pullChannel({ client, channel: globalChannel })).filter((message) => isGuideRoot({ message, channel: globalChannel }))
+    const said = records.map((message) => ({ channel: globalChannel, rid: ridOf({ channel: globalChannel, subject: message.labels.subject, text: message.text }), labels: message.labels }))
+    return boardIndexOf({ records: said, listed: await readSourceList(client) })
+  } catch (error) {
+    if (error instanceof SyncStop) throw new UsageError(`collect --late reads the board, and ${error.message}. Nothing was written.`)
+    throw error
+  }
 }
 
 const manifestEntry = ({ record: { id, fingerprint, state }, held }) => ({ id, fingerprint, state, disposition: held ? `held:${held}` : 'bundled' })
@@ -3882,6 +3913,24 @@ const placeLate = ({ manifest, records, config }) => {
   const { added, changed } = storeChanges({ manifest, records })
   const late = new Set([...manifest.records.filter((entry) => entry.late).map(({ id }) => id), ...added.map(({ id }) => id)])
   const placed = personalBundle({ records: records.filter(({ id }) => late.has(id)), config })
+  const same = changed.length === 0 && isDeepStrictEqual(lateEntries(placed), manifest.records.filter((entry) => entry.late).sort(byId))
+  return same ? null : { placed, changed }
+}
+
+// A work machine's late collect: a new shared record leaves when the board holds it (the source
+// list or its learning), or once the user approves it; an earlier late record keeps its placement,
+// and one it bundled goes through the last check again with the term list as it is now. A project
+// record never leaves a work machine: one a personal late collect bundled is held as `held:work`.
+const placeLateWork = async ({ manifest, records, config, values, out, ask }) => {
+  const { added, changed } = storeChanges({ manifest, records })
+  const earlier = new Map(manifest.records.filter((entry) => entry.late).map(({ id, disposition }) => [id, disposition]))
+  const onHost = onBoard(await readWorkIndex(config))
+  const bundledBefore = records.filter(({ id }) => earlier.get(id) === 'bundled')
+  const placed = [
+    ...workBundle({ records: added, late: true, kept: bundledBefore.filter(({ scope }) => scope === 'shared'), onHost, config, values, out, ask }),
+    ...bundledBefore.filter(({ scope }) => scope !== 'shared').map((record) => ({ record, held: 'work' })),
+    ...records.filter(({ id }) => earlier.has(id) && earlier.get(id) !== 'bundled').map((record) => ({ record, held: earlier.get(record.id).slice('held:'.length) })),
+  ]
   const same = changed.length === 0 && isDeepStrictEqual(lateEntries(placed), manifest.records.filter((entry) => entry.late).sort(byId))
   return same ? null : { placed, changed }
 }
@@ -3910,8 +3959,18 @@ const printCollect = ({ placed, records, written, out }) => {
   if (written) out(`wrote ${written}: copy it to migrate/bundles/ in the host's devchat state directory`)
 }
 
+// Where each record goes: a first collect places every record, and a late one what changed since
+// (null when nothing did), each on the personal or the work path.
+const placeCollect = async ({ work, manifest, records, config, values, cwd, out, ask }) => {
+  if (values.late) return (work ? placeLateWork : placeLate)({ manifest, records, config, values, out, ask })
+  const placed = work
+    ? workBundle({ records, onHost: inHostIndex(readIndex(pathFrom({ cwd, path: values.index }))), config, values, out, ask })
+    : personalBundle({ records, config })
+  return { placed, changed: [] }
+}
+
 /** `devchat migrate collect`: this machine's bundle and manifest, from its Field Guide store. */
-const migrateCollect = ({ args, env, cwd, out, ask }) => {
+const migrateCollect = async ({ args, env, cwd, out, ask }) => {
   const options = { 'guide-root': { type: 'string' }, index: { type: 'string' }, late: { type: 'boolean' }, lines: { type: 'string' }, yes: { type: 'string' } }
   const { values, positionals } = parseCommand({ args, options, usage: collectUsage })
   if (positionals.length > 0 || (values.lines === undefined) !== (values.yes === undefined)) throw new UsageError(collectUsage)
@@ -3925,15 +3984,14 @@ const migrateCollect = ({ args, env, cwd, out, ask }) => {
   const manifest = existsSync(manifestPath(env)) ? readJson(manifestPath(env)) : null
   const refusal = collectRefusal({ values, manifest, config })
   if (refusal) throw new UsageError(`${refusal}. Nothing was written.`)
-  const late = values.late ? placeLate({ manifest, records: store.records, config }) : null
-  if (values.late && late === null) {
+  const work = isWorkCollect({ values, manifest, config })
+  if (!work) out(personalLine)
+  const placement = await placeCollect({ work, manifest, records: store.records, config, values, cwd, out, ask })
+  if (placement === null) {
     out('The store and its placement have not changed since the last collect. Nothing was written.')
     return 0
   }
-  if (values.index === undefined) out(personalLine)
-  const placed = late?.placed ?? (values.index === undefined
-    ? personalBundle({ records: store.records, config })
-    : workBundle({ records: store.records, index: readIndex(pathFrom({ cwd, path: values.index })), config, values, out, ask }))
+  const { placed, changed } = placement
   const digest = storeDigest(store.records)
   const written = writeBundle({
     path: join(migrateDir(env), bundleName({ machine: config.machine, late: values.late })),
@@ -3941,17 +3999,17 @@ const migrateCollect = ({ args, env, cwd, out, ask }) => {
     late: values.late,
   })
   writeJsonAtomic(manifestPath(env), values.late
-    ? lateManifest({ manifest, changed: late.changed, placed, digest })
+    ? lateManifest({ manifest, changed, placed, digest })
     : {
       schema: 1, machine: config.machine, at: new Date().toISOString(), digest, bundle: bundleName({ machine: config.machine, late: false }),
-      collection: values.index === undefined ? 'personal' : 'work', records: placed.map(manifestEntry), replay: [],
+      collection: work ? 'work' : 'personal', records: placed.map(manifestEntry), replay: [],
     })
   printCollect({ placed, records: store.records, written, out })
   return 0
 }
 
 // One bundle the user copied to the host, with the SHA-256 of its bytes.
-const hostBundle = ({ dir, name }) => {
+const hostBundle = ({ dir, name, allowlist }) => {
   const bytes = readFileSync(join(dir, name))
   let bundle
   try {
@@ -3959,7 +4017,7 @@ const hostBundle = ({ dir, name }) => {
   } catch {
     throw new UsageError(`${name} is not JSON. Nothing was planned.`)
   }
-  const problem = hostBundleProblem({ bundle, guardReason })
+  const problem = hostBundleProblem({ bundle, guardReason, allowlist })
   if (problem) throw new UsageError(`${name}: ${problem}. Nothing was planned.`)
   return { name, bundle, sha256: createHash('sha256').update(bytes).digest('hex') }
 }
@@ -3967,7 +4025,8 @@ const hostBundle = ({ dir, name }) => {
 // Exactly one valid bundle for each named machine in `bundles/`, and none from another, in the named order.
 const readHostBundles = ({ env, machines }) => {
   const dir = hostBundlesDir(env)
-  const found = (existsSync(dir) ? readdirSync(dir) : []).filter((name) => name.endsWith('.json')).sort().map((name) => hostBundle({ dir, name }))
+  const { allowlist } = readConfig(env)
+  const found = (existsSync(dir) ? readdirSync(dir) : []).filter((name) => name.endsWith('.json')).sort().map((name) => hostBundle({ dir, name, allowlist }))
   const stray = found.find(({ bundle }) => !machines.includes(bundle.machine))
   if (stray) throw new UsageError(`${stray.name} is the bundle of a machine --machines does not name. Nothing was planned.`)
   const bundles = machines.map((machine) => {
@@ -4047,18 +4106,423 @@ const planFrom = ({ values, env, cwd, out }) => {
   return 0
 }
 
-const migratePlan = ({ args, env, cwd, out }) => {
-  const { values, positionals } = parseCommand({ args, options: { items: { type: 'boolean' }, machines: { type: 'string' }, from: { type: 'string' } }, usage: planUsage })
-  const itemsAsked = values.items === true && values.machines !== undefined && values.from === undefined
-  const fromAsked = values.from !== undefined && values.items === undefined && values.machines === undefined
-  if (positionals.length > 0 || itemsAsked === fromAsked) throw new UsageError(planUsage)
-  return itemsAsked ? planItems({ values, env, out }) : planFrom({ values, env, cwd, out })
+/**
+ * `devchat migrate plan --late <bundle>`: a late machine's bundle, checked as `--items` checks one and
+ * frozen as it is under its hash. `apply` resolves it against the board under the claim.
+ */
+const planLate = ({ values, env, cwd, out }) => {
+  let text
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(pathFrom({ cwd, path: values.late })))
+  } catch {
+    throw new UsageError('the late bundle is not a readable UTF-8 file. Nothing was planned.')
+  }
+  let bundle
+  try {
+    bundle = JSON.parse(text)
+  } catch {
+    throw new UsageError('the late bundle is not JSON. Nothing was planned.')
+  }
+  const problem = hostBundleProblem({ bundle, guardReason, allowlist: readConfig(env).allowlist })
+  if (problem) throw new UsageError(`the late bundle: ${problem}. Nothing was planned.`)
+  const hash = lateHash(text)
+  writeJsonAtomic(join(plansDir(env), `${hash}.json`), { schema: 1, kind: 'late', hash, bundle: text })
+  out(`late bundle of ${controlSafe(bundle.machine)}: ${bundle.records.length} record(s)`)
+  out(`plan ${hash}`)
+  out(`Run devchat migrate apply --plan ${hash}: it posts only what the board lacks, under the caps.`)
+  return 0
 }
 
-const migrateCommands = { collect: migrateCollect, plan: migratePlan }
+const migratePlan = ({ args, env, cwd, out }) => {
+  const options = { items: { type: 'boolean' }, machines: { type: 'string' }, from: { type: 'string' }, late: { type: 'string' } }
+  const { values, positionals } = parseCommand({ args, options, usage: planUsage })
+  const asked = [values.items === true, values.from !== undefined, values.late !== undefined]
+  if (positionals.length > 0 || asked.filter(Boolean).length !== 1 || (values.machines !== undefined) !== asked[0]) throw new UsageError(planUsage)
+  if (asked[0]) return planItems({ values, env, out })
+  return asked[1] ? planFrom({ values, env, cwd, out }) : planLate({ values, env, cwd, out })
+}
+
+// Apply (spec §9 step 4, R3.4b). On the host, under the profile `migrate`: the three `sys` writes run
+// as the service account through `devchat-host migrate` (one sudo prompt), and the guidance records
+// go to `guide/*` as this client. Every check runs before the claim, and again under it.
+
+const migrateProfile = 'migrate'
+
+// The roots in `sys` that carry every label of `labels` themselves, oldest first: Board's label
+// filter also matches a thread by a reply's labels (guide.json `migration`).
+const sysRoots = async ({ client, labels }) => (await pullChannel({ client, channel: 'sys', label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) }))
+  .filter((message) => !message.deleted && message.re == null && isMessageId(message.id) && Object.entries(labels).every(([key, value]) => message.labels?.[key] === value))
+  .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
+
+/** The source list's IDs: one per reply of the oldest `kind=migration-sources` root in `sys`. */
+const readSourceList = async (client) => {
+  const [root] = await sysRoots({ client, labels: { kind: 'migration-sources' } })
+  if (!root) return []
+  return (await readReplies({ client, id: root.id })).filter((reply) => !reply.deleted && /^guidance:v1:[0-9a-f]{64}$/u.test(reply.text ?? '')).map(({ text }) => text)
+}
+
+const readFrozenPlan = ({ env, hash, allowlist }) => {
+  const path = join(plansDir(env), `${hash}.json`)
+  if (!existsSync(path)) throw new UsageError(`no frozen plan ${hash} here: run devchat migrate plan --from or --late on this machine first. Nothing was applied.`)
+  let frozen
+  try {
+    frozen = readJson(path)
+  } catch {
+    throw new UsageError(`plans/${hash}.json is not JSON. Nothing was applied.`)
+  }
+  const problem = frozenPlanProblem({ frozen, hash, guardReason, allowlist })
+  if (problem) throw new UsageError(`plans/${hash}.json ${problem}. Nothing was applied.`)
+  return frozen
+}
+
+// A version's release numbers, `[major, minor, patch]`, or null when it names none.
+const releaseOf = (version) => /^(\d+)\.(\d+)\.(\d+)/u.exec(version ?? '')?.slice(1).map(Number) ?? null
+// Whether release numbers `have` are at least `need`: the first part that differs decides.
+const atLeast = (have, need) => {
+  const first = have.findIndex((part, index) => part !== need[index])
+  return first === -1 || have[first] > need[first]
+}
+
+// The app beside the board runs from the host's install, and one release stamps the package and this
+// plugin: the app must be at least this plugin's release. `probeHost` asks the selected devchat-host
+// itself.
+const hostProblem = (app) => {
+  const need = pluginVersion(pluginRoot)
+  if (releaseOf(need) === null) return null
+  const have = releaseOf(app?.version)
+  if (have !== null && atLeast(have, releaseOf(need))) return null
+  return `the board's devchat app is ${app?.version ?? 'an unknown version'}, and migrate apply in this plugin (${need}) needs devchat-host ${need} or later on the host: update devchat-host first, then run devchat-host install`
+}
+
+// The checks of the board before any write: this machine writes, the board is the one its last sync
+// read (same epoch), its app takes guidance (contract 3), and the host is at least this release.
+const applyClient = async ({ config, env }) => {
+  if (config.mode !== 'readwrite') throw new UsageError(`apply runs only in mode readwrite; this machine is in mode ${config.mode}. Nothing was applied.`)
+  const snapshot = currentSnapshot({ config, env })
+  if (!snapshot) throw new UsageError('this machine has no snapshot of its board: run devchat sync, then apply again. Nothing was applied.')
+  const client = boardClient({ boardUrl: config.boardUrl })
+  const epoch = await readBoardEpoch(client)
+  if (epoch !== snapshot.epoch) throw new UsageError(`the board epoch is ${epoch} and the snapshot's is ${snapshot.epoch}: run devchat sync, then apply again. Nothing was applied.`)
+  const app = await readAppInfo(client)
+  const problem = contractProblem(app, guidanceWrites)
+  if (problem) throw new UsageError(`${problem}: deploy ${guidanceWrites.deploy} on the host. Nothing was applied.`)
+  const host = hostProblem(app)
+  if (host) throw new UsageError(`${host}. Nothing was applied.`)
+  return client
+}
+
+// The board as apply reads it: every guidance record of every state, in every allowlisted guidance
+// channel and the plan's, the source list, the marker's `migrating`, and this plan's receipt.
+const readApplyBoard = async ({ client, config, hash, channels }) => ({
+  records: await pullGuidance({ client, allowlist: config.allowlist, channels }),
+  listed: await readSourceList(client),
+  migrating: await readMarkerLabel({ client, channel: 'sys', label: 'migrating' }),
+  receipt: (await sysRoots({ client, labels: { kind: 'migration-receipt', plan: hash } }))[0]?.labels ?? null,
+})
+
+// What the plan posts and lists against the board as it is: a frozen plan's own records and list, or
+// a late bundle resolved row by row.
+const resolveApply = ({ frozen, board, config }) => (frozen.kind === 'late'
+  ? resolveLate({ bundle: JSON.parse(frozen.bundle), board, caps: config.caps, guardReason })
+  : { records: frozen.records, list: frozen.list, outcomes: [] })
+
+// Every channel the plan may post to, read whether or not the board lists it.
+const planChannels = (frozen) => [...new Set((frozen.kind === 'late' ? JSON.parse(frozen.bundle).records.map((record) => migratedRid(record)) : frozen.records).map(({ channel }) => channel))]
+
+const capRefusal = ({ resolved, board, config, outcome }) => {
+  const [over] = capOverflows({ records: resolved.records, board, caps: config.caps })
+  if (over) throw new UsageError(`${over.channel} would hold ${over.count} ${over.state} record(s), over its cap of ${over.cap}: retire records there, or reject lines of the plan. ${outcome}`)
+}
+
+// The receipt says this plan's apply finished, and no plan holds the board: `devchat-host migrate
+// release` sets `done=1` only once each record the apply resolved stood on the board as planned. A
+// normal plan's list is frozen, so its digest must match; a late plan resolves its list from the
+// board as it is now, and a later plan may have mapped a source it listed, so it checks only the
+// digest's form.
+const isComplete = ({ frozen, board, list }) => board.receipt?.listed === '1' && board.receipt.done === '1' && board.migrating === null
+  && (frozen.kind === 'late' ? /^[0-9a-f]{64}$/u.test(board.receipt.digest ?? '') : board.receipt.digest === sourceListDigest(list))
+
+const abandonLine = (hash) => `devchat-host migrate abandon --plan ${hash}`
+
+// A plan's hash names its exact input, so planning the same plan.json, or the same late bundle file,
+// again gives the same hash, the same receipt, and the same refusal: recovery needs another input.
+// A late bundle changes only when its machine's store does.
+const lateReplan = "on the bundle's machine, retire the record in Field Guide or change its learning, run devchat migrate collect --late there, and run devchat migrate plan --late on the new bundle: the same bundle gives the same plan"
+
+// A rid that stands without the record's sources keeps standing when it is retired, and an edit or
+// a reject that keeps the learning plans the same rid again: only a line that plans another
+// learning, or retires its sources, resolves it. A late plan resolves its records only until its
+// receipt binds them; a new late plan finds the standing learning and skips the record.
+const unmappedReason = ({ line, rid, late }) => (late
+  ? `line ${line}: ${rid} stands on the board without this plan's sources, and this plan's receipt binds the record: ${lateReplan}.`
+  : `line ${line}: ${rid} stands on the board without this plan's sources, and any line that plans the same learning plans it again: in plan.json, make line ${line} a rewrite whose text says another learning, or a retire of its sources when the board's record already says it, then run devchat migrate plan --from again.`)
+
+// Each Field Guide ID the board maps, with the records (`<channel> <rid>`) whose `mig.<n>` labels name it.
+const mappedOn = (board) => {
+  const holders = new Map()
+  for (const { channel, rid, labels } of board.records) {
+    for (const [key, id] of Object.entries(labels)) if (key.startsWith('mig.')) holders.set(id, [...(holders.get(id) ?? []), `${channel} ${rid}`])
+  }
+  return holders
+}
+
+// One source, one fate: a source a plan record maps must not be mapped by another record already,
+// or retired on the source list, and a source the plan lists must not be mapped. The plan's own
+// records and list, on a rerun, pass.
+const sourceRefusal = ({ resolved, board, outcome }) => {
+  const holders = mappedOn(board)
+  const listed = new Set(board.listed)
+  for (const { line, channel, rid, labels } of resolved.records) {
+    for (const [key, id] of Object.entries(labels)) {
+      if (!key.startsWith('mig.')) continue
+      const other = (holders.get(id) ?? []).find((holder) => holder !== `${channel} ${rid}`)
+      if (other) throw new UsageError(`line ${line}: source ${id} is already mapped to ${other.split(' ')[1]} in ${other.split(' ')[0]}: reject line ${line} in plan.json, then run devchat migrate plan --from again. ${outcome}`)
+      if (listed.has(id)) throw new UsageError(`line ${line}: source ${id} is on the source list as retired: reject line ${line} in plan.json, then run devchat migrate plan --from again. ${outcome}`)
+    }
+  }
+  const mappedSource = resolved.list.find((id) => holders.has(id))
+  if (mappedSource) throw new UsageError(`source ${mappedSource}, which this plan retires, is already mapped to ${holders.get(mappedSource)[0].split(' ')[1]}: plan it again with devchat migrate plan --from. ${outcome}`)
+}
+
+// The checks of the plan against the board as read, before the claim and again under it: a receipt
+// for another list, a standing record without the plan's sources, a source another plan already
+// mapped or listed, and the caps.
+const listRefusal = ({ resolved, board, outcome }) => {
+  if (board.receipt && board.receipt.digest !== sourceListDigest(resolved.list)) {
+    const { plan } = board.receipt
+    const held = board.migrating === plan ? ` The claim for ${plan} is still held: let go of it with ${abandonLine(plan)}.` : ''
+    throw new UsageError(`the board holds a receipt for this plan with another source list (digest ${controlSafe(String(board.receipt.digest))}): the board changed since this plan's apply began.${held} ${outcome}`)
+  }
+}
+
+const boardRefusal = ({ resolved, board, config, outcome, late }) => {
+  listRefusal({ resolved, board, outcome })
+  const [unmapped] = unmappedStanding({ records: resolved.records, board })
+  if (unmapped) throw new UsageError(`${unmappedReason({ ...unmapped, late })} ${outcome}`)
+  sourceRefusal({ resolved, board, outcome })
+  capRefusal({ resolved, board, config, outcome })
+}
+
+const standsOn = (board) => {
+  const standing = new Set(board.records.map(({ channel, rid }) => `${channel} ${rid}`))
+  return ({ channel, rid }) => standing.has(`${channel} ${rid}`)
+}
+
+const hostRunProblem = ({ hostBin, result, resume }) => {
+  if (result.error?.code === 'ENOENT') return `${hostBin} was not found: install devchat-host on PATH, or pass --host-bin <path>. ${resume}`
+  if (result.error) return `${hostBin} could not run (${result.error.code ?? result.error.message}). ${resume}`
+  return null
+}
+
+/** Runs one `devchat-host migrate` step with the terminal attached, for its sudo prompt. */
+const runHost = ({ hostBin, action, hash, files = [] }) => {
+  const result = spawnSync(hostBin, ['migrate', action, '--plan', hash, ...files], { stdio: 'inherit' })
+  const resume = action === 'claim' ? 'Nothing was applied.' : `This plan may still hold the board: run apply again to resume, or let go of it with ${abandonLine(hash)}.`
+  const problem = hostRunProblem({ hostBin, result, resume })
+  if (problem) throw new UsageError(problem)
+  if (result.status !== 0) throw new UsageError(`devchat-host migrate ${action} exited ${result.status ?? 'on a signal'}. ${resume}`)
+}
+
+// The migrate steps apply needs of devchat-host (`migrate capabilities` prints `migrate <n>`): 2
+// binds the records file at `sources`, so `release` checks the records apply posted.
+const hostMigrateContract = 2
+
+// Asks the selected devchat-host, without sudo and before the claim, whether it takes these steps.
+// One older than contract 2 answers no capabilities at all.
+const probeHost = ({ hostBin }) => {
+  const result = spawnSync(hostBin, ['migrate', 'capabilities'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const problem = hostRunProblem({ hostBin, result, resume: 'Nothing was applied.' })
+  if (problem) throw new UsageError(problem)
+  const have = Number(/^migrate (\d+)$/mu.exec(result.stdout ?? '')?.[1] ?? 0)
+  if (result.status !== 0 || have < hostMigrateContract) {
+    throw new UsageError(`${hostBin} does not take this plugin's migrate steps (it needs migrate ${hostMigrateContract}, from devchat-host migrate capabilities): update devchat-host first, then run devchat-host install. Nothing was applied.`)
+  }
+}
+
+// The Field Guide IDs a record's `mig.<n>` labels map, in label order.
+const migSources = (labels) => Object.entries(labels).filter(([key]) => key.startsWith('mig.'))
+  .sort(([left], [right]) => Number(left.slice('mig.'.length)) - Number(right.slice('mig.'.length))).map(([, id]) => id)
+
+// The records file: one `<channel> <rid> <state> <source>...` line per record apply posts.
+// `devchat-host migrate sources` binds its digest to the plan's receipt before any post, and
+// `release` takes the same file and checks each line stands as planned.
+const recordsText = (records) => records.map(({ channel, rid, labels }) => `${[channel, rid, labels.state, ...migSources(labels)].join(' ')}\n`).join('')
+
+const sha256Hex = (text) => createHash('sha256').update(text).digest('hex')
+// A file under `plans/` named by its content's digest, `<name>-<sha256>`. Each apply passes
+// devchat-host the file it wrote itself, and no other apply of the plan can change it: one that
+// resolves other records writes another file.
+const planFilePath = (env, name, digest) => join(plansDir(env), `${name}-${digest}`)
+const writePlanFile = (env, name, text) => {
+  const path = planFilePath(env, name, sha256Hex(text))
+  writeAtomic(path, text)
+  return path
+}
+
+// The records this plan's receipt binds, as `{ file, records }`, or null before `sources` posted the
+// receipt. Once it has, apply posts, counts, and releases exactly the records in the file it bound,
+// `plans/<hash>.records-<digest>`, never a set resolved again from a board that has changed since
+// (a record this plan posted no longer resolves as one to post). Without that file, exactly as it
+// was, no rerun of the plan can finish it. Its lines are read as devchat-host reads them.
+const boundRecords = ({ frozen, hash, board, env, outcome }) => {
+  if (!board.receipt) return null
+  const bound = String(board.receipt.records ?? '(none)')
+  const name = `migrate/plans/${hash}.records-${controlSafe(bound)}`
+  const replan = frozen.kind === 'late' ? lateReplan : 'change plan.json and run devchat migrate plan --from again: the same plan gives the same hash'
+  const lost = (why) => new UsageError(`the board's receipt for plan ${hash} binds records ${controlSafe(bound)}, and ${why}: restore that file exactly to resume this plan, or ${replan}. ${outcome}`)
+  if (!/^[0-9a-f]{64}$/u.test(bound)) throw lost('names no records file')
+  const path = planFilePath(env, `${hash}.records`, bound)
+  if (!existsSync(path)) throw lost(`${name} is missing on this machine`)
+  const text = readFileSync(path, 'utf8')
+  if (sha256Hex(text) !== bound) throw lost(`${name} holds another file`)
+  const candidates = frozen.kind === 'late' ? latePosts(JSON.parse(frozen.bundle)) : frozen.records
+  const byLine = new Map(candidates.map((record) => [recordsText([record]).slice(0, -1), record]))
+  const lines = text.split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  const strange = lines.findIndex((line) => !byLine.has(line))
+  if (strange !== -1) throw lost(`line ${strange + 1} of ${name} is not a record of this plan`)
+  return { file: path, records: lines.map((line) => byLine.get(line)) }
+}
+
+// The guidance records of one channel in one state, as the board holds them now: of the valid
+// roots that share a rid, the one with the lowest board ID is the record, as `pullGuidance` and
+// the app read it.
+const rootsInState = async ({ client, channel, state }) => {
+  const records = new Map()
+  for (const message of (await pullChannel({ client, channel })).filter((message) => isGuideRoot({ message, channel }))) {
+    const held = records.get(message.labels.rid)
+    if (!held || BigInt(message.id) < BigInt(held.id)) records.set(message.labels.rid, message)
+  }
+  return [...records.values()].filter((message) => message.labels.state === state)
+}
+
+// A tailnet client may post to `guide/*` at any time, so the claim does not hold the caps: a record
+// is posted only while its channel has room for its state, counted right before the post.
+const capAtPost = async ({ client, planned, caps, hash }) => {
+  const { channel, labels: { state } } = planned
+  const count = (await rootsInState({ client, channel, state })).length
+  const cap = caps[channel === globalChannel ? 'global' : 'project'][state]
+  if (count >= cap) throw new UsageError(`${channel} holds ${count} ${state} record(s), at its cap of ${cap}, before line ${planned.line} (${planned.rid}) is posted: retire records there, then run apply again to resume, or let go of the board with ${abandonLine(hash)}. This plan holds the board.`)
+}
+
+// After the last post: every channel and state the plan posted to must be within its cap on the
+// board as it is now, or the apply does not finish (a record that landed beside the plan's own).
+const capAfterPosts = async ({ client, records, caps, hash }) => {
+  for (const key of new Set(records.map(({ channel, labels }) => `${channel} ${labels.state}`))) {
+    const [channel, state] = key.split(' ')
+    const roots = await rootsInState({ client, channel, state })
+    const cap = caps[channel === globalChannel ? 'global' : 'project'][state]
+    if (roots.length <= cap) continue
+    const ours = new Set(records.filter((record) => record.channel === channel).map(({ rid }) => rid))
+    const named = roots.map(({ labels }) => `${labels.rid}${ours.has(labels.rid) ? ' (this plan)' : ''}`).join(', ')
+    throw new UsageError(`${channel} holds ${roots.length} ${state} record(s), over its cap of ${cap}: ${named}. Retire records there, then run apply again to finish, or let go of the board with ${abandonLine(hash)}. This plan holds the board.`)
+  }
+}
+
+// Posts each record the board lacks, under its rid as client ID. Board replays an older post this
+// profile made under that ID, and answers duplicate_id when another profile holds it: either way
+// the record is read back, and a rid no guidance record holds in its channel stops the apply.
+const postRecords = async ({ client, records, caps, hash }) => {
+  let posted = 0
+  for (const planned of records) {
+    const { channel, rid, text, labels } = planned
+    const standing = await readGuideRecord({ client, channel, rid })
+    if (!standing) await capAtPost({ client, planned, caps, hash })
+    const { record } = standing ? { record: standing } : await landingRecord({ client, entry: { channel, text, labels, profile: migrateProfile }, laneRefusal: () => null })
+    if (!record) throw new SyncStop(`${rid} is held on the board by a post that is not a guidance record in ${channel}`)
+    if (!carriesSources({ held: record, record: planned })) throw new SyncStop(`line ${planned.line}: ${rid} stands on the board without this plan's sources`)
+    if (!standing) posted += 1
+  }
+  return posted
+}
+
+const outcomeLines = (outcomes) => {
+  const counts = new Map()
+  for (const { outcome } of outcomes) counts.set(outcome, (counts.get(outcome) ?? 0) + 1)
+  const kept = outcomes.filter(({ outcome }) => ['over 400', 'refused', 'at its cap'].includes(outcome))
+  return [
+    ...(counts.size === 0 ? [] : [[...counts].map(([outcome, count]) => `${outcome} ${count}`).join(', ')]),
+    ...kept.map(({ id, outcome }) => `${id} stays on its machine: ${outcome}`),
+  ]
+}
+
+// A plan whose receipt is complete: a normal plan's records must still stand with their sources. A
+// late plan resolves against the board as it is now, so its receipt, which the host completed only
+// once its records stood, says it finished.
+const alreadyApplied = ({ frozen, hash, board, config, out }) => {
+  const { records } = resolveApply({ frozen, board, config })
+  const missing = frozen.kind === 'late' ? [] : records.filter((record) => !standsOn(board)(record))
+  if (missing.length > 0) throw new UsageError(`plan ${hash} is complete on the board, but ${missing.length} of its record(s) no longer stand there, such as ${missing[0].rid}. Nothing was applied.`)
+  const [unmapped] = frozen.kind === 'late' ? [] : unmappedStanding({ records, board })
+  if (unmapped) throw new UsageError(`plan ${hash} is complete on the board, but ${unmappedReason(unmapped)} Nothing was applied.`)
+  out(`plan ${hash} is already applied: every record stands and its source list is complete. Nothing was applied.`)
+  return 0
+}
+
+const applySteps = async ({ hash, hostBin, env, out }) => {
+  const config = readConfig(env)
+  const frozen = readFrozenPlan({ env, hash, allowlist: config.allowlist })
+  const client = await applyClient({ config, env })
+  const channels = planChannels(frozen)
+  const before = await readApplyBoard({ client, config, hash, channels })
+  const first = resolveApply({ frozen, board: before, config })
+  if (isComplete({ frozen, board: before, list: first.list })) return alreadyApplied({ frozen, hash, board: before, config, out })
+  listRefusal({ resolved: first, board: before, outcome: 'Nothing was applied.' })
+  // An earlier run of this plan that stopped under its claim still holds the board.
+  const preClaim = before.migrating === hash ? `Nothing was applied, and this plan still holds the board: ${abandonLine(hash)} lets go of it.` : 'Nothing was applied.'
+  const late = frozen.kind === 'late'
+  const firstBound = boundRecords({ frozen, hash, board: before, env, outcome: preClaim })
+  boardRefusal({ resolved: { ...first, records: firstBound?.records ?? first.records }, board: before, config, outcome: preClaim, late })
+  // The records this apply means to post, written before its first board write.
+  if (!firstBound) writePlanFile(env, `${hash}.records`, recordsText(first.records))
+  probeHost({ hostBin })
+  runHost({ hostBin, action: 'claim', hash })
+  const board = await readApplyBoard({ client, config, hash, channels })
+  if (board.migrating !== hash) {
+    // Another apply of this plan finished between the read above and the claim: devchat-host does
+    // not claim a plan whose receipt is complete.
+    if (isComplete({ frozen, board, list: resolveApply({ frozen, board, config }).list })) return alreadyApplied({ frozen, hash, board, config, out })
+    // devchat-host writes the host's own board: this machine's board must now hold this plan's claim.
+    throw new UsageError(`devchat-host claimed a board, but ${config.boardUrl} does not show this plan's claim: point this machine at the host's board. Run apply again once it does.`)
+  }
+  const underClaim = `This plan holds the board: run apply again to resume once that is fixed, or let go of it with ${abandonLine(hash)}.`
+  const fresh = resolveApply({ frozen, board, config })
+  // Before the receipt binds a records file, the records are resolved under the claim; after, the
+  // bound file is the plan's records.
+  listRefusal({ resolved: fresh, board, outcome: underClaim })
+  const bound = boundRecords({ frozen, hash, board, env, outcome: underClaim })
+  const resolved = { ...fresh, records: bound?.records ?? fresh.records }
+  boardRefusal({ resolved, board, config, outcome: underClaim, late })
+  // This apply's own files: `sources` binds the records file, and `release` brings the same one.
+  const recordsFile = bound?.file ?? writePlanFile(env, `${hash}.records`, recordsText(resolved.records))
+  const idsFile = writePlanFile(env, `${hash}.ids`, resolved.list.map((id) => `${id}\n`).join(''))
+  runHost({ hostBin, action: 'sources', hash, files: ['--file', idsFile, '--records', recordsFile] })
+  const posted = await postRecords({ client, records: resolved.records, caps: config.caps, hash })
+  await capAfterPosts({ client, records: resolved.records, caps: config.caps, hash })
+  // `release` completes the receipt only once each of these stands on the board as planned.
+  runHost({ hostBin, action: 'release', hash, files: ['--file', recordsFile] })
+  out(`plan ${hash} applied: ${posted} record(s) posted, ${resolved.records.length - posted} already on the board, ${resolved.list.length} source(s) listed`)
+  for (const line of outcomeLines(resolved.outcomes)) out(line)
+  out('Then run devchat migrate local on every machine.')
+  return 0
+}
+
+/** `devchat migrate apply --plan <hash> [--host-bin <path>]`: posts a frozen plan to the board. */
+const migrateApply = async ({ args, env, out }) => {
+  const { values, positionals } = parseCommand({ args, options: { plan: { type: 'string' }, 'host-bin': { type: 'string' } }, usage: applyUsage })
+  if (positionals.length > 0 || !/^[0-9a-f]{64}$/u.test(values.plan ?? '')) throw new UsageError(applyUsage)
+  try {
+    return await applySteps({ hash: values.plan, hostBin: values['host-bin'] ?? 'devchat-host', env, out })
+  } catch (error) {
+    if (!(error instanceof SyncStop)) throw error
+    throw new UsageError(`${error.message}. If the board was claimed, run apply again to resume, or let go of it with ${abandonLine(values.plan)}.`)
+  }
+}
+
+const migrateCommands = { collect: migrateCollect, plan: migratePlan, apply: migrateApply }
 
 const migrate = ({ args: [subcommand, ...args], ...context }) => {
-  if (!Object.hasOwn(migrateCommands, subcommand ?? '')) throw new UsageError('usage: devchat migrate <collect|plan> ...')
+  if (!Object.hasOwn(migrateCommands, subcommand ?? '')) throw new UsageError('usage: devchat migrate <collect|plan|apply> ...')
   return migrateCommands[subcommand]({ args, ...context })
 }
 
