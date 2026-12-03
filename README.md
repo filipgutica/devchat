@@ -22,6 +22,21 @@ pnpm dev --t3 off           # no T3 connection and no bridge
 
 `pnpm dev` builds the UI once, so restart it after a change. `pnpm build && pnpm test:ui` runs the Playwright tests in `test/ui/` against a real local board.
 
+## Hub demo and proof
+
+Two scripts show and check the hub end to end against the live host (hub plan §5). Run them from a checkout of this repo (`pnpm install`) on the host, as the user who runs T3 Code, without sudo, after `devchat-host install` and `devchat-host t3-connect`:
+
+```sh
+pnpm demo:hub                          # writes ./hub-demo-<time>/: hub-demo.json, hub-demo.webm, steps.log
+pnpm proof:hub --demo hub-demo-<time>  # writes hub-proof.md there; exits 1 when a row fails
+```
+
+- Each script mints its own `full-access` T3 token, keeps it in a mode-700 directory under `$XDG_RUNTIME_DIR` (else `~/.cache`), and revokes its session and wipes the directory when it ends, also on Ctrl+C. It prints no code or token.
+- They read the host's machine map from `/etc/devchat/app.json`. Install writes that file `root:devchat 640`, so outside the `devchat` group pass the map as install took it: `--machine <name>=<T3 environment ID>`, repeated. `--machines a,b` limits the run. They reach the app through `tailscale serve` at this node's name and the port in `/etc/devchat/routes.json`, or `--url`.
+- `demo:hub` starts a `hub demo <machine>` Claude thread on each machine (`--model`, default `claudeAgent/claude-opus-5-5`) in a project Send work offers there. The thread adds a todo, starts a work item, and asks a question with the machine's own `devchat`. A machine with no such project, or whose items do not reach the board in time (`--seed-timeout`, default 300 s), is reported as not seeded, with the reason. The demo then records the UI on a 390×844 phone page: Todos, a reply to another machine's question, and Send work to another machine. At the end it marks every item it made done through the UI, as you, and archives its threads with T3's `t3_thread_organize`. Worktrees those threads made stay. `--no-record` skips the recording.
+- The recording uses Chromium. The plan names WebKit, which needs system libraries that only sudo installs on some hosts; pass `--browser webkit` where they are installed.
+- `proof:hub` writes one table of eleven checks: the host's `/devchat.json`, the T3 links, `devchat doctor` on each machine (through a short T3 thread), the demo's items and threads, the privacy gate on a machine whose work lanes are off, and the failure-path tests in `test/bridge.test.ts`. `--version` sets the least app version row 1 takes; it defaults to this checkout's `package.json`. It archives the threads it starts.
+
 ## Host setup
 
 `devchat-host` sets up the host on Linux with systemd. Install the package with npm into a folder of its own, then run `install` from your own account. It prints every step, then runs them as one root script behind one `sudo` prompt:

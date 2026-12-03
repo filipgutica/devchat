@@ -27,6 +27,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && vite build --config ui/vite.config.ts",
     "dev": "node scripts/dev.ts",
+    "demo:hub": "node scripts/hub-demo.ts",
+    "proof:hub": "node scripts/hub-proof.ts",
     "release": "semantic-release",
     "test": "node --test test/*.test.ts",
     "test:plugin": "node --test test/plugin/*.test.mjs",

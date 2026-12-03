@@ -6,3 +6,5 @@ coverage/
 .env*
 test-results/
 playwright-report/
+hub-demo-*/
+hub-proof-*/
