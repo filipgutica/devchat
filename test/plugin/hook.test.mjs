@@ -166,7 +166,7 @@ test('T1: before the switch every event prints nothing and writes no guidance st
   assert.equal(timed(() => start({})), null)
   assert.equal(timed(() => prompt({ text: `confirm fg:${globalRecord.rid}` })), null)
   assert.equal(timed(() => bash({ command: 'gh pr merge 1' })), null)
-  assert.deepEqual(files(), ['plugin-path', 'sessions', 'snapshot.json'], 'no authority.json or exposures/')
+  assert.deepEqual(files(), ['sessions', 'snapshot.json'], 'no authority.json, exposures/, or plugin path file: setup and admin activate write it')
   const sessions = files('sessions')
   assert.equal(sessions.length, 1, 'the session record is still written')
   assert.match(sessions[0], /^[0-9a-f]{32}\.json$/u, 'and no hook state')
