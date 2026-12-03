@@ -13,7 +13,8 @@ import { t3Access, t3Origin } from './settings.ts'
  *
  * 1. Preflight, minting nothing: the app's `/devchat.json` names T3's level and origin (flags only
  *    fill what an older app leaves out, and must agree with what it names); `t3` is on PATH; T3
- *    answers on its loopback origin; the app's UI route takes this host's name and the tailnet login.
+ *    names its environment on its loopback origin; the app's UI route takes this host's name and the
+ *    tailnet login.
  * 2. Mint: `t3 auth pairing create` with a random per-run tag gives a bootstrap credential, which
  *    `<origin>/oauth/token` exchanges for an access token, with which `<origin>/api/auth/pairing-token`
  *    mints the code. The minting session, found by its tag in `t3 auth session list`, is revoked then.
@@ -23,7 +24,7 @@ import { t3Access, t3Origin } from './settings.ts'
  * the command prints only its own fixed words, never T3's or the app's text. Requests go straight
  * to 127.0.0.1, never through a proxy, and follow no redirect. Whatever fails, the minting session
  * is revoked by its tag, never by label `devchat` (the app's own session may carry it), and the
- * bootstrap credential and the code are revoked by their IDs while T3 still lists them.
+ * bootstrap credential and the code are revoked by their IDs unless T3 consumed them.
  */
 
 /** A failure in this command's own fixed words: nothing from T3, the app, or a credential. */
@@ -93,6 +94,9 @@ async function target({ appPort, level, origin }: T3ConnectOptions) {
   const info = appInfo.safeParse(json)
   if (status !== 200 || !info.success) throw new T3ConnectFailure(`127.0.0.1:${appPort} is not a devchat app that answers /devchat.json`)
   const reported = info.data.t3
+  // Checked before `pick` compares or prints them: a value T3 does not take is never repeated.
+  if (reported.access !== undefined && !t3Access.safeParse(reported.access).success) throw new T3ConnectFailure('devchat reports a T3 level t3-connect cannot use: check its install')
+  if (reported.origin !== undefined && !t3Origin.safeParse(reported.origin).success) throw new T3ConnectFailure('devchat reports a T3 origin t3-connect cannot use: check its install')
   if (reported.state === 'off') throw new T3ConnectFailure('T3 is off in devchat: install with --t3-origin http://127.0.0.1:<port> and --t3-access <level> first')
   const pick = (name: string, named: string | undefined, flag: string | undefined) => {
     if (named !== undefined && flag !== undefined && named !== flag) throw new T3ConnectFailure(`devchat asks for ${name} ${named}, not ${flag}: leave out the flag, or install with the one you want`)
@@ -126,76 +130,70 @@ function tailnet(login: string | undefined) {
   return { host, login: named.toLowerCase() }
 }
 
-/** T3 answers on its origin: any HTTP answer will do. */
+/** T3 Code answers on its origin: its environment descriptor, which it serves without auth, names an environment. */
 async function checkT3(origin: string) {
-  await call('GET', `${origin}/`, {}, '', `T3 does not answer at ${origin}: start T3 Code, then run t3-connect again`)
+  const { status, json } = await call('GET', `${origin}/.well-known/t3/environment`, { accept: 'application/json' }, '',
+    `T3 does not answer at ${origin}: start T3 Code, then run t3-connect again`)
+  const environment = z.object({ environmentId: z.string() }).safeParse(json)
+  if (status !== 200 || !environment.success) throw new T3ConnectFailure(`${origin} answers, but not as T3 Code: check T3's origin in devchat`)
 }
 
-const listedPairings = z.array(z.object({ id: z.string() }).loose())
-const listedSessions = z.array(z.object({ sessionId: z.string(), client: z.object({ label: z.string().optional() }).loose().optional() }).loose())
+const listedSessions = z.array(z.object({ sessionId: z.string().min(1), client: z.object({ label: z.string().nullish() }).loose().nullish() }).loose())
 
 /**
  * The credentials one run made, revoked by what names them alone: the minting session by the run's
  * tag, which must match exactly one session, and the bootstrap credential and the code by their IDs,
- * while T3 still lists them (one T3 consumed is gone already).
+ * unless T3 consumed them. The IDs are revoked directly: `t3 auth pairing list` may not list a code.
  */
 function createCleanup(tag: string) {
   const pairings = new Set<string>()
   let session: 'none' | 'expected' | 'revoked' = 'none'
+  /** Why the minting session is not revoked yet, from the last try only: a retry that works clears it. */
+  let sessionProblem: string | null = null
   const problems: string[] = []
 
   /** The minting session, by the tag; once, right after the code is minted, and again at the end if that failed. */
   function revokeSession() {
     if (session === 'revoked') return
+    sessionProblem = null
     const listed = t3(['auth', 'session', 'list', '--json'])
     const sessions = listed === null ? null : listedSessions.safeParse(safeJson(listed))
     if (!sessions?.success) {
-      problems.push(`could not list T3's sessions to revoke the minting session; revoke the one labeled ${tag} with t3 auth session revoke`)
+      sessionProblem = `could not list T3's sessions to revoke the minting session; revoke the one labeled ${tag} with t3 auth session revoke`
       return
     }
     const ours = sessions.data.filter(({ client }) => client?.label === tag)
     if (ours.length === 0) {
-      if (session === 'expected') problems.push(`T3 lists no session labeled ${tag}; check t3 auth session list`)
+      if (session === 'expected') sessionProblem = `T3 lists no session labeled ${tag}; check t3 auth session list`
       session = 'revoked'
       return
     }
     if (ours.length > 1) {
-      problems.push(`T3 lists ${ours.length} sessions labeled ${tag}; none was revoked: check t3 auth session list`)
+      sessionProblem = `T3 lists ${ours.length} sessions labeled ${tag}; none was revoked: check t3 auth session list`
       return
     }
     if (t3(['auth', 'session', 'revoke', ours[0]?.sessionId ?? '']) === null) {
-      problems.push(`could not revoke the minting session labeled ${tag}; revoke it with t3 auth session revoke`)
+      sessionProblem = `could not revoke the minting session labeled ${tag}; revoke it with t3 auth session revoke`
       return
     }
     session = 'revoked'
   }
 
-  /** The bootstrap credential and the code, by ID, while T3 still lists them. */
-  function revokePairings() {
-    if (pairings.size === 0) return
-    const listed = t3(['auth', 'pairing', 'list', '--json'])
-    const active = listed === null ? null : listedPairings.safeParse(safeJson(listed))
-    if (!active?.success) {
-      problems.push('could not list T3\'s pairing tokens; check t3 auth pairing list for one this run made')
-      return
-    }
-    for (const { id } of active.data) {
-      if (!pairings.has(id)) continue
-      if (t3(['auth', 'pairing', 'revoke', id]) === null) problems.push('could not revoke a pairing token this run made; check t3 auth pairing list')
-    }
-  }
-
   return {
     /** A pairing token this run made, to revoke at the end unless T3 consumed it. */
     made: (id: string) => void pairings.add(id),
+    /** T3 took the pairing token, so it is gone: no revoke. */
+    consumed: (id: string) => void pairings.delete(id),
     /** The exchange answered with a token, so a session with the tag must exist. */
     sessionExpected: () => { session = 'expected' },
     revokeSession,
     /** Everything left; the problems, in fixed words, for the caller to report. */
     finish() {
       revokeSession()
-      revokePairings()
-      return problems
+      for (const id of pairings) {
+        if (t3(['auth', 'pairing', 'revoke', id]) === null) problems.push('could not revoke a pairing token this run made; check t3 auth pairing list')
+      }
+      return sessionProblem === null ? problems : [sessionProblem, ...problems]
     },
   }
 }
@@ -226,15 +224,20 @@ async function mintAndHandOff({ level, origin, appPort, authority, login, cleanu
   })
   const exchanged = await call('POST', `${origin}/oauth/token`, { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, form.toString(),
     'T3 did not answer the token exchange')
+  if (exchanged.status === 200) {
+    // T3 took the bootstrap credential and made a session with the tag.
+    cleanup.consumed(bootstrap.data.id)
+    cleanup.sessionExpected()
+  }
   const access = z.object({ access_token: z.string().min(1) }).safeParse(exchanged.json)
   if (exchanged.status !== 200 || !access.success) throw new T3ConnectFailure('T3 refused the token exchange')
-  cleanup.sessionExpected()
 
   let minted
   try {
     minted = await call('POST', `${origin}/api/auth/pairing-token`, {
       authorization: `Bearer ${access.data.access_token}`, 'content-type': 'application/json', accept: 'application/json',
-    }, JSON.stringify({ access: level, label: 'devchat' }), 'T3 did not answer the request for a code')
+    }, JSON.stringify({ access: level, label: 'devchat' }),
+    'T3 did not answer the request for a code; if it made one, nothing can name it to revoke, and it expires unused in 5 minutes')
   } finally {
     // The access token is spent: its session goes now, whatever the mint answered.
     cleanup.revokeSession()
@@ -251,6 +254,8 @@ async function mintAndHandOff({ level, origin, appPort, authority, login, cleanu
     host: authority, 'tailscale-user-login': login, 'sec-fetch-site': 'same-origin', origin: `https://${authority}`, 'content-type': 'application/json',
   }, JSON.stringify({ code: code.data.credential }), 'the devchat app did not answer the connect request')
   const connected = z.object({ state: z.literal('connected'), expiresAt: z.iso.datetime() }).safeParse(handed.json)
+  // The app's exchange took the code: T3 consumed it.
+  if (handed.status === 200) cleanup.consumed(code.data.id)
   if (handed.status === 400) throw new T3ConnectFailure('devchat refused the approval code: check that the level matches, then run t3-connect again')
   if (handed.status !== 200 || !connected.success) throw new T3ConnectFailure('devchat could not complete the approval with T3; run t3-connect again')
   return connected.data.expiresAt

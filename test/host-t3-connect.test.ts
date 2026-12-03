@@ -29,7 +29,8 @@ type Step = 'exchange' | 'mint' | 'decision' | 'redirect'
  */
 async function startT3(t: TestContext) {
   const pairings = new Map<string, Pairing>()
-  const sessions = new Map<string, { label: string }>()
+  /** Each session's `client`, as `t3 auth session list` gives it: T3 may give none, or one without a label. */
+  const sessions = new Map<string, { label?: string | null } | null>()
   const accessTokens = new Map<string, string>()
   const grants = new Map<string, string>()
   const fake = {
@@ -44,6 +45,8 @@ async function startT3(t: TestContext) {
     fail: null as Step | null,
     /** Sessions T3 holds that are not this run's, as the app's own `devchat` one. */
     sessions,
+    /** `t3` commands, such as `auth session list`, that fail once, the next time they run. */
+    failOnce: new Set<string>(),
     pairings,
     issued: [] as string[],
   }
@@ -68,15 +71,17 @@ async function startT3(t: TestContext) {
     const flag = (name: string) => args[args.indexOf(name) + 1]
     const command = args.filter((arg) => !arg.startsWith('--')).slice(0, 3).join(' ')
     fake.events.push(`t3 ${command || args[0]}`)
+    if (fake.failOnce.delete(command)) return { status: 1, stdout: '' }
     if (args[0] === '--version') return { status: 0, stdout: '0.1.14\n' }
     if (command.startsWith('auth pairing create')) {
       const pairing: Pairing = { id: `pair-${++n}`, credential: issue('BOOT'), label: flag('--label') ?? '', kind: 'bootstrap' }
       pairings.set(pairing.id, pairing)
       return { status: 0, stdout: `${JSON.stringify({ id: pairing.id, credential: pairing.credential, label: pairing.label, scopes: [], expiresAt: '2026-12-02T12:05:00.000Z' }, null, 2)}\n` }
     }
-    if (command === 'auth pairing list') return { status: 0, stdout: JSON.stringify([...pairings.values()].map(({ id, label }) => ({ id, label }))) }
+    // As T3 may: the list leaves out approval codes, the ones /api/auth/pairing-token made.
+    if (command === 'auth pairing list') return { status: 0, stdout: JSON.stringify([...pairings.values()].filter(({ kind }) => kind === 'bootstrap').map(({ id, label }) => ({ id, label }))) }
     if (command === 'auth pairing revoke') return { status: pairings.delete(args[3] ?? '') ? 0 : 1, stdout: '' }
-    if (command === 'auth session list') return { status: 0, stdout: JSON.stringify([...sessions].map(([sessionId, { label }]) => ({ sessionId, method: 'bearer', scopes: [], client: { label } }))) }
+    if (command === 'auth session list') return { status: 0, stdout: JSON.stringify([...sessions].map(([sessionId, client]) => ({ sessionId, method: 'bearer', scopes: [], client }))) }
     if (command === 'auth session revoke') return { status: sessions.delete(args[3] ?? '') ? 0 : 1, stdout: '' }
     return { status: 2, stdout: '' }
   }
@@ -87,7 +92,7 @@ async function startT3(t: TestContext) {
     if (path !== '/fake/cli') fake.events.push(path)
     const text = await body(incoming)
     if (path === '/fake/cli') return json(response, 200, cli(JSON.parse(text) as string[]))
-    if (path === '/') return response.writeHead(200).end('T3 Code')
+    if (path === '/.well-known/t3/environment') return json(response, 200, { environmentId: 'env-host', label: 'host' })
     if (path === '/oauth/token') {
       const form = new URLSearchParams(text)
       const pairing = [...pairings.values()].find(({ credential, kind }) => kind === 'bootstrap' && credential === form.get('subject_token'))
@@ -201,8 +206,10 @@ const ports = (port: number) => ['--app-port', String(port), '--https-port', '84
 
 test('t3-connect mints a code headlessly, hands it to the app\'s connect route, and leaves no minting session or pairing token behind', async (t) => {
   const fake = await startT3(t)
-  // The app's own session, labeled devchat: never revoked by this run.
+  // The app's own session, labeled devchat: never revoked by this run. Nor are sessions with no client or no label.
   fake.sessions.set('session-app', { label: 'devchat' })
+  fake.sessions.set('session-web', null)
+  fake.sessions.set('session-cli', { label: null })
   const app = await startApp(t, fake.origin)
   const bin = await fakeBin(t)
   const result = await run(bin, fake.origin, ports(app.port))
@@ -213,7 +220,7 @@ test('t3-connect mints a code headlessly, hands it to the app\'s connect route, 
   const saved = JSON.parse(await readFile(join(app.dir, 't3.json'), 'utf8')) as { origin: string; access: string; token: string }
   assert.deepEqual([saved.origin, saved.access], [fake.origin, 'auto'])
   assert.match(saved.token, /^MCP-SECRET-/)
-  assert.deepEqual([...fake.sessions.keys()], ['session-app'], 'only the app\'s own session is left')
+  assert.deepEqual([...fake.sessions.keys()], ['session-app', 'session-web', 'session-cli'], 'only the minting session went')
   assert.deepEqual([...fake.pairings.keys()], [], 'the bootstrap credential and the code were both used')
   assertNoSecret(fake, result)
   // The minting session went by its tag, the run's own, and right after the mint.
@@ -221,12 +228,23 @@ test('t3-connect mints a code headlessly, hands it to the app\'s connect route, 
   assert.match(create[create.indexOf('--label') + 1] ?? '', /^devchat-t3-connect-[0-9a-f]{16}$/)
   assert.deepEqual(create.filter((arg, at) => create[at - 1] === '--scope'), ['access:write', 'orchestration:read', 'orchestration:operate'])
   assert.deepEqual(fake.events, [
-    't3 --version', '/', 't3 auth pairing create', '/oauth/token', '/api/auth/pairing-token', 't3 auth session list', 't3 auth session revoke',
-    '/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token', 't3 auth pairing list',
-  ])
+    't3 --version', '/.well-known/t3/environment', 't3 auth pairing create', '/oauth/token', '/api/auth/pairing-token', 't3 auth session list', 't3 auth session revoke',
+    '/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token',
+  ], 'T3 consumed both pairing tokens, so nothing is left to revoke')
   assert.deepEqual(fake.paths.filter((path) => !path.startsWith('/fake/')), [
-    '/', '/oauth/token', '/api/auth/pairing-token', '/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token',
+    '/.well-known/t3/environment', '/oauth/token', '/api/auth/pairing-token', '/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token',
   ])
+})
+
+test('t3-connect connects with no problem left when listing the sessions fails once and the retry revokes the minting session', async (t) => {
+  const fake = await startT3(t)
+  const app = await startApp(t, fake.origin)
+  fake.failOnce.add('auth session list')
+  const result = await run(await fakeBin(t), fake.origin, ports(app.port))
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(result.stderr, '')
+  assert.deepEqual([...fake.sessions.keys()], [])
+  assert.deepEqual(fake.events.filter((event) => event.startsWith('t3 auth session')), ['t3 auth session list', 't3 auth session list', 't3 auth session revoke'])
 })
 
 test('t3-connect asks for the Full access scopes when the app does', async (t) => {
@@ -276,13 +294,16 @@ test('t3-connect mints nothing when the app does not answer, T3 is off in it, t3
   assert.equal(down.code, 1)
   assert.match(down.stderr, /the devchat app does not answer/)
 
-  const off = createApp({ version: '0.0.0', openBoard: () => { throw new Error('unused') } })
+  // An app built without t3: /devchat.json says T3 is off.
+  const { handle, close } = createMemoryBoard()
+  t.after(close)
+  const off = createApp({ version: '0.0.0', openBoard: () => handle })
   off.listen(0, '127.0.0.1')
   await once(off, 'listening')
   t.after(() => off.close())
-  // The app's describe fails without a board, so /devchat.json answers 500: not a devchat app that answers.
   const offResult = await run(await fakeBin(t), fake.origin, ports((off.address() as AddressInfo).port))
   assert.equal(offResult.code, 1)
+  assert.match(offResult.stderr, /T3 is off in devchat/)
 
   const noT3 = await run(await fakeBin(t, { t3: false }), fake.origin, ports(app.port))
   assert.equal(noT3.code, 1)
@@ -303,6 +324,17 @@ test('t3-connect mints nothing when the app does not answer, T3 is off in it, t3
   const t3Down = await run(await fakeBin(t), fake.origin, ports(staleT3.port))
   assert.equal(t3Down.code, 1)
   assert.match(t3Down.stderr, /T3 does not answer at http:\/\/127\.0\.0\.1:/)
+  assert.equal(minted(), false)
+
+  // Something answers on the origin, but not as T3 Code: no environment at /.well-known/t3/environment.
+  const impostor = createServer((_request, response) => void response.writeHead(200, { 'content-type': 'text/plain' }).end('hello'))
+  impostor.listen(0, '127.0.0.1')
+  await once(impostor, 'listening')
+  t.after(() => new Promise((done) => impostor.close(done)))
+  const notT3 = await startApp(t, `http://127.0.0.1:${(impostor.address() as AddressInfo).port}`)
+  const notT3Result = await run(await fakeBin(t), fake.origin, ports(notT3.port))
+  assert.equal(notT3Result.code, 1)
+  assert.match(notT3Result.stderr, /answers, but not as T3 Code/)
   assert.equal(minted(), false)
 
   const withLogin = await run(await fakeBin(t, { self: tagged }), fake.origin, [...ports(app.port), '--login', login])
@@ -348,5 +380,27 @@ test('With an app that reports no level or origin, the flags fill them in, and t
   const filled = await run(bin, fake.origin, [...ports(port), '--level', 'auto', '--t3-origin', fake.origin])
   assert.equal(filled.code, 1)
   assert.match(filled.stderr, /UI route does not offer a T3 connection/)
-  assert.deepEqual(fake.events, ['t3 --version', '/'], 'it checked t3 and T3, then minted nothing')
+  assert.deepEqual(fake.events, ['t3 --version', '/.well-known/t3/environment'], 'it checked t3 and T3, then minted nothing')
+})
+
+test('t3-connect refuses a level or origin the app reports that T3 does not take, in fixed words that do not repeat it, minting nothing', async (t) => {
+  const fake = await startT3(t)
+  let reported: Record<string, string> = {}
+  const app = createServer((_request, response) => void response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ app: 'devchat', t3: { state: 'not-connected', ...reported } })))
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  t.after(() => new Promise((done) => app.close(done)))
+  const bin = await fakeBin(t)
+  for (const [odd, flags] of [
+    [{ access: 'odd-level', origin: fake.origin }, ['--level', 'auto']],
+    [{ access: 'auto', origin: 'https://odd-origin.example.com' }, ['--t3-origin', fake.origin]],
+    [{ access: 'odd-level', origin: fake.origin }, []],
+  ] as const) {
+    reported = odd
+    const result = await run(bin, fake.origin, [...ports((app.address() as AddressInfo).port), ...flags])
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /devchat reports a T3 (level|origin) t3-connect cannot use/)
+    assert.doesNotMatch(result.stderr, /odd/)
+  }
+  assert.deepEqual(fake.argv, [], 't3 was never run')
 })
