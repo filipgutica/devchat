@@ -198,6 +198,8 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
 
   // 3. `devchat doctor` on each machine, through a short thread there.
   const lanes = new Map<string, string | null>()
+  /** Whether each machine's doctor printed a `whoami` line, so its writes go through `/mcp` (row 4 then expects `mv=1`). */
+  const throughMcp = new Map<string, boolean>()
   for (const machine of machines) {
     const three = { n: 3, check: 'Each machine is who it says', how: '`devchat doctor` in a T3 thread on the machine', expected: `whoami machine ${machine.name}; plugin version equals the host's`, machine: machine.name }
     try {
@@ -211,7 +213,9 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
         add({ ...three, actual: ran.why, result: 'fail' })
         continue
       }
-      lanes.set(machine.name, parseDoctor(ran.answer).lanes)
+      const parsed = parseDoctor(ran.answer)
+      lanes.set(machine.name, parsed.lanes)
+      throughMcp.set(machine.name, parsed.mcp !== null && / mcp: whoami machine /.test(parsed.mcp))
       add({ ...three, ...doctorRow({ machine: machine.name, answer: ran.answer, hostVersion }) })
     } catch (error) {
       add({ ...three, actual: failed(error), result: 'fail' })
@@ -219,7 +223,7 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
   }
 
   // 4–9: what the demo left on the board and in T3.
-  await demoRows({ t3, serve, machines, demo, add, failed, hostName })
+  await demoRows({ t3, serve, machines, demo, add, failed, hostName, throughMcp })
 
   // 10. The privacy gate, on a machine other than the host whose work lanes are off: a lane takes a
   // write from a folder with no repo by design, so it would not test the gate.
@@ -254,8 +258,9 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
 }
 
 /** Rows 4–9, from `hub-demo.json` and what the UI and T3 read now. Without a demo, each skips. */
-async function demoRows({ t3, serve, machines, demo, add, failed, hostName }: {
+async function demoRows({ t3, serve, machines, demo, add, failed, hostName, throughMcp }: {
   t3: HubT3; serve: Serve; machines: readonly HubMachine[]; demo: DemoRecord | null; add: (row: Row) => void; failed: (error: unknown) => string; hostName: string
+  throughMcp: ReadonlyMap<string, boolean>
 }) {
   const byName = new Map(machines.map((machine) => [machine.name, machine]))
   const on = (name: string) => {
@@ -268,10 +273,12 @@ async function demoRows({ t3, serve, machines, demo, add, failed, hostName }: {
   // 4. Origin stored on one item per seeded machine.
   if (seeded.length === 0) add({ n: 4, check: 'Origin stored', how: 'GET /api/ui/thread?rid=<todo rid>', expected: 'machine, mv=1, harness, thread, title set', actual: demo ? 'the demo seeded no machine' : noDemo, result: 'skip', machine: 'none' })
   for (const entry of seeded) {
-    const four = { n: 4, check: 'Origin stored', how: `GET /api/ui/thread?rid=${entry.todo?.rid}`, expected: `machine ${entry.name}, mv=1, harness, thread, title set`, machine: entry.name }
+    // `mv` marks a root MCP `post` wrote: expected unless row 3 showed the machine's doctor with no `whoami`, an older plugin that posts to inbox.
+    const mv = throughMcp.get(entry.name) !== false
+    const four = { n: 4, check: 'Origin stored', how: `GET /api/ui/thread?rid=${entry.todo?.rid}`, expected: `machine ${entry.name}, ${mv ? 'mv=1' : 'no mv (its doctor shows no /mcp)'}, harness, thread, title set`, machine: entry.name }
     try {
       const { labels } = (await readThread(serve, entry.todo?.rid ?? '')).root
-      const ok = labels.machine === entry.name && labels.mv === '1' && Boolean(labels.harness && labels.thread && labels.title)
+      const ok = labels.machine === entry.name && (!mv || labels.mv === '1') && Boolean(labels.harness && labels.thread && labels.title)
       add({ ...four, actual: ['machine', 'mv', 'harness', 'thread', 'title'].map((key) => `${key}=${labels[key] ?? '(unset)'}`).join(', '), result: ok ? 'pass' : 'fail' })
     } catch (error) {
       add({ ...four, actual: failed(error), result: 'fail' })
@@ -306,7 +313,8 @@ async function demoRows({ t3, serve, machines, demo, add, failed, hostName }: {
       const { messages } = await t3.read({ threadId, limit: 100, ...on(reply.machine) })
       const envelopes = messages.filter(({ role, text }) => role === 'user' && text.split('\n', 1)[0] === envelopeLine(reply.rid))
       const key = envelopes[0]?.text.split('\n').at(-1)?.replace(/^devchat-attempt: /, '') ?? ''
-      const keyed = attemptKey.safeParse(key).success ? messages.filter(({ text }) => text.includes(key)).length : 0
+      // Sends only: the thread's agent may quote the envelope in its answer.
+      const keyed = attemptKey.safeParse(key).success ? messages.filter(({ role, text }) => role === 'user' && text.includes(key)).length : 0
       deliveredAt = envelopes[0]?.createdAt ?? null
       add({ ...six, actual: `${envelopes.length} envelope(s) in ${threadId}; attempt key in ${keyed} message(s)`, result: envelopes.length === 1 && keyed === 1 ? 'pass' : 'fail' })
     } catch (error) {

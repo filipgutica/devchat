@@ -66,3 +66,20 @@ test('A machine whose items never reach the board is not seeded once the wait ru
   assert.deepEqual(demo.cleanup?.done, [])
   assert.deepEqual(hub.archived, [{ threadId: desktop?.thread?.threadId, environmentId: 'env-desktop' }])
 })
+
+test('A recording that fails, and a machine that made only its todo, still leave every item the run made done and its threads archived', async (t) => {
+  const hub = await startHub(t, { todoOnly: ['desktop'] })
+  const log = createLog({ quiet: true })
+  const demo = await runDemo({
+    t3: hub.t3, serve: hub.serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: 'webkit', seedTimeoutMs: 300, pollMs: 50,
+    record: async () => { throw new Error('browserType.launch: Host system is missing dependencies to run browsers.') },
+  })
+  const desktop = demo.machines.find(({ name }) => name === 'desktop')
+  assert.equal(desktop?.seeded, false)
+  assert.match(desktop?.reason ?? '', /^the board showed no open question from it within/)
+  // No machine was seeded, so the recording ran with nothing to answer, and failed.
+  assert.deepEqual(demo.recording, { video: null, problems: ['the recording failed: browserType.launch: Host system is missing dependencies to run browsers.'] })
+  assert.deepEqual(demo.cleanup?.done, ['demo-todo-1'])
+  assert.equal((await readThread(hub.serve, 'demo-todo-1')).root.labels.status, 'done')
+  assert.deepEqual(hub.archived, [{ threadId: desktop?.thread?.threadId, environmentId: 'env-desktop' }])
+})

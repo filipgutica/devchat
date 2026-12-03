@@ -161,3 +161,20 @@ test('A doctor thread whose run does not end in time fails row 3 with that reaso
   assert.deepEqual(rows.filter(({ n }) => n === 3).map(({ result, actual }) => [result, actual]), [['fail', 'the thread\'s run did not end within 0 s']])
   assert.equal(hub.archived.length, 1)
 })
+
+test('Row 4 expects mv=1 only from a machine whose doctor goes through /mcp: an older plugin that posts to inbox fails row 3, not row 4', async (t) => {
+  const older = doctor({ machine: 'desktop', plugin: 'dev', mcp: 'ok   app: devchat dev, intent contract 4, T3 connected' })
+  const hub = await startHub(t, { answers: { 'hub proof doctor desktop': older, 'hub proof doctor studio': doctor({ machine: 'studio', plugin: 'dev' }) } })
+  const log = createLog({ quiet: true })
+  const machines = hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'studio'] })
+  const demo = await runDemo({ t3: hub.t3, serve: hub.serve, machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: null, seedTimeoutMs: 10_000, pollMs: 50 })
+  const { rows } = await runProof({
+    t3: hub.t3, serve: hub.serve, machines, demo, version: '0.0.0-development', log, threadTimeoutMs: 5000, pollMs: 50,
+    failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
+  })
+  const row = (n: number, machine: string) => rows.find((one) => one.n === n && one.machine === machine)
+  assert.equal(row(3, 'desktop')?.result, 'fail')
+  assert.equal(row(3, 'desktop')?.actual, 'doctor printed no mcp line')
+  assert.equal(row(4, 'desktop')?.expected, 'machine desktop, no mv (its doctor shows no /mcp), harness, thread, title set')
+  assert.equal(row(4, 'desktop')?.result, 'pass', row(4, 'desktop')?.actual)
+})

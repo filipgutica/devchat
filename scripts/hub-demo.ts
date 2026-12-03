@@ -15,7 +15,7 @@ import { z } from 'zod'
 import { T3Error } from '../src/server/t3-port.ts'
 import {
   archiveThreads, createLog, createServe, HubFailure, hubMachines, markDone, openQuestions, openRoots, openRunToken, readMachineMap,
-  readThread, serveUrl, waitFor, type HubMachine, type HubT3, type Log, type Serve,
+  readThread, search, serveUrl, waitFor, type HubMachine, type HubT3, type Log, type Serve,
 } from './hub-run.ts'
 import type { RecordPlan, RecordResult } from './hub-record.ts'
 
@@ -147,8 +147,10 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
       const [todos, questions] = await Promise.all([openRoots(serve, 'todos'), openQuestions(serve)])
       const left: string[] = []
       for (const entry of demo.machines.filter(({ seeded, seenAt }) => seeded && !seenAt)) {
-        const todo = todos.find(({ text, labels, createdAt }) => text === todoText(entry.name) && labels.machine === entry.name && fresh(createdAt))
-        const work = questions.find(({ text, labels, createdAt }) => text === workText(entry.name) && labels.machine === entry.name && fresh(createdAt))
+        // Ignoring case: a root that came in through inbox carries the machine's own name for itself (P9).
+        const from = (labels: Record<string, string>) => labels.machine?.toLowerCase() === entry.name.toLowerCase()
+        const todo = todos.find(({ text, labels, createdAt }) => text === todoText(entry.name) && from(labels) && fresh(createdAt))
+        const work = questions.find(({ text, labels, createdAt }) => text === workText(entry.name) && from(labels) && fresh(createdAt))
         if (todo?.labels.rid) entry.todo = { rid: todo.labels.rid, repo: todo.labels.repo ?? '', originThread: todo.labels.thread ?? null }
         if (work?.labels.rid) entry.work = { rid: work.labels.rid, repo: work.labels.repo ?? '', originThread: work.labels.thread ?? null }
         if (entry.todo && entry.work) entry.seenAt = new Date().toISOString()
@@ -178,12 +180,14 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
     const launchProject = launchTo && offered.get(launchTo.name)?.[0]
     if (!replyTo) log.step('record: no seeded machine other than the host, so the recording answers no question')
     if (!launchProject) log.step('record: no machine other than the host has a project Send work offers, so the recording sends no work')
+    // A recording that fails, such as a browser that does not start, still leaves the cleanup to run.
     const recorded = await record({
       todos: seeded.flatMap(({ name, todo }) => (todo ? [{ machine: name, repo: todo.repo, text: todoText(name) }] : [])),
       reply: replyTo?.work && { machine: replyTo.name, repo: replyTo.work.repo, root: replyTo.work.rid, text: questionText },
       launch: launchTo && launchProject && { machine: launchTo.name, repo: launchProject.repo, model: launchModel, text: launchText },
-    })
+    }).catch((error: unknown): RecordResult => ({ video: null, problems: [`the recording failed: ${error instanceof Error ? error.message.split('\n')[0] : 'failed'}`] }))
     demo.recording = { video: recorded.video, problems: recorded.problems }
+    for (const problem of recorded.problems) log.step(`record: ${problem}`)
     if (recorded.reply && replyTo?.work) demo.reply = { machine: replyTo.name, root: replyTo.work.rid, ...recorded.reply }
     if (recorded.launch && launchTo && launchProject) {
       const root = await readThread(serve, recorded.launch.rid).then(({ root: view }) => view, () => null)
@@ -196,7 +200,13 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
   }
 
   // Clean up: every root the run made, done as the user through the UI route; then its threads, archived.
-  const roots = [...seeded.flatMap(({ todo, work }) => [todo?.rid, work?.rid]), demo.launch?.rid].filter((rid): rid is string => rid !== undefined)
+  // Those of a machine that was not seeded too, and any that reached the board after the wait.
+  const ours = new Set(demo.machines.flatMap(({ name }) => [todoText(name), workText(name)]))
+  const late = (await search(serve, 'hub demo:').catch(() => []))
+    .filter(({ text, labels, createdAt }) => ours.has(text) && fresh(createdAt) && labels.status !== 'done' && labels.status !== 'dropped')
+  const roots = [...new Set([
+    ...demo.machines.flatMap(({ todo, work }) => [todo?.rid, work?.rid]), ...late.map(({ labels }) => labels.rid), demo.launch?.rid,
+  ].filter((rid): rid is string => rid !== undefined))]
   const cleanup = { done: [] as string[], archived: [] as string[], problems: [] as string[] }
   for (const root of roots) {
     const status = await markDone(serve, root).catch(() => 0)
