@@ -1379,7 +1379,7 @@ test('M3 rule 1: with neither harness command on PATH, or no field-guide plugin 
   assert.equal(flagOf(other).guidance, 'devchat')
 })
 
-test('M3 rule 4: a capture in the Field Guide store after the switch fails devchat doctor, naming the count and collect --late', async () => {
+test('M3 rule 4: a capture in the Field Guide store after the switch fails devchat doctor, naming the count and collect --late; so do an unreadable store, a switch-store.json that is missing or not its own, and a link', async () => {
   const kept = shared(learning('rule four kept'))
   const { host, store } = await migratedHost({ name: 'host-l4', records: [kept] })
   await ok(migrateLocal(host, { guideRoot: store }))
@@ -1393,8 +1393,21 @@ test('M3 rule 4: a capture in the Field Guide store after the switch fails devch
   // A retire there counts too.
   writeStore(store, [{ ...kept, status: 'withdrawn' }, shared(learning('rule four second capture'))])
   assert.match(await doctorLine(), /^FAIL Field Guide store changed since the switch: 2 records\./u)
-  // A switch-store.json that is a symbolic link is not read.
+  // A store that cannot be read is a failed check, not a crash.
+  chmodSync(store, 0o000)
+  try {
+    assert.equal(await doctorLine(), 'FAIL Field Guide store: memory.md is not readable (EACCES), and this command reads only a regular file')
+  } finally {
+    chmodSync(store, 0o755)
+  }
+  // A switch-store.json whose digest is not its records' is not the file migrate local wrote.
+  const saved = readJson(stateFile(host, 'switch-store.json'))
+  writeFileSync(stateFile(host, 'switch-store.json'), JSON.stringify({ ...saved, digest: 'f'.repeat(64) }))
+  assert.equal(await doctorLine(), 'FAIL Field Guide store: switch-store.json is not the file migrate local writes')
+  // With the flag but no switch-store.json, nothing tells a capture since the switch: that fails too.
   rmSync(stateFile(host, 'switch-store.json'))
+  assert.equal(await doctorLine(), 'FAIL Field Guide store: switch.json is here but switch-store.json is not, so nothing tells a capture in Field Guide since the switch: run devchat migrate local again')
+  // A switch-store.json that is a symbolic link is not read.
   symlinkSync(join(store, 'memory.md'), stateFile(host, 'switch-store.json'))
   assert.equal(await doctorLine(), 'FAIL Field Guide store: switch-store.json is a symbolic link')
 })
@@ -1667,6 +1680,46 @@ test('M12: with the work lanes on, the rollback list leaves out a local guidance
   mkdirSync(join(laptop.home, 'state', 'devchat', 'outbox', 'guide'), { recursive: true })
   writeFileSync(join(laptop.home, 'state', 'devchat', 'outbox', 'guide', 'g000000000001-capture-broken.json'), '{ not json')
   assert.match(await ok(exportRollback(laptop)), /^# 1 waiting guidance write\(s\) in outbox\/guide\/ left out: unreadable, or not a guidance write\. Fix or remove each such file, then export again\.$/mu)
+})
+
+test('M3 round 1, Should 5: export reads the waiting guidance writes before its board pull, and replays a waiting retire only for this board at the epoch it read', async () => {
+  const kept = shared(learning('export kept'))
+  const { host, store, hash } = await migratedHost({ name: 'r1-export', records: [kept] })
+  await ok(migrateLocal(host, { guideRoot: store }))
+  const [{ rid: keptRid }] = frozenOf(host, hash).records
+  // A project channel the pull reads after guide/global.
+  ownerRecord({ channel: 'guide/gh/example-owner/r1-export', subject: 'release-notes', text: learning('export project') })
+  const checkout = join(root, 'r1-export-tools')
+  mkdirSync(checkout)
+  await git(['init', '-q', checkout])
+  await git(['-C', checkout, 'remote', 'add', 'origin', 'git@github.com:example-owner/tools.git'])
+  await startSession({ host, cwd: checkout })
+  // A capture waits in outbox/guide/.
+  proxy.fault = (req) => (req.method === 'POST' ? 503 : null)
+  const captured = learning('export waiting capture')
+  await ok(host.run(['guide', 'capture', '--subject', 'testing', '--text', captured], { cwd: checkout, extraEnv: session }))
+  resetProxy()
+  // The export's pull reads guide/global, then the project channel. While it waits on that read, a
+  // sync sends the capture to guide/global: the pull no longer sees it there, and the outbox no longer holds it.
+  let held = false
+  proxy.fault = (req) => {
+    if (held || !req.url.includes('channel=guide%2Fgh%2F')) return null
+    held = true
+    return { until: ok(host.run(['sync'])) }
+  }
+  const output = await ok(exportRollback(host))
+  assert.ok(held, 'the export read a project channel after guide/global')
+  assert.equal(output.split('\n').filter((line) => line.startsWith('create ') && line.includes(captured)).length, 1, 'the capture the sync sent mid-export is still listed')
+  // A retire of the kept record waits, queued at another epoch: it never lands on this board.
+  resetProxy()
+  proxy.fault = (req) => (req.method === 'POST' ? 503 : null)
+  await ok(host.run(['guide', 'retire', keptRid], { cwd: checkout, extraEnv: session }))
+  resetProxy()
+  const outbox = join(host.home, 'state', 'devchat', 'outbox', 'guide')
+  const [retire] = readdirSync(outbox).filter((name) => readJson(join(outbox, name)).op === 'label')
+  writeFileSync(join(outbox, retire), JSON.stringify({ ...readJson(join(outbox, retire)), epoch: '0' }))
+  assert.doesNotMatch(await ok(exportRollback(host)), new RegExp(`^retire ${keptRid} `, 'mu'), 'a retire queued at another epoch is not replayed')
+  rmSync(join(outbox, retire))
 })
 
 test('M10a: a sync that stops after the local moves writes neither switch-store.json nor the flag, and a rerun finishes', async () => {

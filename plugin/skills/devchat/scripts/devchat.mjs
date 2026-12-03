@@ -2726,13 +2726,22 @@ const timerCheck = () => {
 const switchStoreCheck = (env) => {
   if (!guidanceSwitched(stateDir(env))) return []
   const saved = readOwnJson(switchStorePath(env))
-  if (saved === null) return [{ ok: true, line: 'Field Guide store: none recorded at the switch' }]
-  if (saved.problem || !isSwitchStore(saved.value)) return [{ ok: false, line: `Field Guide store: switch-store.json ${saved.problem ?? 'is not the file migrate local writes'}` }]
-  const store = readFieldGuideStore(saved.value.guideRoot)
+  if (saved === null) return [{ ok: false, line: 'Field Guide store: switch.json is here but switch-store.json is not, so nothing tells a capture in Field Guide since the switch: run devchat migrate local again' }]
+  if (saved.problem || !isSwitchStore(saved.value) || storeDigest(saved.value.records) !== saved.value.digest) {
+    return [{ ok: false, line: `Field Guide store: switch-store.json ${saved.problem ?? 'is not the file migrate local writes'}` }]
+  }
+  let store
+  try {
+    store = readFieldGuideStore(saved.value.guideRoot)
+  } catch (error) {
+    return [{ ok: false, line: `Field Guide store: ${saved.value.guideRoot} cannot be read (${error.code ?? 'an error'})` }]
+  }
   if (store?.problem) return [{ ok: false, line: `Field Guide store: ${store.problem}` }]
-  const { added, changed } = storeChanges({ manifest: saved.value, records: store?.records ?? [] })
-  const count = added.length + changed.length
-  if (count === 0) return [{ ok: true, line: 'Field Guide store: unchanged since the switch' }]
+  const records = store?.records ?? []
+  if (storeDigest(records) === saved.value.digest) return [{ ok: true, line: 'Field Guide store: unchanged since the switch' }]
+  const { added, changed } = storeChanges({ manifest: saved.value, records })
+  // A record whose text changed keeps its ID and state, and changes only the digest: it counts too.
+  const count = Math.max(1, added.length + changed.length)
   return [{ ok: false, line: `Field Guide store changed since the switch: ${count} ${count === 1 ? 'record' : 'records'}. Run devchat migrate collect --late here, devchat migrate plan --late and apply on the host, then devchat migrate local here.` }]
 }
 
@@ -3276,7 +3285,7 @@ const pullForExport = async ({ config, sent, guidance }) => {
     const unapplied = sent.filter((entry) => !(sentHere({ entry, config, epoch }) && isCovered({ id: entry?.inboxId, applied })))
     // After the switch, every guidance record of every state, for the guidance lines.
     const records = guidance ? await pullGuidance({ client, allowlist: config.allowlist }) : null
-    return { items: [...items, ...resolved].filter((item) => item.channel === todoChannel), unapplied, guidance: records }
+    return { items: [...items, ...resolved].filter((item) => item.channel === todoChannel), unapplied, guidance: records, epoch }
   } catch (error) {
     if (!(error instanceof SyncStop)) throw error
     return { reason: `the pull failed: ${error.message}` }
@@ -3365,16 +3374,22 @@ const guideRecordLines = ({ rid, where, text, labels, retiring }) => {
   return !isLiveState(labels.state) || retiring ? sources.map((id) => guideRetireLine({ rid, where, id })) : []
 }
 
+// The waiting guidance writes in `outbox/guide/`, read before the board pull: a sync that sends one
+// in between leaves it on the board and here, never in neither.
+const readGuideOutbox = (env) => outboxNames(guideOutboxDir(env)).map((name) => readOutboxEntry(join(guideOutboxDir(env), name))).filter(({ gone }) => !gone)
+
 /**
  * Every guidance line this machine knows: board records, waiting captures not on the board yet, and
  * `local/guide/`. A waiting write that cannot be read, or is not a guidance write, gets
- * `{ op: 'unreadable' }`, which the header counts (filip-stack#306).
+ * `{ op: 'unreadable' }`, which the header counts (filip-stack#306). A waiting retire counts only
+ * for this board at the epoch the pull read (`epoch`, null without a pull): one queued for another
+ * board, or before a reset, never lands here.
  */
-const guidanceExportLines = ({ board, env, config, hidden }) => {
-  const read = outboxNames(guideOutboxDir(env)).map((name) => readOutboxEntry(join(guideOutboxDir(env), name))).filter(({ gone }) => !gone)
+const guidanceExportLines = ({ read, board, epoch, env, config, hidden }) => {
   const isWrite = ({ entry }) => entry !== undefined && guideEntryProblem({ entry, config }) === null
   const queued = read.filter(isWrite).map(({ entry }) => entry)
-  const retiring = new Set(queued.filter(({ op, transition }) => op === 'label' && transition === 'retire').map(({ channel, rid }) => `${channel} ${rid}`))
+  const retiring = new Set(queued.filter((entry) => entry.op === 'label' && entry.transition === 'retire' && sentHere({ entry, config, epoch }))
+    .map(({ channel, rid }) => `${channel} ${rid}`))
   const standing = new Set((board ?? []).map(({ channel, rid }) => `${channel} ${rid}`))
   // Text a work lane refuses stays out of a line that would carry it off this machine (R3.3).
   const unless = (strings) => (line) => (line.op === 'create' && hidden(strings) ? { op: 'hidden' } : line)
@@ -3400,9 +3415,10 @@ const adminExport = async ({ args, env, out }) => {
   const queued = entriesIn(outboxDir(env))
   const sent = entriesIn(sentDir(env))
   const switched = guidanceSwitched(stateDir(env))
+  const guideQueued = switched ? readGuideOutbox(env) : []
   const pull = await pullForExport({ config, sent, guidance: switched })
   const all = exportLines({ pull, queued, config, env, repo })
-  const guideLines = switched ? guidanceExportLines({ board: pull.guidance, env, config, hidden: laneHidden(config) }) : []
+  const guideLines = switched ? guidanceExportLines({ read: guideQueued, board: pull.guidance, epoch: pull.epoch ?? null, env, config, hidden: laneHidden(config) }) : []
   const skipped = all.filter(({ op }) => op === 'skip').length
   const hidden = all.filter(({ op }) => op === 'hidden').length
   out(`# devchat rollback list for ${repo}. Every list you replay must name this same repo.`)
