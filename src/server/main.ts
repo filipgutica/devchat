@@ -30,7 +30,7 @@ const server = createApp({
   version, writerStats: writer.stats, shell, push, ...(t3 ? { t3: { status: t3.bridge.status, access: t3.access, origin: t3.origin } } : {}),
   ui: {
     settings, guard: guardReason, writer, onWrite: () => void loop.wake(),
-    ...(t3 ? { bridge: t3.bridge, t3: { status: t3.bridge.status, access: t3.client.access, connect: t3.client.connect } } : {}),
+    ...(t3 ? { bridge: t3.bridge, sendWork: t3.sendWork, t3: { status: t3.bridge.status, access: t3.client.access, connect: t3.client.connect } } : {}),
   },
 })
 server.listen(settings.appPort, '127.0.0.1')

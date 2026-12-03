@@ -31,6 +31,7 @@ export const labelKeys = [
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
   'private', 'block', 'react', 'digest', 'nonce', 'undeliverable', 'unconfirmed',
   'plan', 'sources', 'listed', 'edit', 'records', 'harness', 'title', 'via',
+  'mv', 'project', 'model',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
@@ -339,6 +340,11 @@ export const userWriteSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('resend'), rid: uiRid, delivery: uiRid }),
   // "Stop trying" for a delivery T3 refuses: no post; the record gets `undeliverable=given-up` and its thread goes on.
   z.strictObject({ kind: z.literal('stop'), rid: uiRid, delivery: uiRid }),
+  // Send work (hub plan §3.4): a new work item that the bridge starts as a T3 thread, with the user's
+  // text as its first message, on a machine of the host's map (`machine`), in one of that machine's
+  // T3 projects (`project`, its ID), with one of the host's launch models (`model`). The route checks
+  // all three against T3 and the host's settings before the writer posts the root.
+  z.strictObject({ kind: z.literal('launch'), rid: uiRid, machine: labelValue, project: labelValue, model: labelValue, text }),
   // The Guidance tab (D3.2): the user's writes on a guidance record, named by its channel and `rid`
   // (`target`). `act` is the record's `act` as the UI showed it, null while unset; a pin carries none (§6).
   z.strictObject({ kind: z.literal('guide-edit'), rid: uiRid, channel: guideChannel, target: guideRecordRid, act: counter.nullable(), text }),
@@ -358,5 +364,7 @@ export function reactionText(react: Reaction, onAsk: boolean) {
 export type UserWrite = z.infer<typeof userWriteSchema>
 /** A UI write on a guidance record: the app writes it in `guide/*`, as `fixtures/guide.json` gives. */
 export type GuideWrite = Extract<UserWrite, { kind: 'guide-edit' | 'guide-retire' | 'guide-undo' | 'guide-pin' }>
-/** A UI write the state writer makes as a post: every kind but `resend` and `stop`, which go to the bridge, and the guidance writes. */
-export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' | 'stop' } | GuideWrite>
+/** Send work: the UI route checks it against T3 before the state writer posts it (`StateWriter['launch']`). */
+export type LaunchWrite = Extract<UserWrite, { kind: 'launch' }>
+/** A UI write the state writer makes as a post: every kind but `resend` and `stop`, which go to the bridge, `launch`, and the guidance writes. */
+export type UserPostWrite = Exclude<UserWrite, { kind: 'resend' | 'stop' | 'launch' } | GuideWrite>

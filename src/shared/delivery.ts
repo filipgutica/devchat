@@ -4,9 +4,11 @@ import { channels, deliveryId, labelValue, rid } from './layout.ts'
 /**
  * A delivery record (§13): the root `out:<delivery id>` in `out`, which only the app writes. The
  * record, not the envelope, is the order: the coordinator acts only on what `devchat msg verify`
- * reads from it. Only a summary's record holds board text: the state below its first line.
+ * reads from it. Only a summary's record holds board text: the state below its first line. A
+ * `launch` record stands for Send work (hub plan §3.4): the bridge starts a T3 thread for the
+ * user's work root, so it has no `to` thread yet, and no coordinator ever verifies it.
  */
-export const deliveryKinds = ['order', 'answer', 'summary'] as const
+export const deliveryKinds = ['order', 'answer', 'summary', 'launch'] as const
 export type DeliveryKind = typeof deliveryKinds[number]
 
 /**
@@ -47,7 +49,7 @@ const routing = {
 /**
  * A record's labels as the app writes them: the delivery ID as `rid`, `kind`, the message (`src`),
  * its root, the ask it answers (`re`), the date, the thread it goes to (`to`: the root's own `thread`
- * when the root names one, else the coordinator thread), a random `nonce`,
+ * when the root names one, else the coordinator thread; none for a launch, whose `src` is its root), a random `nonce`,
  * and copies of the root's routing labels and `dest`. A summary has no `src`, `root`, or `re`.
  * `done=1` follows an accepted ack; a summary record gets `fwd` once its pointer is sent. The app
  * adds `digest`, as on every post it writes.
@@ -59,7 +61,7 @@ export const deliveryLabelsSchema = z.strictObject({
   root: rid.optional(),
   re: rid.optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  to: labelValue,
+  to: labelValue.optional(),
   nonce: z.string().regex(/^[0-9a-f]{32}$/),
   ...routing,
   done: z.literal('1').optional(),
@@ -78,7 +80,9 @@ export const deliveryLabelsSchema = z.strictObject({
 }).refine(({ kind, src, root, re }) => (kind === 'summary'
   ? src === undefined && root === undefined && re === undefined
   : src !== undefined && root !== undefined && (kind === 'answer' || re === undefined)),
-'A summary has no src, root, or re; an order or answer has src and root, and only an answer has re')
+'A summary has no src, root, or re; an order, answer, or launch has src and root, and only an answer has re')
+  .refine(({ kind, src, root, to }) => (kind === 'launch' ? src === root && to === undefined : to !== undefined),
+    'A launch record is its own root\'s and has no to; every other record has to')
 export type DeliveryLabels = z.infer<typeof deliveryLabelsSchema>
 
 /** A record's labels, its ID, and for a summary the board state its text carries. */

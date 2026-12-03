@@ -29,8 +29,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
   let links: T3Link[] = []
   const projectLists = new Map<string, T3Project[]>()
   const accepted = { launch: 0, send: 0 }
-  /** Each launch T3 performed, as it was asked for: the project, the title, and the first message. */
-  const launched: { threadId: string; projectId: string; title: string; message: string }[] = []
+  /** Each launch T3 performed, as it was asked for: the project, the title, the first message, the model, and the machine named. */
+  const launched: { threadId: string; projectId: string; title: string; message: string; model: string; environmentId: string | undefined }[] = []
   /** Each thread's project, title, and provider instance, as `t3_thread_list` and a read show them. */
   const meta = new Map<string, { projectId: string; title: string; providerInstanceId: string }>()
   let namespace = 1
@@ -114,11 +114,13 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
         homes.set(id, machine(environmentId))
         meta.set(id, { projectId, title, providerInstanceId: model.split('/', 1)[0] ?? model })
         addTurn(id, message)
-        launched.push({ threadId: id, projectId, title, message })
+        launched.push({ threadId: id, projectId, title, message, model, environmentId })
         return id
       })
       if (failed) throw thrown(failed)
-      return { threadId }
+      // As T3 answers (P4): the run the first message started, and its status now.
+      const { messageId: _first, ...run } = sentAs(threads.get(threadId)?.[0]?.id ?? '')
+      return { threadId, ...run }
     },
     async send({ threadId, message, clientRequestId, environmentId }) {
       calls.send += 1

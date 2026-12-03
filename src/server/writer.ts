@@ -4,12 +4,13 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type RefusalReason, type UserPostWrite,
+  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type LaunchWrite, type RefusalReason, type UserPostWrite,
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, foldVersion, isStateLabel, stateChange } from './fold.ts'
+import { modelHarness, type LaunchRefusal } from './send-work.ts'
 
 const conversationChannels: readonly string[] = [channels.todos, channels.work, channels.msg]
 
@@ -178,12 +179,16 @@ export const withDigest = <T extends { text: string; labels: Labels }>(post: T):
 function isWrittenAs(written: MessageView, post: PlannedPost) {
   // Labels the app sets on a post after writing it: a root's state, `env`, and the `pushed` that push
   // sets (§14), the `title` and `harness` the origin fill sets on a root (only together, so only once
-  // it has a `title`), the `react` the fold sets on a post the user reacted to, a root or a reply the user
+  // it has a `title`), the `thread` the bridge sets on the user's launched root, the `react` the fold sets on a post the user reacted to, a root or a reply the user
   // did not write, and the `fwd` the bridge sets on a message it forwarded. The user's replies take
   // no reaction, so a reaction's `react` is the one it was written with.
   const filled = written.re === null && written.labels.title !== undefined
+  // The `thread` the bridge sets on a root the user's Send work made, once T3 started it (hub plan
+  // §3.4). An agent's root carries the thread its client sent, so a reused rid with another still conflicts.
+  const launched = written.re === null && written.labels.by === 'user'
   const later = (key: string) => (written.re === null && (isStateLabel(key) || key === 'env' || key === 'pushed'))
     || (filled && (key === 'title' || key === 'harness'))
+    || (launched && key === 'thread')
     || (key === 'react' && (written.re === null || written.labels.by !== 'user'))
     || key === 'fwd'
   const fixed = (labels: Labels) => Object.fromEntries(Object.entries(labels).filter(([key]) => !later(key)))
@@ -203,6 +208,9 @@ type WriterOptions = {
   stateFile: string
   openBoard?: () => Board
 }
+
+/** What the route's T3 check found for a launch: the root's `env` from the machine map, and its repo from T3's project. */
+type LaunchChecked = { env: string; repo: string }
 
 /** Why the app refuses a UI write it parsed: see `writeUser`. */
 export type UserWriteRefusal = 'repo' | 'root' | 're' | 'invalid' | 'conflict'
@@ -491,6 +499,53 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
   }
 
+  /** The work root Send work posts (hub plan §2.1, §3.4): the user's, on the picked machine, with what the bridge launches. */
+  const launchPost = (write: LaunchWrite, { env, repo }: LaunchChecked): PlannedPost => withDigest({
+    channel: channels.work,
+    parent: null,
+    text: write.text,
+    labels: {
+      rid: write.rid, by: 'user', repo, machine: write.machine, env, harness: modelHarness(write.model),
+      // `mv`: the machine is the one devchat itself starts the thread on, not a client's claim.
+      mv: '1', project: write.project, model: write.model,
+    },
+  })
+
+  /**
+   * Posts a launch root and folds it, or replays it: a post already at `app:<rid>` is compared with
+   * the one this write stands for, with the `repo` and `env` it was written with (`checked` null),
+   * since the T3 check that gave them is not made again for a replay.
+   */
+  async function writeLaunch(write: LaunchWrite, checked: LaunchChecked | null): Promise<UserWriteResult> {
+    const port = createBoardPort(openBoard())
+    const id = `app:${write.rid}`
+    const written = await findOwn(port, id)
+    if (written) {
+      if (!isWrittenAs(written, launchPost(write, { env: written.labels.env ?? '', repo: written.labels.repo ?? '' }))) return { refused: 'conflict' }
+      return { rid: write.rid, state: await foldThread(port, written.id), replayed: true }
+    }
+    if (!checked) return { refused: 'conflict' }
+    const { channel, parent: _parent, ...content } = launchPost(write, checked)
+    const message = await writeCanonical(() => port.post(channel, { id, ...content }))
+    if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
+    return { rid: write.rid, state: await foldThread(port, message.id), replayed: false }
+  }
+
+  /**
+   * Send work (hub plan §3.4): the user's work root with `by=user`, `machine`, `env`, `repo`,
+   * `harness` (the model's provider), `mv=1`, and the `project` and `model` the bridge launches it
+   * with. A new write first runs `check`, the route's T3 check, outside the writer's queue, so no pass
+   * waits on T3; a replay answers from the board alone, so a retry while T3 is down still settles.
+   * Refused as `check` says, or `conflict` when the rid holds another post.
+   */
+  async function launch(write: LaunchWrite, check: () => Promise<LaunchChecked | { refused: LaunchRefusal }>): Promise<UserWriteResult | { refused: LaunchRefusal }> {
+    if (await findOwn(createBoardPort(openBoard()), `app:${write.rid}`)) return exclusive(() => writeLaunch(write, null))
+    const checked = await check()
+    if ('refused' in checked) return checked
+    // A post at the rid since the read above is compared as a replay.
+    return exclusive(() => writeLaunch(write, checked))
+  }
+
   /**
    * Writes a T3 thread's answer to the user's message `re` as the app (hub plan §3.3): a note under
    * the work root `root`, `re=<re>`, `by` the thread's `<machine>-<harness>`, and `via=t3`, then folds
@@ -522,6 +577,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   return {
     pass: () => exclusive(runPass),
     writeUser: (write: UserPostWrite) => exclusive(() => writeUserPost(write)),
+    launch,
     /** Runs another UI write, such as a guidance write, in the same queue, so it never interleaves with a pass or a post. */
     serialize: <T>(task: () => Promise<T>) => exclusive(task),
     mirror: (input: Parameters<typeof mirrorAnswer>[0]) => exclusive(() => mirrorAnswer(input)),

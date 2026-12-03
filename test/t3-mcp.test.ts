@@ -43,6 +43,10 @@ async function startStub(t: TestContext) {
   const stub = {
     fake, log, tokens, sessions,
     origin: '',
+    /** Each launch's arguments, as the app sent them. */
+    launchArgs: [] as Record<string, unknown>[],
+    /** Launches answer `runId` and `status` as null, as T3 may. */
+    launchRunNull: false,
     /** How the next answers come: a JSON body, or an event stream with a notification first, left open. */
     answer: 'json' as Answer,
     /** Unknown sessions get this: 404 after a T3 restart, or 400. */
@@ -116,7 +120,10 @@ async function startStub(t: TestContext) {
       if (name === t3Tools.launch) {
         const selection = args.modelSelection as { instanceId: string; model: string }
         assert.ok(selection.instanceId && selection.model, 'modelSelection names an instance and a model')
-        return { threadId: (await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })).threadId }
+        stub.launchArgs.push(args)
+        const launched = await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })
+        // T3's launch answer (P4): `runId` and `status` may be null.
+        return { threadId: launched.threadId, link: 't3://thread', projectId: args.projectId, modelSelection: selection, runId: stub.launchRunNull ? null : launched.runId ?? null, status: stub.launchRunNull ? null : launched.status ?? null }
       }
       if (name === t3Tools.links) {
         const { environmentId, links } = await fake.port.links()
@@ -413,6 +420,20 @@ test('environmentId goes to T3 on launch, send, and read, and only when given; a
   assert.deepEqual(projects[1], { projectId: 'project-1', title: 'p1' })
   assert.deepEqual(await client.projects({}), [], 'the host has no projects in the fake')
   assert.deepEqual(stub.log.filter(({ tool }) => tool === t3Tools.projects).map(({ environmentId }) => environmentId), ['env-laptop', 'env-laptop', undefined])
+})
+
+test('A launch answers its thread, run, and status, null ones left out, and asks T3 for no workspace strategy, so the thread starts at the project\'s checkout', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const first = await client.launch({ title: 'Fix the test', projectId: 'p', model: 'codex/gpt-6.2-sol', message: 'm', clientRequestId: 'a' })
+  assert.deepEqual(first, { threadId: first.threadId, runId: `run:${first.threadId}:1`, status: 'running' })
+  stub.launchRunNull = true
+  const second = await client.launch({ title: 'Again', projectId: 'p', model: 'claudeAgent/claude-opus-5-5', message: 'm', clientRequestId: 'b' })
+  assert.deepEqual(second, { threadId: second.threadId })
+  assert.deepEqual(stub.launchArgs.map((args) => Object.keys(args).sort()), [
+    ['clientRequestId', 'message', 'modelSelection', 'projectId', 'title'], ['clientRequestId', 'message', 'modelSelection', 'projectId', 'title'],
+  ])
+  assert.deepEqual(stub.launchArgs[1]?.modelSelection, { instanceId: 'claudeAgent', model: 'claude-opus-5-5' })
 })
 
 test('A send answers its run and status, and a read each item\'s run and the newest runs up to runLimit; a peer that leaves them out still parses', async (t) => {

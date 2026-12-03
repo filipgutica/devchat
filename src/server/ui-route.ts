@@ -2,12 +2,13 @@ import type { Board, MessageView } from '@vercel/board'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import type { Settings } from '../host/settings.ts'
-import { channels, rid, uiRid, userWriteSchema, type GuideWrite, type UserWrite } from '../shared/layout.ts'
+import { channels, rid, uiRid, userWriteSchema, type GuideWrite, type LaunchWrite, type UserWrite } from '../shared/layout.ts'
 import type { Bridge } from './bridge.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { Guard } from './guard.ts'
 import { guideChannels, guideRecords, isListedGuideChannel, writeGuide, type GuideRecord } from './guide-ui.ts'
 import { pushEndpointSchema, pushSubscriptionSchema, type Push } from './push.ts'
+import { modelHarness, type LaunchRefusal, type SendWork } from './send-work.ts'
 import { approvalCode, T3ConnectError, type T3Mcp } from './t3-mcp.ts'
 import type { T3Status } from './t3-port.ts'
 import { allThreads, findOwn, readWholeThread, withTurn, type StateWriter, type UserWriteRefusal } from './writer.ts'
@@ -16,7 +17,7 @@ export type UiRouteOptions = {
   settings: Pick<Settings, 'login' | 'host' | 'httpsPort' | 'allowlist'>
   /** The server's text guard. Without it the route refuses every write (§5, §12). */
   guard: Guard | undefined
-  writer: Pick<StateWriter, 'writeUser' | 'serialize'>
+  writer: Pick<StateWriter, 'writeUser' | 'serialize' | 'launch'>
   openBoard: () => Board
   /** Runs after each write the route made: main wakes the ingest loop (§12). */
   onWrite?: () => void
@@ -29,6 +30,8 @@ export type UiRouteOptions = {
    * approval code must be for, and the approval. Without it T3 reads as off.
    */
   t3?: { status: () => T3Status; access: T3Mcp['access']; connect: T3Mcp['connect'] }
+  /** Send work (hub plan §3.4), when T3 is configured: what the sheet offers, and the check before a launch. Without it Send work reads as off. */
+  sendWork?: Pick<SendWork, 'models' | 'machines' | 'projects' | 'check'>
   /**
    * The dev host only (`pnpm dev` on loopback): other names of `settings.host`, such as `localhost`
    * beside `127.0.0.1`, which the route takes at the same port, each with its own origin. A request
@@ -59,6 +62,20 @@ const searchLimit = 50
 const maxQuery = 200
 /** The most deliveries one `deliveries` read asks about. */
 const maxDeliveries = 50
+
+/**
+ * Why Send work refused, as the route answers it: the HTTP status, and fixed words, never T3's
+ * text. A 400 or 409 settles a write in the browser; a 503 leaves it to retry.
+ */
+const launchRefusals: Record<LaunchRefusal, [number, string]> = {
+  machine: [400, 'not a machine of the host\'s map'],
+  model: [400, 'not one of the host\'s launch models'],
+  repo: [400, 'the project\'s repo is not on the allowlist'],
+  project: [409, 'the project is not in the machine\'s T3 project list now'],
+  offline: [409, 'the machine is offline'],
+  'link-expired': [409, 'the host\'s link to the machine expired'],
+  t3: [503, 'T3 did not answer'],
+}
 
 const json = (response: ServerResponse, status: number, body: unknown) => void response
   .writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -202,7 +219,7 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
  * Any host process can forge these headers on loopback; spec §13 accepts that (agent error, not
  * an attacker), and the client CLI holds no code that calls this route.
  */
-export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push, t3, loopbackAliases = [] }: UiRouteOptions) {
+export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push, t3, sendWork, loopbackAliases = [] }: UiRouteOptions) {
   if (loopbackAliases.length > 0 && !['127.0.0.1', 'localhost'].includes(settings.host.toLowerCase())) {
     throw new Error(`loopbackAliases need a loopback host, 127.0.0.1 or localhost, not ${settings.host}`)
   }
@@ -258,11 +275,65 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       return void onWrite?.()
     }
     if (isGuideWrite(parsed.write)) return guideWrite(parsed.write, guard, response)
+    if (parsed.write.kind === 'launch') return launch(parsed.write, response)
     const result = await writer.writeUser(parsed.write)
     if ('refused' in result) return json(response, refusalStatus[result.refused], { error: 'refused', refused: result.refused })
     const { replayed, ...written } = result
     json(response, replayed ? 200 : 201, written)
     onWrite?.()
+  }
+
+  /**
+   * Send work (hub plan §3.4), once the guard passed its text: the writer posts the work root after
+   * the server's check (`SendWork['check']`) finds the model among the host's, the machine in the map
+   * and reachable, and the project in that machine's T3 list now, with an allowlisted repo. `201`
+   * `{rid, state}`, `200` for a replay, which the board answers with no T3 read. Refused: 404 while T3
+   * is off, `launchRefusals`, and the writer's `conflict` (409) or `invalid` (400).
+   */
+  async function launch(write: LaunchWrite, response: ServerResponse) {
+    if (!sendWork) return json(response, 404, { error: 'T3 is off', refused: 't3' })
+    const result = await writer.launch(write, () => sendWork.check(write))
+    if ('refused' in result) {
+      const { refused } = result
+      if (refused === 'conflict' || refused === 'invalid' || refused === 'root' || refused === 're') return json(response, refusalStatus[refused], { error: 'refused', refused })
+      const [status, error] = launchRefusals[refused]
+      return json(response, status, { error, refused })
+    }
+    const { replayed, ...written } = result
+    json(response, replayed ? 200 : 201, written)
+    onWrite?.()
+  }
+
+  /**
+   * What the Send work sheet offers (hub plan §3.4): the host's machine map, in name order, each with
+   * whether T3 can reach it now (`reachable`, `offline`, `link-expired`), and the host's launch models
+   * in order, each with its harness. One links read. 404 while T3 is off; 503 `t3` when T3 did not
+   * list the links.
+   */
+  async function sendWorkInfo(): Promise<[number, unknown]> {
+    if (!sendWork) return [404, { error: 'T3 is off', refused: 't3' }]
+    const listed = await sendWork.machines()
+    if (!listed) return [503, { error: launchRefusals.t3[1], refused: 't3' }]
+    return [200, {
+      machines: listed.machines.map(({ name, state }) => ({ name, state })),
+      models: sendWork.models.map((model) => ({ model, harness: modelHarness(model) })),
+    }]
+  }
+
+  /**
+   * The projects Send work can start a thread in on one machine (`machine`, a name of the map): those
+   * whose repo may appear on the board, by repo, each `{projectId, title, repo}`; read only from a
+   * machine T3 reaches now. Refused as `launchRefusals` says; 404 while T3 is off.
+   */
+  async function sendWorkProjects(_port: BoardPort, query: URLSearchParams): Promise<[number, unknown]> {
+    if (!sendWork) return [404, { error: 'T3 is off', refused: 't3' }]
+    const machine = query.get('machine') ?? ''
+    const read = await sendWork.projects(machine)
+    if ('refused' in read) {
+      const [status, error] = launchRefusals[read.refused]
+      return [status, { error, refused: read.refused }]
+    }
+    return [200, { machine, projects: read.projects }]
   }
 
   /**
@@ -409,7 +480,9 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       if (request.method !== 'POST' && request.method !== 'DELETE') return void response.writeHead(405, { Allow: 'POST, DELETE' }).end()
       return subscription(request, response)
     }
-    const read = name === 'deliveries' ? deliveries : name === 'guide' ? guide : name === 'push' ? pushInfo : name === 't3' ? t3Info : Object.hasOwn(reads, name) ? reads[name] : undefined
+    const read = name === 'deliveries' ? deliveries : name === 'guide' ? guide : name === 'push' ? pushInfo : name === 't3' ? t3Info
+      : name === 'send-work' ? sendWorkInfo : name === 'send-work/projects' ? sendWorkProjects
+      : Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()
     if (request.method !== 'GET') return void response.writeHead(405, { Allow: 'GET' }).end()
     // Only the devchat origin's own page reads through the user's browser (devchat#6): another

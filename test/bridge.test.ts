@@ -2052,3 +2052,176 @@ test('A turn seen complete just before the 24 hours end is still mirrored on the
   assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped, just in time.'])
   assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'answered' })
 })
+
+// Send work (hub plan §3.4, §3.5): the bridge starts a T3 thread for the user's launch root.
+
+/** The machine map's environments, as `startHost` sets them. */
+const envOf = { laptop: 'env-1', desktop: 'env-host', server: 'env-2' } as const
+
+/** Posts Send work's root `ui(n)` through the writer, as the route does once its T3 check passed. */
+async function launchRoot(host: Awaited<ReturnType<typeof startHost>>, n: number, machine: keyof typeof envOf = 'laptop', text = '# Fix the flaky push test\nIt fails one run in ten.') {
+  const write = { kind: 'launch' as const, rid: ui(n), machine, project: 'p-1', model: 'codex/gpt-6.2-sol', text }
+  const result = await host.writer.launch(write, async () => ({ env: envOf[machine], repo: 'example/project' }))
+  assert.ok(!('refused' in result), JSON.stringify(result))
+  return write
+}
+
+/** The launches the bridge made, as the machine each named. */
+const launches = (host: Awaited<ReturnType<typeof startHost>>) =>
+  host.fake.targets.filter(({ call }) => call === 'launch').map(({ environmentId }) => ({ environmentId }))
+
+test('A launch root starts one T3 thread on its machine, in its project, with its model and the rid as clientRequestId; the root gets thread, title, and fwd once', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false, mirror: true })
+  await launchRoot(host, 1)
+  await host.bridge().run()
+
+  assert.deepEqual(launches(host), [{ environmentId: 'env-1' }])
+  const [started, ...more] = host.fake.launched
+  assert.deepEqual(more, [])
+  assert.equal(started?.projectId, 'p-1')
+  assert.equal(started?.model, 'codex/gpt-6.2-sol')
+  // devchat's own title: the first line, without its Markdown mark.
+  assert.equal(started?.title, 'Fix the flaky push test')
+  const lines = started?.message.split('\n') ?? []
+  assert.deepEqual(lines.slice(0, 2), ['# Fix the flaky push test', 'It fails one run in ten.'])
+  assert.match(lines.at(-1) ?? '', /^devchat-attempt: [0-9a-f]{32}$/, 'the attempt line is last, so a watch can find the run without the launch answer')
+  const [record] = await host.records()
+  assert.deepEqual(record, {
+    rid: ui(1), kind: 'launch', src: ui(1), root: ui(1), date: record?.date, nonce: record?.nonce, repo: 'example/project', machine: 'laptop', env: 'env-1',
+  })
+  const { digest: _digest, ...labels } = (await host.posted(ui(1))).labels
+  assert.deepEqual(labels, {
+    rid: ui(1), by: 'user', repo: 'example/project', machine: 'laptop', env: 'env-1', harness: 'codex', mv: '1', project: 'p-1', model: 'codex/gpt-6.2-sol',
+    thread: started?.threadId, title: 'Fix the flaky push test', fwd: started?.threadId, status: 'open',
+  })
+
+  // Later runs start nothing more, and leave the thread as it is.
+  const labelled = (await host.posted(ui(1))).labels
+  await turn(host)
+  await turn(host)
+  assert.equal(host.fake.calls.launch, 1)
+  assert.deepEqual((await host.posted(ui(1))).labels, labelled)
+  assert.equal((await host.records()).length, 1)
+})
+
+test('A launch on the host names no environmentId, as T3 asks for its own machine; one to an offline or expired machine waits and starts once it is back', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  host.fake.setLinks([link('env-1', 'unreachable'), link('env-2', 'expired')])
+  await launchRoot(host, 1, 'desktop')
+  await launchRoot(host, 2, 'laptop')
+  await launchRoot(host, 3, 'server')
+  await host.bridge().run()
+  assert.deepEqual(launches(host), [{ environmentId: undefined }])
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3)]), { [ui(2)]: 'offline', [ui(3)]: 'link-expired' })
+  host.fake.setLinks([link('env-1'), link('env-2')])
+  await host.bridge().run()
+  assert.deepEqual(launches(host), [{ environmentId: undefined }, { environmentId: 'env-1' }, { environmentId: 'env-2' }])
+  for (const n of [1, 2, 3]) assert.ok((await host.posted(ui(n))).labels.thread, `ui(${n}) started`)
+})
+
+test('A lost launch answer holds the launch as uncertain; no run launches again, Send again does with the same clientRequestId, and Stop trying ends it', async (t) => {
+  await t.test('Send again in the same token session: T3 dedupes, so the root names the first thread', async (t) => {
+    const host = await startOriginHost(t, { coordinator: false })
+    await launchRoot(host, 1)
+    host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+    await host.bridge().run()
+    assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+    await host.bridge().run()
+    await host.bridge().run()
+    assert.equal(host.fake.calls.launch, 1, 'held: nothing to read for a thread that may exist, so nothing is launched again')
+    assert.equal((await host.posted(ui(1))).labels.thread, undefined)
+
+    assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+    await host.bridge().run()
+    assert.equal(host.fake.calls.launch, 2)
+    assert.equal(host.fake.accepted.launch, 1, 'the same clientRequestId in the same session starts no second thread')
+    assert.equal((await host.posted(ui(1))).labels.thread, host.fake.launched[0]?.threadId)
+    assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
+  })
+  await t.test('Send again after a re-approval may start a second thread, as the spec accepts', async (t) => {
+    const host = await startOriginHost(t, { coordinator: false })
+    await launchRoot(host, 1)
+    host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+    await host.bridge().run()
+    host.fake.changeNamespace()
+    assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+    await host.bridge().run()
+    assert.equal(host.fake.accepted.launch, 2)
+    assert.equal((await host.posted(ui(1))).labels.thread, host.fake.launched[1]?.threadId, 'the root names the thread T3 answered')
+  })
+  await t.test('Stop trying gives it up, unconfirmed, and nothing more is launched', async (t) => {
+    const host = await startOriginHost(t, { coordinator: false })
+    await launchRoot(host, 1)
+    host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
+    await host.bridge().run()
+    assert.equal(await host.bridge().stop(ui(1), ui(901)), 'stopped')
+    assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'given-up-unconfirmed' })
+    await host.bridge().run()
+    assert.equal(host.fake.calls.launch, 1)
+    assert.equal((await host.posted(ui(1))).labels.thread, undefined)
+  })
+})
+
+test('A launch T3 refuses pauses and is retried each run, also above the token\'s level, without marking the connection; Stop trying ends it', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await launchRoot(host, 1)
+  const bridge = host.bridge()
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite', state: 'mode-denied' })
+  await bridge.run()
+  assert.equal(bridge.status().state, 'connected', 'a launch above the token\'s level refuses only itself')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'refused' })
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite' })
+  await bridge.run()
+  assert.equal(host.fake.calls.launch, 2, 'retried next run')
+  assert.equal(await bridge.stop(ui(1), ui(901)), 'stopped')
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'given-up' })
+  await bridge.run()
+  assert.equal(host.fake.calls.launch, 2)
+})
+
+test('A launched thread\'s first turn is watched by the run its launch started, and its final message is mirrored as the report', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false, mirror: true })
+  await launchRoot(host, 1)
+  await host.bridge().run()
+  const threadId = host.fake.launched[0]?.threadId ?? ''
+  const runId = host.fake.runs(threadId)[0]?.runId ?? ''
+  assert.ok(runId)
+  host.fake.post(threadId, 'assistant', 'The push test now waits for the subscription write.', { runId })
+  host.fake.setRun(runId, 'completed')
+  await turn(host)
+  await turn(host)
+  const root = await host.posted(ui(1))
+  const reports = (await host.handle.thread(root.id)).replies.filter(({ labels }) => labels.re === ui(1) && labels.by !== 'user')
+  assert.deepEqual(reports.map(({ text, labels }) => [text, labels.by, labels.via]), [['The push test now waits for the subscription write.', 'laptop-codex', 't3']])
+  assert.deepEqual(await host.bridge().deliveries([]), { [ui(1)]: 'answered' })
+})
+
+test('A launch whose answer named no run is watched by its first message\'s attempt line', async (t) => {
+  const host = await startOriginHost(t, {
+    coordinator: false, mirror: true,
+    wrap: (port) => ({ ...port, launch: async (input) => ({ threadId: (await port.launch(input)).threadId }) }),
+  })
+  await launchRoot(host, 1)
+  await host.bridge().run()
+  const threadId = host.fake.launched[0]?.threadId ?? ''
+  const runId = host.fake.runs(threadId)[0]?.runId ?? ''
+  host.fake.post(threadId, 'assistant', 'Done.', { runId })
+  host.fake.setRun(runId, 'completed')
+  for (let n = 0; n < 3; n += 1) await turn(host)
+  const root = await host.posted(ui(1))
+  assert.deepEqual((await host.handle.thread(root.id)).replies.filter(({ labels }) => labels.via === 't3').map(({ text }) => text), ['Done.'])
+})
+
+test('A launch with no coordinator reads waiting before its first run, and a launch root off the bridge\'s eligibility is never launched', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  // A bridge that ran finds the launch root past its cursor: it waits for the next run.
+  const bridge = host.bridge()
+  await bridge.run()
+  await launchRoot(host, 1)
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'waiting' })
+  // A user work root without the launch labels, as the composer writes it, starts nothing.
+  await host.write({ kind: 'work', rid: ui(2), text: 'A work item from the UI.' })
+  await host.bridge().run()
+  assert.deepEqual(host.fake.launched.map(({ title }) => title), ['Fix the flaky push test'])
+  assert.deepEqual(await host.bridge().deliveries([ui(2)]), {})
+})

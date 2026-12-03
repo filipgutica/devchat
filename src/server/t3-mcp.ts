@@ -278,7 +278,8 @@ const toolResult = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() }).loose()).default([]),
   structuredContent: z.unknown().optional(),
 })
-const launched = z.object({ threadId: z.string().min(1) })
+/** `runId` and `status` (P4): the turn the first message starts; T3 may answer null for either. */
+const launched = z.object({ threadId: z.string().min(1), runId: z.string().min(1).nullish(), status: z.string().nullish() })
 /** `runId` and `status` (P4): the turn the message starts or waits for; optional, so a peer that leaves them out still sends. */
 const sent = z.object({ messageId: z.string().min(1), runId: z.string().min(1).nullish(), status: z.string().nullish() })
 const readPage = z.object({
@@ -483,8 +484,10 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       // The settings hold `<provider instance>/<model>`; T3 takes them apart.
       const at = model.indexOf('/')
       const modelSelection = { instanceId: model.slice(0, at), model: model.slice(at + 1) }
-      const { threadId } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId) }, launched)
-      return { threadId }
+      // No `workspaceStrategy`: T3 starts it at the project's checkout (`root`, its default), since a
+      // worktree needs a `baseRef` (P8) and `t3_project_list` names no default branch.
+      const { threadId, runId, status } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId) }, launched)
+      return { threadId, ...(runId ? { runId } : {}), ...(status ? { status } : {}) }
     },
     async send({ threadId, message, clientRequestId, environmentId }) {
       // `queue`: never steer or restart the coordinator's turn in progress.

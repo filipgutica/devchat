@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { createOriginFill, titleLabel } from '../src/server/origins.ts'
+import { createOriginFill, launchFallbackTitle, launchTitle, titleLabel } from '../src/server/origins.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import type { Intent } from '../src/shared/layout.ts'
 import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
@@ -180,4 +180,16 @@ test('Before the fill, the same rid with another harness is a reused rid, not a 
   await host.writer.pass()
   assert.equal((await host.handle.posted('reuse-1')).labels.refused, 'rid')
   assert.equal((await host.labels('work-a')).harness, 'claude')
+})
+
+test('launchTitle: the first line with text, without its Markdown mark, cut at 80 characters between code points; the fallback when the guard refuses it or nothing is left', () => {
+  assert.equal(launchTitle('\n  ## Fix the flaky push test  \nIt fails one run in ten.'), 'Fix the flaky push test')
+  assert.equal(launchTitle('- Rotate the key'), 'Rotate the key')
+  const long = `${'😀'.repeat(50)}${'a'.repeat(50)}`
+  const cut = launchTitle(long)
+  assert.equal(Array.from(cut).length, 80)
+  assert.ok(cut.endsWith('…'))
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(cut), false, 'no lone surrogate at the cut')
+  assert.equal(launchTitle('Use api_key=<secret> to deploy.\nThen check.'), launchFallbackTitle)
+  assert.equal(launchTitle('#\n\n'), launchFallbackTitle)
 })
