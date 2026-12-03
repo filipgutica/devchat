@@ -933,15 +933,23 @@ test('R2-1: a resumed apply posts and releases the records its receipt binds, ne
   resetProxy()
   const resumed = await apply(host, hash)
   assert.equal(resumed.status, 1, 'the bound record stands without its source: never applied')
-  assert.equal(resumed.stderr, `devchat: line 1: ${rid} stands on the board without this plan's sources, and any line that plans the same learning plans it again: in plan.json, make line 1 a rewrite whose text says another learning, or a retire of its sources when the board's record already says it, then run devchat migrate plan --from again. Nothing was applied.\n`)
+  const lateReplan = "on the bundle's machine, retire the record in Field Guide or change its learning, run devchat migrate collect --late there, and run devchat migrate plan --late on the new bundle: the same bundle gives the same plan"
+  assert.equal(resumed.stderr, `devchat: line 1: ${rid} stands on the board without this plan's sources, and this plan's receipt binds the record: ${lateReplan}. Nothing was applied, and this plan still holds the board: devchat-host migrate abandon --plan ${hash} lets go of it.\n`)
   assert.equal((await receiptOf(hash))[0].labels.done, undefined, 'no done receipt')
   assert.equal((await markerLabels()).migrating, hash, 'the claim stays held')
-  // A records file other than the bound one cannot finish the plan, before or after the claim.
+  // A records file other than the bound one cannot finish the plan either.
   writeFileSync(join(host.migrateDir, 'plans', `${hash}.records`), '')
   await execFileAsync(stub, ['migrate', 'abandon', '--plan', hash])
   const swapped = await apply(host, hash)
   assert.equal(swapped.status, 1)
-  assert.match(swapped.stderr, new RegExp(`^devchat: the board's receipt for plan ${hash} binds records [0-9a-f]{64}, and migrate/plans/${hash}\\.records is another file, so no rerun can finish it: let go of the board with devchat-host migrate abandon --plan ${hash} if this plan holds it, then plan its sources again\\. Nothing was applied\\.\\n$`, 'u'))
+  assert.equal(swapped.stderr, `devchat: the board's receipt for plan ${hash} binds records ${(await receiptOf(hash))[0].labels.records}, and migrate/plans/${hash}.records is another file, so no rerun of this plan can finish it: ${lateReplan}. Nothing was applied.\n`)
+  // The recovery: a new late bundle is a new plan, which finds the learning standing and skips it.
+  const changed = await freezeLate({ host, machineName: 'laptop-r2-1-changed', records: [record] })
+  assert.notEqual(changed, hash)
+  resetProxy()
+  assert.match(await ok(apply(host, changed)), /applied: 0 record\(s\) posted, 0 already on the board, 0 source\(s\) listed\nsame learning 1\n/u)
+  assert.equal((await receiptOf(changed))[0].labels.done, '1')
+  assert.equal((await markerLabels()).migrating, undefined)
 })
 
 test('R2-1b: a release whose records file is empty or cut, as a broken stdin brings, is refused while the plan bound a record', async () => {

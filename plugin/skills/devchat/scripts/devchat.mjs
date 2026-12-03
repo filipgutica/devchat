@@ -4243,10 +4243,18 @@ const isComplete = ({ frozen, board, list }) => board.receipt?.listed === '1' &&
 
 const abandonLine = (hash) => `devchat-host migrate abandon --plan ${hash}`
 
+// A plan's hash names its exact input, so planning the same plan.json, or the same late bundle file,
+// again gives the same hash, the same receipt, and the same refusal: recovery needs another input.
+// A late bundle changes only when its machine's store does.
+const lateReplan = "on the bundle's machine, retire the record in Field Guide or change its learning, run devchat migrate collect --late there, and run devchat migrate plan --late on the new bundle: the same bundle gives the same plan"
+
 // A rid that stands without the record's sources keeps standing when it is retired, and an edit or
 // a reject that keeps the learning plans the same rid again: only a line that plans another
-// learning, or retires its sources, resolves it.
-const unmappedReason = ({ line, rid }) => `line ${line}: ${rid} stands on the board without this plan's sources, and any line that plans the same learning plans it again: in plan.json, make line ${line} a rewrite whose text says another learning, or a retire of its sources when the board's record already says it, then run devchat migrate plan --from again.`
+// learning, or retires its sources, resolves it. A late plan resolves its records only until its
+// receipt binds them; a new late plan finds the standing learning and skips the record.
+const unmappedReason = ({ line, rid, late }) => (late
+  ? `line ${line}: ${rid} stands on the board without this plan's sources, and this plan's receipt binds the record: ${lateReplan}.`
+  : `line ${line}: ${rid} stands on the board without this plan's sources, and any line that plans the same learning plans it again: in plan.json, make line ${line} a rewrite whose text says another learning, or a retire of its sources when the board's record already says it, then run devchat migrate plan --from again.`)
 
 // Each Field Guide ID the board maps, with the records (`<channel> <rid>`) whose `mig.<n>` labels name it.
 const mappedOn = (board) => {
@@ -4286,10 +4294,10 @@ const listRefusal = ({ resolved, board, outcome }) => {
   }
 }
 
-const boardRefusal = ({ resolved, board, config, outcome }) => {
+const boardRefusal = ({ resolved, board, config, outcome, late }) => {
   listRefusal({ resolved, board, outcome })
   const [unmapped] = unmappedStanding({ records: resolved.records, board })
-  if (unmapped) throw new UsageError(`${unmappedReason(unmapped)} ${outcome}`)
+  if (unmapped) throw new UsageError(`${unmappedReason({ ...unmapped, late })} ${outcome}`)
   sourceRefusal({ resolved, board, outcome })
   capRefusal({ resolved, board, config, outcome })
 }
@@ -4348,7 +4356,8 @@ const boundRecords = ({ frozen, hash, board, env, outcome }) => {
   if (!board.receipt) return null
   const bound = String(board.receipt.records ?? '(none)')
   const path = recordsPath(env, hash)
-  const lost = (why) => new UsageError(`the board's receipt for plan ${hash} binds records ${controlSafe(bound)}, and ${why}, so no rerun can finish it: let go of the board with ${abandonLine(hash)} if this plan holds it, then plan its sources again. ${outcome}`)
+  const replan = frozen.kind === 'late' ? lateReplan : 'change plan.json and run devchat migrate plan --from again: the same plan gives the same hash'
+  const lost = (why) => new UsageError(`the board's receipt for plan ${hash} binds records ${controlSafe(bound)}, and ${why}, so no rerun of this plan can finish it: ${replan}. ${outcome}`)
   if (!existsSync(path)) throw lost(`migrate/plans/${hash}.records is missing on this machine`)
   const text = readFileSync(path, 'utf8')
   if (createHash('sha256').update(text).digest('hex') !== bound) throw lost(`migrate/plans/${hash}.records is another file`)
@@ -4445,8 +4454,11 @@ const applySteps = async ({ hash, hostBin, env, out }) => {
   if (isComplete({ frozen, board: before, list: first.list })) return alreadyApplied({ frozen, hash, board: before, config, out })
   const recordsFile = recordsPath(env, hash)
   listRefusal({ resolved: first, board: before, outcome: 'Nothing was applied.' })
-  const firstBound = boundRecords({ frozen, hash, board: before, env, outcome: 'Nothing was applied.' })
-  boardRefusal({ resolved: { ...first, records: firstBound ?? first.records }, board: before, config, outcome: 'Nothing was applied.' })
+  // An earlier run of this plan that stopped under its claim still holds the board.
+  const preClaim = before.migrating === hash ? `Nothing was applied, and this plan still holds the board: ${abandonLine(hash)} lets go of it.` : 'Nothing was applied.'
+  const late = frozen.kind === 'late'
+  const firstBound = boundRecords({ frozen, hash, board: before, env, outcome: preClaim })
+  boardRefusal({ resolved: { ...first, records: firstBound ?? first.records }, board: before, config, outcome: preClaim, late })
   // The records this apply means to post, written before its first board write.
   if (!firstBound) writeAtomic(recordsFile, recordsText(first.records))
   probeHost({ hostBin })
@@ -4466,7 +4478,7 @@ const applySteps = async ({ hash, hostBin, env, out }) => {
   listRefusal({ resolved: fresh, board, outcome: underClaim })
   const bound = boundRecords({ frozen, hash, board, env, outcome: underClaim })
   const resolved = { ...fresh, records: bound ?? fresh.records }
-  boardRefusal({ resolved, board, config, outcome: underClaim })
+  boardRefusal({ resolved, board, config, outcome: underClaim, late })
   if (!bound) writeAtomic(recordsFile, recordsText(resolved.records))
   const idsFile = join(plansDir(env), `${hash}.ids`)
   writeAtomic(idsFile, resolved.list.map((id) => `${id}
