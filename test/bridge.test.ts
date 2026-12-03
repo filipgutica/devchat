@@ -1407,6 +1407,19 @@ test('Without a coordinator, nothing is delivered for a root without env or thre
   for (const rid of [ui(1), ui(2), ui(3), ui(4)]) assert.equal((await host.posted(rid)).labels.fwd, undefined, rid)
 })
 
+test('Without a coordinator, a message past the cursor whose root names no thread reads no state, not waiting; one with a thread waits', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...askedWork, ...originItem('work-3', 'laptop', 't-1'))
+  const bridge = host.bridge()
+  await bridge.run()
+  await host.write(
+    { kind: 'msg', rid: ui(1), text: 'A message for no one.' },
+    { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'No thread to go to.' },
+    { kind: 'answer', rid: ui(3), root: 'work-3', re: 'work-3-ask', text: 'This one goes next run.' },
+  )
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(2), ui(3)]), { [ui(3)]: 'waiting' })
+})
+
 test('With a coordinator, a message root and an answer under a root with no thread still go to the coordinator; an origin answer goes to its thread', async (t) => {
   const host = await startOriginHost(t)
   await host.submit(...askedWork, ...originItem('work-2', 'laptop', 't-1'))

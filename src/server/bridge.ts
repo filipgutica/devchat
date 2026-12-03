@@ -301,8 +301,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       const usable = !existing.deleted && existing.channel === channels.out && existing.re === null && to !== undefined
       return usable ? { id: existing.id, to, ...(to === thread && env !== undefined ? { env } : {}), undeliverable: existing.labels.undeliverable !== undefined } : null
     }
+    if (!targeted(root)) return 'untargeted'
     const origin = originOf(root)
-    if (!origin && !coordinatorThread) return 'untargeted'
     const date = localDate(now())
     const to = origin ? origin.thread : await dayThread(date)
     const { repo, machine, env, thread, dest } = root.labels
@@ -360,6 +360,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (link.status === 'expired' || Date.parse(link.expiresAt) <= now().getTime()) return 'link-expired'
     return link.status === 'reachable' ? 'reachable' : 'offline'
   }
+
+  /** Whether a message under `root` has somewhere to go: its root's own thread, or the coordinator while one is set. */
+  const targeted = (root: MessageView) => coordinatorThread !== undefined || originOf(root) !== null
 
   /** Whether `message` may be a message to the coordinator, from its own labels alone. */
   const isCandidate = (message: MessageView) => !message.deleted && message.labels.by === 'user'
@@ -838,7 +841,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   /**
    * Which unrecorded messages wait: a retry of it is pending, or it is past the cursor, where a run
    * that stopped early left it. The scan reads at most `scanLimit` posts per channel and stops once
-   * every message is found; a message beyond it gets no state, never `waiting`. While T3 is not
+   * every message is found; a message beyond it, or one with nowhere to go, gets no state, never `waiting`. While T3 is not
    * connected the UI shows no state, and runs leave the cursor behind, so no scan runs then.
    */
   async function waitingStates(port: BoardPort, state: BridgeState, unrecorded: string[], found: Record<string, DeliveryState>) {
@@ -852,7 +855,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     for (const channel of messageChannels) {
       for await (const message of pastCursor(port, channel, state.cursor[channel] ?? '0')) {
         const id = message.labels.rid ?? ''
-        if (isCandidate(message) && left.delete(id)) found[id] = 'waiting'
+        if (isCandidate(message) && left.delete(id)) {
+          // A message with nowhere to go is never delivered (`recordFor`), so it has no state.
+          const root = message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
+          if (targeted(root)) found[id] = 'waiting'
+        }
         if (left.size === 0) return
       }
     }
