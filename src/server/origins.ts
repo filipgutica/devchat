@@ -52,9 +52,9 @@ type OriginFillOptions = {
  * It runs after the bridge, in the loop's slot after the writer's pass, so it never writes the board
  * beside the writer. A thread T3 says is gone, or whose read names no usable title, is skipped for
  * the life of the process, with neither label written; a failure that says nothing of the thread,
- * such as a timeout, is read again next run. A read T3 does not answer skips the other roots in its
- * `env` for the rest of the run, so a machine that is off cannot spend the run's reads. A failure of
- * the connection itself ends the run. Logs name the root's rid, never the title.
+ * such as a timeout, is read again on a later run. Each run reads the roots it tried least recently
+ * first, so roots that keep failing cannot spend every run's reads. A failure of the connection
+ * itself ends the run. Logs name the root's rid, never the title.
  */
 export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 20 }: OriginFillOptions) {
   /** Board IDs of roots this process gave up on: the thread is gone, or T3 names no title. */
@@ -71,9 +71,9 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
 
   /**
    * Reads one root's thread in its `env` and writes its title and harness; false when the run must
-   * end. `quiet` collects the envs whose read T3 did not answer in this run.
+   * end.
    */
-  async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView, quiet: Set<string>) {
+  async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView) {
     const { thread: threadId, env } = root.labels
     if (threadId === undefined || env === undefined) return true
     let thread
@@ -82,7 +82,6 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       if (error.state) return false
-      if (error.kind === 'uncertain' || error.reason === 'unanswered') quiet.add(env)
       if (error.reason === 'thread-missing') skip(root, 'T3 has no such thread on its machine')
       return true
     }
@@ -101,18 +100,25 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     return true
   }
 
-  /** One run: at most `readsPerRun` roots, oldest activity last as Board lists them. */
+  /** The run in which this process last read each root that still wants a title. */
+  const lastTried = new Map<string, number>()
+  let runs = 0
+
+  /** One run: at most `readsPerRun` roots, those tried least recently first, then in Board's order. */
   async function run() {
     const port = createBoardPort(openBoard())
-    const quiet = new Set<string>()
-    let reads = 0
+    runs += 1
+    const roots: MessageView[] = []
     for (const channel of originChannels) {
-      for (const { message: root } of await allThreads(port, { channel, label: ['thread'] })) {
-        if (!wanted(root) || quiet.has(root.labels.env ?? '')) continue
-        if (reads >= readsPerRun) return
-        reads += 1
-        if (!await fill(port, root, quiet)) return
-      }
+      for (const { message: root } of await allThreads(port, { channel, label: ['thread'] })) if (wanted(root)) roots.push(root)
+    }
+    // A stable sort: roots never tried (0) keep Board's order ahead of the ones tried before.
+    const current = new Set(roots.map(({ id }) => id))
+    for (const id of lastTried.keys()) if (!current.has(id)) lastTried.delete(id)
+    roots.sort((a, b) => (lastTried.get(a.id) ?? 0) - (lastTried.get(b.id) ?? 0))
+    for (const root of roots.slice(0, readsPerRun)) {
+      lastTried.set(root.id, runs)
+      if (!await fill(port, root)) return
     }
   }
 

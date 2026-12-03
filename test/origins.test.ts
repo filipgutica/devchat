@@ -97,21 +97,25 @@ test('A thread T3 says is gone is skipped for the process, a timeout is read aga
   assert.equal((await host.labels('work-c')).title, 'Later')
 })
 
-test('A read T3 does not answer skips the other roots in its env for the rest of the run, so they spend none of its reads', async (t) => {
+test('Roots whose reads keep failing cannot spend every run\'s reads: the next run reads the roots tried least recently first', async (t) => {
   const host = await startHost(t, { workstation: 'env-workstation' })
-  // Todos come first in a run, so the run reads the laptop's roots before the workstation's.
+  // Todos come first in Board's order, so a run that only kept that order would read them every time.
   for (let n = 0; n < 3; n += 1) host.fake.addThread({ threadId: `thread-${n}`, title: `Item ${n}`, providerInstanceId: 'codex', environmentId: 'env-laptop' })
   host.fake.addThread({ threadId: 'thread-w', title: 'On the workstation', providerInstanceId: 'codex', environmentId: 'env-workstation' })
   await host.submit(
     ...[0, 1, 2].map((n): Intent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
     { ...agent, rid: 'work-w', kind: 'work', channel: 'work', text: 'W.', machine: 'workstation', thread: 'thread-w' },
   )
-  host.fake.failNext({ kind: 'timeout' })
+  // An answered error and two timeouts: none says the thread is gone, so each todo is read again later.
+  host.fake.failNext({ kind: 'definite' }, { kind: 'timeout' }, { kind: 'timeout' })
   await host.fill.run()
-  assert.deepEqual(host.fake.targets.map(({ environmentId }) => environmentId), ['env-laptop', 'env-workstation'], 'one laptop read, then the workstation\'s')
-  assert.equal((await host.labels('work-w')).title, 'On the workstation')
+  assert.equal((await host.labels('work-w')).title, undefined, 'the first run spent its 3 reads on the todos')
+  // This run reads work-w first, then two todos, which fail again.
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite' }, { kind: 'definite' })
   await host.fill.run()
-  for (let n = 0; n < 3; n += 1) assert.equal((await host.labels(`todo-${n}`)).title, `Item ${n}`, 'read again on the next run')
+  assert.equal((await host.labels('work-w')).title, 'On the workstation', 'the root never tried is read first')
+  await host.fill.run()
+  for (let n = 0; n < 3; n += 1) assert.equal((await host.labels(`todo-${n}`)).title, `Item ${n}`, 'read again on a later run')
 })
 
 test('One run reads at most readsPerRun roots; the rest wait for the next', async (t) => {
