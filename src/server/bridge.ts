@@ -163,7 +163,7 @@ export function originEnvelope({ id, key, message, root, replies }: { id: string
     'For context, the question it answers:',
     guarded ? 'The question is held by devchat\'s guard; read it in devchat.' : quoted,
     '',
-    `Answer with devchat work note ${item} --re ${id} "<text>", with --ask only for a new question. Close the item with devchat work done ${item} after that note.`,
+    `Answer with devchat work note ${item} --re ${id} "<text>"; use --ask only for a new question. Run devchat work done ${item} when the work is complete.`,
     '',
     attemptLine(key),
   ].join('\n')
