@@ -2,7 +2,7 @@ import { Button } from '@ui-sdk/react/button'
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import type { Harness, UserWrite } from '../../src/shared/layout.ts'
-import { newRid, readLaunchProjects, readSendWork, type LaunchMachine, type LaunchModel, type LaunchProject, type LaunchRead, type T3State } from './api.ts'
+import { newRid, readLaunchProjects, readSendWork, type LaunchMachine, type LaunchModel, type LaunchProject, type LaunchRead } from './api.ts'
 import { attemptWrite, readComposer, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { Icon } from './icons.tsx'
 
@@ -44,7 +44,6 @@ function readProblem(refused: string | undefined, machine?: string) {
 }
 
 type SendWorkSheetProps = {
-  t3: T3State
   offline: boolean
   /** Runs once the board confirmed the new work item: opens its thread and announces it. */
   onStarted: (started: { rid: string; repo: string; machine: string }) => Promise<void>
@@ -57,14 +56,14 @@ type SendWorkSheetProps = {
  * board makes a work item, which the bridge starts and then shows as an ordinary item. Its write is
  * one immutable pending write, as a composer's: a lost answer keeps it until Retry or Discard.
  */
-export function SendWorkSheet({ t3, offline, onStarted }: SendWorkSheetProps) {
+export function SendWorkSheet({ offline, onStarted }: SendWorkSheetProps) {
   const state = useSyncExternalStore(subscribe, () => sheet)
   return (
     <Dialog open={state.open} onOpenChange={(open) => { if (!open) setSheet({ ...sheet, open: false }) }}>
       <DialogBackdrop />
       <DialogContent className="send-work">
         {/* Keyed by the open, so each open starts from its own prefill. */}
-        {state.open && <SendWorkForm key={state.opened} prefill={state.prefill} t3={t3} offline={offline}
+        {state.open && <SendWorkForm key={state.opened} prefill={state.prefill} offline={offline}
           onStarted={async (started) => {
             setSheet({ ...sheet, open: false })
             await onStarted(started)
@@ -74,7 +73,7 @@ export function SendWorkSheet({ t3, offline, onStarted }: SendWorkSheetProps) {
   )
 }
 
-function SendWorkForm({ prefill, t3, offline, onStarted }: { prefill: SendWorkPrefill } & SendWorkSheetProps) {
+function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefill } & SendWorkSheetProps) {
   const id = useId()
   const { text, status, pending } = useComposerState(storeKey)
   const pendingBody = pending?.body.kind === 'launch' ? pending.body : null
@@ -265,7 +264,6 @@ function SendWorkForm({ prefill, t3, offline, onStarted }: { prefill: SendWorkPr
           </div>
         )}
         {offline && <p className="field-note" role="status">Offline: devchat can't be reached. Starting comes back when it can.</p>}
-        {t3 !== 'connected' && !offline && <p className="field-note">T3 is not connected, so the thread starts once it is.</p>}
       </form>
       <footer>
         <DialogClose render={<Button data-variant="secondary" />}>Cancel</DialogClose>

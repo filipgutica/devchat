@@ -253,7 +253,7 @@ export function App() {
             </AppNavigation>
           )}
         </div>
-        {!refused && <SendWorkSheet t3={t3} offline={offline} onStarted={async ({ rid, repo, machine }) => {
+        {!refused && <SendWorkSheet offline={offline} onStarted={async ({ rid, repo, machine }) => {
           // The new work item opens in its repo's Work tab, where its line says it is starting.
           navigate({ view: { kind: 'channel', repo, tab: 'work', resolved: false }, thread: rid })
           await onSaved(`Work sent to ${machine}`)

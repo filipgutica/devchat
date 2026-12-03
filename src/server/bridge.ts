@@ -414,7 +414,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       const usable = !existing.deleted && existing.channel === channels.out && existing.re === null && to !== undefined && existing.labels.kind !== 'launch'
       return usable ? { id: existing.id, to, ...(to === thread && env !== undefined ? { env } : {}), undeliverable: existing.labels.undeliverable !== undefined } : null
     }
-    if (!targeted(root)) return 'untargeted'
+    if (!targeted(root, message)) return 'untargeted'
     const origin = originOf(root)
     const date = localDate(now())
     const to = origin ? origin.thread : await dayThread(date)
@@ -476,10 +476,12 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   }
 
   /**
-   * Whether a message under `root` has somewhere to go: its root's own thread, the thread a launch
-   * root starts, or the coordinator while one is set.
+   * Whether `message` under `root` has somewhere to go: its root's own thread, the thread a launch
+   * root starts, or the coordinator while one is set. An answer under a launch root goes only to the
+   * thread it started: before that it waits behind the root, and once the launch stopped it has none.
    */
-  const targeted = (root: MessageView) => coordinatorThread !== undefined || originOf(root) !== null || isLaunchRoot(root)
+  const targeted = (root: MessageView, message: MessageView = root) => originOf(root) !== null
+    || (isLaunchRoot(root) ? message === root : coordinatorThread !== undefined)
 
   /** Whether `message` may be a message to deliver, from its own labels alone: a launch root is one until T3 started its thread. */
   const isCandidate = (message: MessageView) => !message.deleted && message.labels.by === 'user'
@@ -1198,8 +1200,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         const id = message.labels.rid ?? ''
         if (isCandidate(message) && left.delete(id)) {
           // A message with nowhere to go is never delivered (`recordFor`), so it has no state.
-          const root = coordinatorThread !== undefined || message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
-          if (targeted(root)) found[id] = 'waiting'
+          const root = message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
+          if (targeted(root, message)) found[id] = 'waiting'
         }
         if (left.size === 0) return
       }

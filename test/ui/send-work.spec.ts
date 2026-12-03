@@ -100,10 +100,16 @@ test('Start uncertain warns that sending again may start a second thread; Send a
   await expect(rootLine(page)).toContainText('Start uncertain')
   await expect(root).toContainText('Sending again may start a second thread.')
   await expect(root.getByRole('button', { name: 'Stop trying' })).toBeVisible()
+  // A reply waits for the thread instead of going to the coordinator.
+  await page.getByRole('textbox', { name: 'Reply in this thread', exact: true }).fill('Run them twice.')
+  await page.getByRole('textbox', { name: 'Reply in this thread', exact: true }).press('Enter')
+  const reply = page.getByRole('list', { name: 'Replies' }).locator('.delivery')
+  await expect(reply).toHaveText('Sent once the thread starts')
   await root.getByRole('button', { name: 'Send again' }).click()
   await host.pass()
   await page.reload()
   await expect(rootLine(page)).toContainText(/^Started/)
+  await expect(reply).toHaveText(/^Delivered to .* on desktop$/)
   // T3 answers the second try with the thread the lost one started (one `clientRequestId`).
   const started = host.t3?.launched.filter(({ title }) => title === 'Bump Board to 0.57 and run the board tests.') ?? []
   expect(new Set(started.map(({ threadId }) => threadId)).size).toBe(1)

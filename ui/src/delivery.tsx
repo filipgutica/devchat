@@ -126,6 +126,11 @@ function launchText(root: Message, state: DeliveryState | undefined, t3: T3State
 export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 't3' | 'states'>, root: Message = message, now = Date.now()) {
   if (!isUserMessage(message)) return null
   if (isLaunchRoot(message)) return launchText(message, message.labels.rid === undefined ? undefined : states[message.labels.rid], t3, now)
+  // An answer under Send work's item goes only to the thread it starts, never to the coordinator.
+  if (isLaunchRoot(root) && !root.labels.thread) {
+    const start = root.labels.rid === undefined ? undefined : states[root.labels.rid]
+    return start === 'given-up' || start === 'given-up-unconfirmed' ? 'Not sent: the start was stopped' : 'Sent once the thread starts'
+  }
   const target = originTarget(root)
   const origin = target && originText(target)
   const state = message.labels.rid === undefined ? undefined : states[message.labels.rid]

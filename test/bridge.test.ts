@@ -2162,6 +2162,41 @@ test('A lost launch answer holds the launch as uncertain; no run launches again,
   })
 })
 
+test('A reply under a launch that has not started never goes to the coordinator: it waits for the thread, and under a stopped launch it goes nowhere', async (t) => {
+  await t.test('held, then started by Send again: the reply goes to the new thread', async (t) => {
+    const host = await startOriginHost(t, { coordinator: true })
+    await launchRoot(host, 1)
+    host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+    await host.bridge().run()
+    await host.write({ kind: 'answer', rid: ui(2), root: ui(1), text: 'Use the staging board.' })
+    await host.bridge().run()
+    assert.deepEqual(sends(host), [])
+    assert.equal(host.coordinator.size, 0, 'no coordinator thread is started')
+    assert.equal((await host.bridge().deliveries([ui(2)]))[ui(2)], 'waiting')
+
+    assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+    await host.bridge().run()
+    const thread = (await host.posted(ui(1))).labels.thread
+    assert.ok(thread)
+    assert.deepEqual(sends(host), [{ threadId: thread, environmentId: 'env-1' }])
+    assert.equal((await host.posted(ui(2))).labels.fwd, thread)
+  })
+  await t.test('stopped: the reply has nowhere to go, so it gets no record and no state', async (t) => {
+    const host = await startOriginHost(t, { coordinator: true })
+    await launchRoot(host, 1)
+    host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
+    await host.bridge().run()
+    assert.equal(await host.bridge().stop(ui(1), ui(901)), 'stopped')
+    await host.write({ kind: 'answer', rid: ui(2), root: ui(1), text: 'Use the staging board.' })
+    await host.bridge().run()
+    await host.bridge().run()
+    assert.deepEqual(sends(host), [])
+    assert.equal(host.coordinator.size, 0, 'no coordinator thread is started')
+    assert.deepEqual((await host.records()).map(({ kind }) => kind), ['launch'])
+    assert.equal((await host.bridge().deliveries([ui(2)]))[ui(2)], undefined)
+  })
+})
+
 test('A launch T3 refuses pauses and is retried each run, also above the token\'s level, without marking the connection; Stop trying ends it', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   await launchRoot(host, 1)
