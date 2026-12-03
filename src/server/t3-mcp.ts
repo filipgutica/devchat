@@ -61,7 +61,7 @@ const uncertain = (message: string) => new T3Error(message, { kind: 'uncertain' 
  * One HTTP answer, as the client reads it: its status, each value a header came with (a header sent
  * twice has two, never joined), and its body's bytes, which `close` stops.
  */
-type T3Answer = { status: number; headers: (name: string) => string[]; body: AsyncIterable<Uint8Array>; close: () => void }
+export type T3Answer = { status: number; headers: (name: string) => string[]; body: AsyncIterable<Uint8Array>; close: () => void }
 /** Posts `body` and answers once the headers arrive; `signal` ends the request, answer included. Tests pass a fake. */
 type T3Post = (url: string, headers: Record<string, string>, body: string, signal: AbortSignal) => Promise<T3Answer>
 
@@ -72,8 +72,12 @@ type T3Post = (url: string, headers: Record<string, string>, body: string, signa
  */
 const direct = new Agent()
 
-const postDirect: T3Post = (url, headers, body, signal) => new Promise((resolve, reject) => {
-  const sent = httpRequest(url, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, agent: direct, signal }, (response) => {
+/**
+ * One request over `direct`, answered once the headers arrive: never through a proxy, never past a
+ * redirect. `devchat-host t3-connect` sends its own requests to T3 and the app this way too.
+ */
+export const requestDirect = (method: 'GET' | 'POST', url: string, headers: Record<string, string>, body: string, signal: AbortSignal) => new Promise<T3Answer>((resolve, reject) => {
+  const sent = httpRequest(url, { method, headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) }, agent: direct, signal }, (response) => {
     resolve({
       status: response.statusCode ?? 0,
       headers: (name) => response.headersDistinct[name] ?? [],
@@ -84,6 +88,8 @@ const postDirect: T3Post = (url, headers, body, signal) => new Promise((resolve,
   sent.on('error', reject)
   sent.end(body)
 })
+
+const postDirect: T3Post = (url, headers, body, signal) => requestDirect('POST', url, headers, body, signal)
 
 /**
  * A request that failed before an answer. A refused connection reached nothing; a timeout or a reset
@@ -200,7 +206,7 @@ async function* capped(answer: T3Answer, cap: number, tooLarge: () => Error) {
 }
 
 /** The whole body as text, up to `cap` bytes; it rejects past it. */
-async function readText(answer: T3Answer, cap: number, tooLarge: () => Error) {
+export async function readText(answer: T3Answer, cap: number, tooLarge: () => Error) {
   const chunks: Uint8Array[] = []
   for await (const chunk of capped(answer, cap, tooLarge)) chunks.push(chunk)
   return Buffer.concat(chunks).toString('utf8')

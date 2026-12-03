@@ -17,6 +17,7 @@ import {
   blockFlags, boardUrl, defaultPorts, describeLists, hostPaths, installSettingsSchema, listFlags, mergeSettings, readSettings, rootFileProblems,
   settingsSchema, unitNames, type InstallSettings,
 } from './settings.ts'
+import { t3Connect, T3ConnectFailure } from './t3-connect.ts'
 import { inactiveApp, unitState, verifyHost } from './verify.ts'
 
 const usage = `usage: devchat-host <command> [options]
@@ -35,6 +36,11 @@ const usage = `usage: devchat-host <command> [options]
   verify      run the release 1 trust checks from your own account, without sudo
               --login <tailnet login> --host <name>.ts.net [ports as install] [--no-expose]
   status      show the services and what the app reports   [--app-port 4101] [--wait <seconds>]
+  t3-connect  connect devchat to T3 Code, or renew its 30-day token, with no code to paste. Run it as
+              the user who runs T3, without sudo. It reads the level and T3's origin from the app.
+              [--level <level>] [--t3-origin http://127.0.0.1:<port>]: only for an app that reports none
+              [--app-port 4101] [--https-port 8443]: the installed ports, read from the install by default
+              [--login <tailnet login>]: when tailscale names no user for this node
   uninstall   reverse install with one sudo prompt
               [--no-expose] [--purge: also delete the board's data] [--dry-run]
   export      write the daily export (the export timer runs it as the service account)
@@ -305,6 +311,28 @@ async function main(argv: string[]) {
     case 'status': {
       const { values } = parseArgs({ args: rest, options: { 'app-port': settingFlags['app-port'], wait: { type: 'string' } } })
       return status(settingsSchema.shape.appPort.parse(Number(values['app-port'] ?? defaultPorts.appPort)), Number(values.wait ?? 0))
+    }
+    case 't3-connect': {
+      const { values } = parseArgs({ args: rest, options: {
+        level: { type: 'string' }, 't3-origin': settingFlags['t3-origin'], 'app-port': settingFlags['app-port'], 'https-port': settingFlags['https-port'], login: settingFlags.login,
+      } })
+      // The installed ports, from the routes the install recorded, unless both are given.
+      const flagged = values['app-port'] !== undefined && values['https-port'] !== undefined
+      const routes = flagged ? undefined : await readRoutes(hostPaths.routesFile, ['ENOENT', 'EACCES'])
+      // Every port in the settings has the same schema.
+      const port = (flag: string | undefined, installed: number | undefined, fallback: number) => settingsSchema.shape.httpsPort.parse(Number(flag ?? installed ?? fallback))
+      try {
+        console.log(await t3Connect({
+          appPort: port(values['app-port'], routes?.appPort, defaultPorts.appPort),
+          httpsPort: port(values['https-port'], routes?.httpsPort, defaultPorts.httpsPort),
+          level: values.level, origin: values['t3-origin'], login: values.login,
+        }))
+        return 0
+      } catch (error) {
+        // Only this command's own words: never T3's or the app's text, or a credential.
+        console.error(`error: ${error instanceof T3ConnectFailure ? error.message : 't3-connect failed'}`)
+        return 1
+      }
     }
     case 'export': {
       const { values } = parseArgs({ args: rest, options: { config: { type: 'string' }, dir: { type: 'string' } } })
