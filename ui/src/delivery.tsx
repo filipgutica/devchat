@@ -1,6 +1,7 @@
 import { Button } from '@ui-sdk/react/button'
 import { createContext, useContext, useRef, useState } from 'react'
 import { newRid, sendWrite, type DeliveryState, type Message, type T3State } from './api.ts'
+import { threadName } from './format.ts'
 import { Icon } from './icons.tsx'
 
 /** How long a message the bridge took up may wait without `fwd` before the UI says it did not reach the coordinator (§13). */
@@ -22,8 +23,8 @@ export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', states: {
 export const isUserMessage = (message: Message) => message.labels.by === 'user'
   && (message.re === null ? message.channel === 'msg' : message.labels.kind === 'answer' && (message.channel === 'msg' || message.channel === 'work'))
 
-/** The line each delivery state reads, but `waiting`, which reads by the message's age. */
-const stateText: Record<Exclude<DeliveryState, 'waiting'>, string> = {
+/** The line each delivery state reads, but `waiting` and the states only an origin delivery has, which read by where it goes. */
+const stateText: Record<Exclude<DeliveryState, 'waiting' | 'offline' | 'link-expired'>, string> = {
   confirming: 'Waiting for T3 to confirm',
   uncertain: 'Delivery uncertain',
   sending: 'Sending again',
@@ -37,19 +38,48 @@ const stateText: Record<Exclude<DeliveryState, 'waiting'>, string> = {
 }
 
 /**
+ * The thread an answer under this root goes to when the root names its own T3 thread (hub plan
+ * §3.1, as the bridge reads it: `env` and `thread`), with the thread's name and the root's machine.
+ * Null for any other root, whose messages go to the coordinator.
+ */
+export function originTarget(root: Message) {
+  const { thread, env, machine, title } = root.labels
+  return thread && env ? { thread, name: threadName({ thread, title }), machine: machine ?? env } : null
+}
+
+/**
+ * The lines of a delivery to the root's own thread (hub plan §3.5): sent, waiting to be sent, and not
+ * sent because T3 cannot reach the machine now or the host's link to it expired.
+ */
+const originText = ({ name, machine }: { name: string; machine: string }) => ({
+  sent: `Delivered to ${name} on ${machine}`,
+  waiting: `Sending to ${name} on ${machine}…`,
+  late: `Not delivered yet to ${name} on ${machine}`,
+  offline: `Waiting: ${machine} is offline`,
+  'link-expired': `Not sent: the link to ${machine} expired`,
+})
+
+/**
  * Where the user's message stands (§12, "Honest delivery text"). `fwd` means T3 accepted it; a
  * state the bridge reports reads as `stateText` says. A message the bridge took up but has not sent
  * for 10 minutes is not delivered. Only a message the bridge took up can read as not delivered: one
  * from before it was on never will. Otherwise a message in `msg` is saved, or waits while the
  * coordinator is not connected; an answer in a work thread shows a line only once something
- * happened to it. Null for a post the bridge never forwards. Never "seen".
+ * happened to it. An answer under a root with its own thread (`originTarget` of `root`, the
+ * message's root) names that thread and its machine instead of the coordinator: `fwd` equal to the
+ * root's thread reads Delivered, and an older answer that went to the coordinator still reads so.
+ * Null for a post the bridge never forwards. Never "seen".
  */
-export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 't3' | 'states'>, now = Date.now()) {
+export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 't3' | 'states'>, root: Message = message, now = Date.now()) {
   if (!isUserMessage(message)) return null
-  if (message.labels.fwd) return 'Sent to the coordinator'
+  const target = originTarget(root)
+  const origin = target && originText(target)
+  if (message.labels.fwd) return origin && message.labels.fwd === target.thread ? origin.sent : 'Sent to the coordinator'
   const state = message.labels.rid === undefined ? undefined : states[message.labels.rid]
+  if (state === 'offline' || state === 'link-expired') return origin ? origin[state] : null
   if (state && state !== 'waiting') return stateText[state]
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs
+  if (origin && state) return late ? origin.late : origin.waiting
   if (late) return 'Not delivered to the coordinator'
   if (message.channel !== 'msg') return null
   if (t3 === 'off' || t3 === 'connected') return 'Saved to the board'
@@ -58,11 +88,15 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
 
 /**
  * The delivery line in a message's links line, with Send again for a held delivery and Stop trying
- * for one T3 refuses, one held, or one whose check keeps failing; nothing for a post the bridge never forwards.
+ * for one T3 refuses, one held, or one whose check keeps failing; nothing for a post the bridge never
+ * forwards. `root` is the message's thread root, which names where an answer goes; a root by default.
  */
-export function Delivery({ message }: { message: Message }) {
+export function Delivery({ message, root = message }: { message: Message; root?: Message }) {
   const deliveries = useContext(DeliveriesInView)
-  const text = deliveryText(message, deliveries)
+  const text = deliveryText(message, deliveries, root)
+  const target = originTarget(root)
+  /** Who gets the message, and what the page announces once it is delivered. */
+  const recipient = target ? { name: target.name, sent: originText(target).sent } : { name: 'The coordinator', sent: 'Sent to the coordinator' }
   if (!text) return null
   const rid = message.labels.rid
   // A refused send can still have an earlier try T3 may have taken: one the user sent again.
@@ -70,16 +104,16 @@ export function Delivery({ message }: { message: Message }) {
   return (
     <>
       <span className="delivery">{message.labels.fwd && <Icon name="check" />}{text}</span>
-      {rid && text === stateText.uncertain && <SendAgain delivery={rid} />}
+      {rid && text === stateText.uncertain && <SendAgain delivery={rid} sent={recipient.sent} />}
       {rid && (text === stateText.refused || text === stateText.uncertain || text === stateText.checking) && (
-        <StopTrying delivery={rid} mayHaveArrived={mayHaveArrived} />
+        <StopTrying delivery={rid} mayHaveArrived={mayHaveArrived} recipient={recipient} />
       )}
     </>
   )
 }
 
 /** Send again for a held delivery: one request per held spell, retried as the same request while its answer is unknown. */
-function SendAgain({ delivery }: { delivery: string }) {
+function SendAgain({ delivery, sent }: { delivery: string; sent: string }) {
   const deliveries = useContext(DeliveriesInView)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -98,7 +132,7 @@ function SendAgain({ delivery }: { delivery: string }) {
     const outcome = await sendWrite({ kind: 'resend', rid: request, delivery })
     if (outcome.ok || outcome.settled) unsettled.current = null
     setBusy(false)
-    if (outcome.ok) await deliveries.onSaved(resendAnnouncement(outcome.state))
+    if (outcome.ok) await deliveries.onSaved(resendAnnouncement(outcome.state, sent))
     else setError(outcome.message)
   }
   return (
@@ -117,7 +151,7 @@ function SendAgain({ delivery }: { delivery: string }) {
  * try T3 may have taken (`mayHaveArrived`) says the message may have reached T3 already. The request
  * is retried as the same one while its answer is unknown; stopping is final, so a retry says so.
  */
-function StopTrying({ delivery, mayHaveArrived }: { delivery: string; mayHaveArrived: boolean }) {
+function StopTrying({ delivery, mayHaveArrived, recipient }: { delivery: string; mayHaveArrived: boolean; recipient: { name: string; sent: string } }) {
   const deliveries = useContext(DeliveriesInView)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -133,7 +167,7 @@ function StopTrying({ delivery, mayHaveArrived }: { delivery: string; mayHaveArr
     setBusy(false)
     if (!outcome.ok) return setError(outcome.message)
     setAsking(false)
-    await deliveries.onSaved(outcome.state === 'sent' ? 'Sent to the coordinator' : 'Stopped trying')
+    await deliveries.onSaved(outcome.state === 'sent' ? recipient.sent : 'Stopped trying')
   }
   const disabled = deliveries.offline || busy
   if (!asking) {
@@ -141,7 +175,7 @@ function StopTrying({ delivery, mayHaveArrived }: { delivery: string; mayHaveArr
   }
   return (
     <>
-      <span>{mayHaveArrived ? 'devchat will stop trying. An earlier try may already have reached T3.' : 'The coordinator will not get this message.'}</span>
+      <span>{mayHaveArrived ? 'devchat will stop trying. An earlier try may already have reached T3.' : `${recipient.name} will not get this message.`}</span>
       <Button data-variant="text" data-size="sm" disabled={disabled} aria-busy={busy ? 'true' : undefined} onClick={() => void stop()}>Stop trying</Button>
       <Button data-variant="text" data-size="sm" disabled={busy} onClick={() => setAsking(false)}>Keep trying</Button>
       {error && <span role="alert">{error}</span>}
@@ -149,17 +183,17 @@ function StopTrying({ delivery, mayHaveArrived }: { delivery: string; mayHaveArr
   )
 }
 
-/** What the page announces for a Send again the app took, by what the app says came of it. */
-function resendAnnouncement(state: string | undefined) {
+/** What the page announces for a Send again the app took, by what the app says came of it; `sent` once it is delivered. */
+function resendAnnouncement(state: string | undefined, sent: string) {
   if (state === 'used') return 'That Send again already went; T3 has not confirmed it yet'
-  if (state === 'sent') return 'Sent to the coordinator'
+  if (state === 'sent') return sent
   return 'Sending again'
 }
 
 /** A post's own links line with its delivery line, for a post shown alone; nothing when it has no delivery line. */
-export function DeliveryLine({ message }: { message: Message }) {
+export function DeliveryLine({ message, root = message }: { message: Message; root?: Message }) {
   const deliveries = useContext(DeliveriesInView)
-  return deliveryText(message, deliveries) ? <p className="msg-links"><Delivery message={message} /></p> : null
+  return deliveryText(message, deliveries, root) ? <p className="msg-links"><Delivery message={message} root={root} /></p> : null
 }
 
 /** What a composer that writes a message says happens to it, by the coordinator's state. */

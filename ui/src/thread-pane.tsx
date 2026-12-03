@@ -211,7 +211,7 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
                   <MessageRow key={reply.id} by={byOf(reply)} at={reply.createdAt} cont={cont} status={status}>
                     {/* A resolution posted from a button has no body. */}
                     {!resolution && <MessageMarkdown text={reply.text} />}
-                    <DeliveryLine message={reply} />
+                    <DeliveryLine message={reply} root={root} />
                   </MessageRow>
                 ),
               }
