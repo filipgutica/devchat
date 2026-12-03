@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { request } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
@@ -10,6 +11,7 @@ import type { MessageView } from '@vercel/board'
 import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
 import { createBridge, cutAnswer, cutoverFileOf, heldAnswer, mirrorText } from '../src/server/bridge.ts'
+import { guardReason } from '../src/server/guard.ts'
 import { T3Error, type T3Port } from '../src/server/t3-port.ts'
 import { createStateWriter, type StateWriter } from '../src/server/writer.ts'
 import { attemptLine, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
@@ -1530,6 +1532,44 @@ for (const order of ['a reply before the first run', 'the first run before a rep
     await host.bridge().cutover()
     await host.bridge().run()
     assert.deepEqual(host.delivered('t-1'), [ui(2)])
+  })
+}
+
+/** The app's UI route over the host's writer and `bridge`, and a write through it as the devchat page makes one. */
+async function startUiRoute(t: TestContext, host: Awaited<ReturnType<typeof startHost>>, bridge: ReturnType<Awaited<ReturnType<typeof startHost>>['bridge']>) {
+  const settings = { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443, allowlist: ['example'] }
+  const app = createApp({ version: '0.0.0', openBoard: () => host.handle, writerStats: host.writer.stats, ui: { settings, guard: guardReason, writer: host.writer, bridge } })
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  t.after(() => app.close())
+  const origin = `${settings.host}:${settings.httpsPort}`
+  return (body: UserPostWrite) => new Promise<number | undefined>((resolve, reject) => {
+    const text = JSON.stringify(body)
+    const headers = { Host: origin, Origin: `https://${origin}`, 'Tailscale-User-Login': settings.login, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(text)) }
+    request({ hostname: '127.0.0.1', port: (app.address() as AddressInfo).port, path: '/api/ui/posts', method: 'POST', headers }, (res) => {
+      res.resume().on('end', () => resolve(res.statusCode))
+    }).on('error', reject).end(text)
+  })
+}
+
+// With no bridge state, or under a new `epoch`, a run starts the cursor at each channel's head; the
+// UI route starts it before the write instead, so a reply the app took before that run still goes.
+for (const start of ['no bridge state', 'a new epoch'] as const) {
+  test(`With ${start}, a reply the UI route takes before the next run goes in that run`, async (t) => {
+    const host = await startHost(t, { coordinator: false })
+    host.fake.addThread({ threadId: 't-1', title: 'Ship the draft PR', providerInstanceId: 'claudeAgent', environmentId: 'env-1' })
+    host.fake.setLinks([link('env-1')])
+    await host.submit(...originItem('work-1', 'laptop', 't-1'))
+    const bridge = host.bridge()
+    await bridge.cutover()
+    if (start === 'a new epoch') {
+      await bridge.run()
+      await host.handle.post('sys', { id: 'board', text: 'marker', labels: { epoch: '2' } })
+    } else assert.equal(await stat(host.stateFile).catch(() => null), null, 'no bridge state yet')
+    const write = await startUiRoute(t, host, bridge)
+    assert.equal(await write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Taken before the run.' }), 201)
+    await bridge.run()
+    assert.deepEqual(host.delivered('t-1'), [ui(1)])
   })
 }
 

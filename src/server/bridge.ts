@@ -848,6 +848,18 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   }
 
   /**
+   * Saves the bridge state when none is saved under the board's `epoch`, with the cursor at each
+   * channel's head, as a run would. The UI route calls it before each write the bridge may deliver,
+   * so a fresh cursor never starts past a message the app took before the next run (first enable, or
+   * a restored board). It takes its turn with the runs, which write the same file.
+   */
+  async function ensureState() {
+    const port = createBoardPort(openBoard())
+    if (await currentState(port) !== null) return
+    await exclusive(() => loadState(port))
+  }
+
+  /**
    * Attempts first: each run reads again for a held send, and sends one the user asked to send
    * again. A delivery still held, or one to retry, blocks the later messages of its thread. One that
    * ended, also in a run that died before it saved (forwarded, deleted, or undeliverable), is retired.
@@ -1102,8 +1114,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /**
    * One run. On first enable, with no state or under a new `epoch`, the cursor starts at each
-   * channel's head: nothing older is forwarded, so release 1 replies get no record and pending
-   * roots stay pending. Then the held and resent deliveries, the messages a definite failure left,
+   * channel's head, unless the UI route started it before a write (`ensureState`): nothing older is
+   * forwarded, so release 1 replies get no record and pending roots stay pending. Then the held and resent deliveries, the messages a definite failure left,
    * and the posts after the cursor, in log order. A message held or to retry blocks the later
    * messages of its own thread, which wait behind it in `pending`, so a thread's messages arrive in
    * order; other threads go on. A connection failure stops the run and keeps the cursor before the message.
@@ -1385,6 +1397,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   return {
     run: () => exclusive(run),
     cutover,
+    ensureState,
     deliveries,
     resend: (delivery: string, request: string) => exclusive(() => resend(delivery, request)),
     stop: (delivery: string, request: string) => exclusive(() => stop(delivery, request)),

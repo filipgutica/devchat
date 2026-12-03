@@ -728,6 +728,7 @@ test('Send again reaches the bridge only through the UI route and its guards; an
       },
       resends: async () => ({ [held]: 2 }),
       stop: async () => 'refused',
+      ensureState: async () => {},
       deliveries: async (rids) => Object.fromEntries(rids.filter((rid) => rid === held).map((rid) => [rid, 'uncertain' as const])),
     },
   })
@@ -772,6 +773,7 @@ test('Stop trying reaches the bridge only through the UI route and its guards, w
   const host = await startHost(t, {
     bridge: {
       resend: async () => 'refused',
+      ensureState: async () => {},
       async stop(delivery, request) {
         const bound = stops.get(request)
         if (bound) return bound === delivery ? 'replay' : 'conflict'
