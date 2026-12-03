@@ -15,7 +15,7 @@ devchat setup --host <tailnet host> [--port 8443] --github-login <login> --mode 
 devchat guard < <file>       # exit 0 when the text passes the guard, 1 with the reason
 devchat admin import [--yes <digest>]   # preview the todos skill's open issues, then import each as todo:gh:<n>
 devchat admin export --rollback   # pull the board, then print the gh commands that move the todos back to the todos skill; writes nothing, so it can run again; replay its list with the loop below
-devchat admin activate   # point the devchat shim and the sync timer at this plugin; an update or a rollback runs it from the plugin it installed. A release before activate has none: roll back to one with its devchat setup instead
+devchat admin activate   # point the devchat shim and the sync timer at this plugin; an update or a rollback runs it from the plugin it installed. A release before activate has none: roll back to one with its devchat setup instead. After a rollback, a session still on the newer plugin moves the file forward again when it starts again, while that plugin's directory remains
 ```
 
 - A todo or work item kept on this machine resolves in its record. A board item resolves through an intent, which only a session whose writes reach the board, from the item's own repo, can send; from a terminal, resolve it in the devchat UI.

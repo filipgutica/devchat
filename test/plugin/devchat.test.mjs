@@ -379,7 +379,7 @@ test('admin activate points the plugin path file at the plugin it runs from, in 
   // An update left the timer on an older plugin: doctor from the newer one says so, and activate moves it.
   mkdirSync(stateDir(), { recursive: true })
   writeFileSync(pathFile(), `${otherRoot}\n0.0.1\n`)
-  assert.match(doctorLine(), /^FAIL plugin path file: version 0\.0\.1, older than this plugin's .*devchat admin activate/u)
+  assert.match(doctorLine(), /^FAIL plugin path file: version 0\.0\.1, older than this plugin's .*devchat\.sh admin activate/u)
   assert.match(activate(), new RegExp(`plugin path file: 0\\.0\\.1 -> ${version.replaceAll('.', '\\.')} \\(`, 'u'))
   // A rollback runs it from the older plugin: activate selects it all the same, and doctor passes a newer file.
   writeFileSync(pathFile(), `${otherRoot}\n999.0.0\n`)
@@ -388,7 +388,7 @@ test('admin activate points the plugin path file at the plugin it runs from, in 
   // A root that is gone: the shim and the timer cannot run it, so doctor fails.
   for (const unrunnable of [join(home, 'removed'), mkdtempSync(join(home, 'plugin-'))]) {
     writeFileSync(pathFile(), `${unrunnable}\n999.0.0\n`)
-    assert.match(doctorLine(), /^FAIL plugin path file: stale: .* has no devchat launcher.*devchat admin activate/u)
+    assert.match(doctorLine(), /^FAIL plugin path file: stale: .* has no devchat launcher.*devchat\.sh admin activate/u)
   }
   assert.equal(devchat({ args: ['admin', 'activate', 'now'] }).status, 1)
 })
