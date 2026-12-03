@@ -278,6 +278,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return await sentSince(target, tries)
     } catch (error) {
       if (!(error instanceof T3Error) || error.state) throw error
+      noteTimeout(target, error)
       return error.kind === 'definite' && await threadMissing(target) ? 'gone' : 'unknown'
     }
   }
@@ -320,13 +321,22 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * (`reach`); `run` resets it. Null when the read failed in a way that says nothing of the connection.
    */
   let links: Promise<{ host: string; links: Map<string, T3Link> } | null> | undefined
+  /**
+   * The machines where a send or read ran out of time in this run (`run` resets it): one that links as
+   * reachable but does not answer then costs one timeout a run, not one per delivery, while the writer waits.
+   */
+  const timedOut = new Set<string>()
+  /** Notes a call on another machine that ran out of time; its other deliveries wait for the next run. */
+  const noteTimeout = ({ environmentId }: Target, error: T3Error) => {
+    if (environmentId !== undefined && error.reason === 'timeout') timedOut.add(environmentId)
+  }
 
   /**
    * Whether T3 can reach the machine `env` names now (hub plan §3.2), matched by environment ID,
    * never by a machine's name: the host's own environment is reachable without a link; a link T3
    * says expired, or whose `expiresAt` passed, is `link-expired`; any other link not `reachable`, or
    * an environment the host neither is nor links to, is `offline`. `unlinked` when the links read
-   * failed; a lost connection throws, which ends the run.
+   * failed, or a call there ran out of time earlier in this run; a lost connection throws, which ends the run.
    */
   async function reach(env: string): Promise<'reachable' | Unreachable | 'unlinked'> {
     links ??= t3.links().then(
@@ -338,7 +348,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       },
     )
     const known = await links
-    if (!known) return 'unlinked'
+    if (!known || timedOut.has(env)) return 'unlinked'
     if (env === known.host) return 'reachable'
     const link = known.links.get(env)
     if (!link) return 'offline'
@@ -361,6 +371,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return false
     } catch (error) {
       if (!(error instanceof T3Error) || error.state) throw error
+      noteTimeout({ threadId, ...(environmentId === undefined ? {} : { environmentId }) }, error)
       return error.reason === 'thread-missing'
     }
   }
@@ -488,6 +499,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       await t3.send({ ...target, message: text(sent.key), clientRequestId: id })
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
+      noteTimeout(target, error)
       if (error.kind === 'uncertain') {
         delete attempt.refused
         await hold(attempt)
@@ -658,6 +670,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const port = createBoardPort(openBoard())
     const state = await loadState(port)
     links = undefined
+    timedOut.clear()
     try {
       status = await t3.status()
       if (status.state !== 'connected') return

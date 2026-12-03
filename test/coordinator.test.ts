@@ -10,7 +10,7 @@ import { brief, briefRules, summaryState, type BriefItem } from '../src/server/b
 import { createBridge, localDate } from '../src/server/bridge.ts'
 import { createCoordinator } from '../src/server/coordinator.ts'
 import { T3Error, type T3Message } from '../src/server/t3-port.ts'
-import { createStateWriter } from '../src/server/writer.ts'
+import { createStateWriter, withDigest } from '../src/server/writer.ts'
 import { deliveryRecord } from '../src/shared/delivery.ts'
 import { boardTextLimit, type Intent, type UserPostWrite } from '../src/shared/layout.ts'
 import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
@@ -82,8 +82,30 @@ async function startHost(t: TestContext, { writerAllowlist = ['example'], allowl
     for (const intent of intents) await owner.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
   }
+  /**
+   * The user's writes. An answer under a root that names its own T3 thread (`env` and `thread`) now
+   * goes to that thread (hub plan §3.1), never to the coordinator; only a record a bridge wrote before
+   * then, which keeps its `to`, still sends it here. So each such answer gets that record now, as
+   * the earlier bridge wrote it, and the cases below go on reaching the coordinator through the bridge.
+   */
   const write = async (...writes: UserPostWrite[]) => {
-    for (const one of writes) assert.ok(!('refused' in await writer.writeUser(one)), JSON.stringify(one))
+    for (const one of writes) {
+      assert.ok(!('refused' in await writer.writeUser(one)), JSON.stringify(one))
+      if (one.kind === 'answer') await recordedBefore(one.rid, one.root)
+    }
+  }
+  async function recordedBefore(rid: string, rootRid: string) {
+    const root = await owner.posted(`app:${rootRid}`)
+    const { repo, machine, env, thread, dest } = root.labels
+    if (env === undefined || thread === undefined) return
+    const message = await owner.posted(`app:${rid}`)
+    const date = localDate(now())
+    const { channel, ...record } = deliveryRecord({
+      id: rid, kind: 'answer', src: rid, root: rootRid, ...(message.labels.re === undefined ? {} : { re: message.labels.re }), date,
+      to: await coordinator().thread(date), nonce: randomUUID().replaceAll('-', ''),
+      ...Object.fromEntries(Object.entries({ repo, machine, env, thread, dest }).filter(([, value]) => value !== undefined)),
+    })
+    await owner.post(channel, withDigest(record))
   }
   /** A T3 thread for an agent's work item, in its repo's project. */
   const agentThread = async (repo: string) => (await fake.port.launch({ title: 'work', projectId: projectOf(repo) ?? '', model: 'model-1', message: 'Ship the draft.', clientRequestId: randomUUID() })).threadId

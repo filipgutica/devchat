@@ -1530,3 +1530,22 @@ test('Send again on a held origin delivery sends a new try to the same thread an
   assert.deepEqual(host.delivered('t-1'), [ui(1)])
   assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
 })
+
+test('A send that times out on a machine skips its other deliveries for the rest of the run: they wait, and go next run', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  host.fake.addThread({ threadId: 't-3', title: 'Second', providerInstanceId: 'codex', environmentId: 'env-1' })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'), ...originItem('work-3', 'laptop', 't-3'), ...originItem('work-host', 'desktop', 't-host'))
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Times out.' },
+    { kind: 'answer', rid: ui(3), root: 'work-3', re: 'work-3-ask', text: 'Waits for the next run.' },
+    { kind: 'answer', rid: ui(4), root: 'work-host', re: 'work-host-ask', text: 'Another machine goes on.' },
+  )
+  host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
+  const bridge = host.bridge()
+  await bridge.run()
+  assert.deepEqual(sends(host), [{ threadId: 't-1', environmentId: 'env-1' }, { threadId: 't-host', environmentId: 'env-host' }])
+  assert.deepEqual(host.fake.targets.filter(({ environmentId }) => environmentId === 'env-1').length, 1, 'one call on the laptop this run')
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(3)]), { [ui(1)]: 'uncertain', [ui(3)]: 'waiting' })
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-3'), [ui(3)])
+})
