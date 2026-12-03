@@ -151,10 +151,13 @@ main:focus { outline: none; }
   /* With the origin under it, focus scrolls the link and the row's padding clear of the footer. */
   .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1) calc(var(--space-1) + round(up, calc(var(--text-xs) * var(--leading)), 1px)); }
   .tabbar {
-    position: sticky; bottom: 0; z-index: 2; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-1);
+    position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1);
     height: var(--tabbar-height); padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
     border-top: 1px solid var(--color-border-subtle); background: var(--color-bg);
   }
+  /* With Send work as a fourth item, each fixed item takes its one-line width and the last channel the rest, cut with an ellipsis. */
+  .tabbar:has(> .tabbar-send) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .tabbar:has(> .tabbar-send) > :is(a, button) { white-space: nowrap; }
   /* While a composer has focus the keyboard is up: the bar steps aside, and the composer rises to the
      visible edge, onto the keyboard, and clear of the home indicator when there is no keyboard. */
   :root:has(.composer:focus-within) {

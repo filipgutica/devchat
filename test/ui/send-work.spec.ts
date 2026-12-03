@@ -190,8 +190,16 @@ test('Send work is one tap away on every view: first in the desktop sidebar, las
   await expect(sheet).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(bar.getByRole('button', { name: 'Send work' })).toBeFocused()
-  // Four items still fit a 375px bar: none is cut or pushes the page sideways.
-  for (const item of await bar.locator(':scope > *').all()) expect(await item.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  // Four items still fit a 375px bar on one line each: only the last channel's name may be cut.
+  const lines = await bar.locator(':scope > *').evaluateAll((items) => items.map((item) => {
+    const range = document.createRange()
+    range.selectNodeContents(item)
+    // A smaller count beside a label sits a few pixels lower on the same line; a second line is a full line lower.
+    const tops = Array.from(range.getClientRects(), (rect) => rect.top)
+    return { text: item.textContent, oneLine: Math.max(...tops) - Math.min(...tops) < 10, fits: item.scrollWidth <= item.clientWidth }
+  }))
+  expect(lines.filter(({ oneLine }) => !oneLine)).toEqual([])
+  expect(lines.filter(({ fits }) => !fits)).toEqual([])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
   await open(page, host, messages)
