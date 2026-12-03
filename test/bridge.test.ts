@@ -2017,6 +2017,29 @@ test('A watch reads its thread at most once a run: a turn first seen complete re
   assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped.'])
 })
 
+test('An empty page in the search for the answer reads on back, and does not end the watch', async (t) => {
+  const host = await deliveredHost(t, {
+    // T3 may answer a page with no messages that still has older ones before it.
+    wrap: (port) => ({
+      ...port,
+      read: async (input) => {
+        const page = await port.read(input)
+        return page.messages.some(({ text }) => text === 'A.') ? { ...page, messages: [] } : page
+      },
+    }),
+  })
+  host.fake.post('t-1', 'assistant', 'Shipped.', { runId: host.runId })
+  // Later messages of the same turn that are not the agent's, then a later turn: the answer is four pages of 3 back.
+  for (const text of ['A.', 'B.', 'C.', 'D.', 'E.', 'F.']) host.fake.post('t-1', 'user', text, { runId: host.runId })
+  host.fake.setRun(host.runId, 'completed')
+  await host.fake.port.send({ threadId: 't-1', environmentId: 'env-1', message: 'Next.', clientRequestId: 'next' })
+  const later = host.fake.runs('t-1').at(-1)?.runId ?? ''
+  host.fake.post('t-1', 'assistant', 'Later.', { runId: later })
+  host.fake.post('t-1', 'assistant', 'Later still.', { runId: later })
+  for (let run = 0; run < 5; run += 1) await turn(host)
+  assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped.'])
+})
+
 test('A turn seen complete just before the 24 hours end is still mirrored on the next run, not read as no answer', async (t) => {
   const host = await deliveredHost(t)
   host.clock.now = new Date(host.clock.now.getTime() + day - 1)

@@ -927,7 +927,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const answer = ours.filter(({ role }) => role === 'assistant').at(-1)
     if (answer) return { next: 'mirror', answer }
     const seenRun = watch.back?.ours === true || ours.length > 0
-    if ((seenRun && page.messages[0]?.runId !== watch.runId) || atStart) return { next: 'ended' }
+    // An empty page shows nothing of where the run starts: the search reads on back.
+    const beforeRun = seenRun && page.messages.length > 0 && page.messages[0]?.runId !== watch.runId
+    if (beforeRun || atStart) return { next: 'ended' }
     await goOn({ before: earlier, ours: seenRun })
     return {}
   }
