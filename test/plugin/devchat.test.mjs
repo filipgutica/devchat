@@ -2834,6 +2834,75 @@ test('msg refusals: the client refuses what intents.json refuses, before it queu
   assert.deepEqual(filesIn('outbox'), [])
 })
 
+// Origin (contract 4): a new root's `harness`, from the session key, and a todo's `thread`, from T3CODE_THREAD_ID.
+const sentEntry = (rid) => filesIn('outbox', 'sent').map((name) => readJson(join(stateDir(), 'outbox', 'sent', name))).find((entry) => entry.target === rid)
+const rootIn = async ({ channel, rid }) => (await msgOwner({ path: `/threads?${new URLSearchParams({ channel, label: `rid=${rid}` })}` })).threads[0]?.message.labels
+
+test('origin: todo add and work start send harness, and a todo its thread, as intents.json pins, only to a contract-4 host', async () => {
+  joinMsg()
+  const inThread = { ...boardSession, T3CODE_THREAD_ID: 'thread-1' }
+  const runs = [
+    { name: 'todo root with its origin (contract 4): machine, harness, and thread', args: ['todo', 'add', 'Check the backups.'], sessionEnv: inThread },
+    { name: 'work root with its origin (contract 4): harness beside machine and thread', args: ['work', 'start', 'Fix the import.'], sessionEnv: inThread },
+    { name: 'todo root from a CLI session (contract 4): harness, no thread', args: ['todo', 'add', 'Check the logs.'], sessionEnv: boardSession },
+  ]
+  const send = async ({ args, sessionEnv }) => {
+    msgProxy.requests = []
+    const result = await msgCli(args, { sessionEnv })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /: sent\n/u)
+    const [sent, ...more] = msgSent()
+    assert.deepEqual(more, [], 'one intent per call')
+    return sent
+  }
+  const expectedOf = (name) => ({ ...fixtureCase(name).intent, by: profile, machine })
+
+  // A contract-3 host: no harness, no todo thread, and no contract on the outbox entry.
+  msgProxy.app = { ...releaseApp, version: '1.16.0', contract: 3 }
+  await msgSync()
+  for (const { name, ...run } of runs) {
+    const sent = await send(run)
+    const { harness, ...older } = expectedOf(name)
+    const expected = older.kind === 'todo' ? (({ thread, ...rest }) => rest)(older) : older
+    assert.ok(harness, name)
+    assert.deepEqual(withoutRid(sent), withoutRid(expected), `${name}, under contract 3`)
+    assert.equal(sentEntry(sent.rid).contract, undefined, name)
+  }
+  assert.deepEqual(await msgWriterPass(), {}, 'the app refuses none of them')
+
+  // A contract-4 host: each root carries its origin as the fixture case pins it, and the app copies it into the root's labels.
+  msgProxy.app = { ...releaseApp, version: '1.17.0', contract: 4 }
+  await msgSync()
+  const sentRoots = []
+  for (const { name, ...run } of runs) {
+    const sent = await send(run)
+    assert.deepEqual(withoutRid(sent), withoutRid(expectedOf(name)), `${name}, under contract 4`)
+    assert.equal(sentEntry(sent.rid).contract, 4, name)
+    sentRoots.push({ name, sent })
+  }
+  assert.deepEqual(await msgWriterPass(), {}, 'the app refuses none of them')
+  for (const { name, sent } of sentRoots) {
+    const { rid, by, ...rootLabels } = fixtureCase(name).rootLabels
+    const { digest, ...written } = await rootIn({ channel: sent.channel, rid: sent.rid })
+    assert.deepEqual(written, { ...rootLabels, rid: sent.rid, by: profile, machine }, name)
+  }
+
+  // A root queued under contract 4 waits while the host reports an older contract, and sends once it takes it again.
+  msgProxy.app = { ...releaseApp, version: '1.16.0', contract: 3 }
+  msgProxy.fault = () => 503
+  const queued = await msgCli(['todo', 'add', 'Check the queue later.'], { sessionEnv: inThread })
+  assert.equal(queued.status, 0, queued.stderr)
+  msgProxy.fault = () => null
+  msgProxy.requests = []
+  const held = await msgCli(['sync'])
+  assert.match(held.stderr + held.stdout, /is a root with its origin, and the board's devchat app is 1\.16\.0 with intent contract 3, and origin fields need contract 4/u)
+  assert.deepEqual(msgSent(), [], 'nothing is sent to the older host')
+  msgProxy.app = { ...releaseApp, version: '1.17.0', contract: 4 }
+  await msgSync()
+  assert.deepEqual(msgSent().map(({ text, harness, thread }) => ({ text, harness, thread })), [{ text: 'Check the queue later.', harness: 'claude', thread: 'thread-1' }])
+  assert.deepEqual(filesIn('outbox'), [])
+})
+
 test('msg routing: a message goes only to the board, from a coordinator in any allowlisted checkout', async () => {
   joinMsg({ mode: 'read' })
   await msgSync()

@@ -663,6 +663,8 @@ const outboxFields = ['schema', 'op', 'target', 'profile', 'repo', 'lane', 'boar
 const messageContract = 2
 // The contract a guidance write needs (release 3).
 const guideContract = 3
+// The contract a new root's origin needs: its `harness`, and on a todo its `thread` (hub H1).
+const originContract = 4
 // Board refuses a post whose text is longer than this, in UTF-16 code units. An intent's post text
 // is the serialized intent.
 const boardTextLimit = 10_000
@@ -671,8 +673,8 @@ const boardTextLimit = 10_000
 // each kind in their canonical order, required ones first. A new root names its channel; a reply
 // names its root's rid. A message root never carries `repo`: the client sends no message about a repo.
 const intentShapes = {
-  todo: { channel: todoChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: [] },
-  work: { channel: workChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: ['thread', 'issue'] },
+  todo: { channel: todoChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: ['thread', 'harness'] },
+  work: { channel: workChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: ['thread', 'issue', 'harness'] },
   note: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re', 'pr'] },
   ask: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re', 'block'] },
   done: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re'] },
@@ -693,6 +695,9 @@ const noncePattern = /^[0-9a-f]{32}$/u
 const isIntentKind = (kind) => isString(kind) && Object.hasOwn(intentShapes, kind)
 const isRootKind = (kind) => kind === 'todo' || kind === 'work'
 const isResolveKind = (kind) => kind === 'done' || kind === 'drop'
+// Whether a root carries a contract 4 field: a `harness`, or a todo's `thread`. A work item's
+// `thread` predates contract 4, so it needs none.
+const carriesOrigin = (intent) => intent.harness !== undefined || (intent.kind === 'todo' && intent.thread !== undefined)
 
 // The canonical intent and request body. Sync compares a file's stored body with these bytes, so a
 // body that parses to the same values through duplicate keys or another order is refused.
@@ -801,7 +806,7 @@ const parseJson = (text) => {
 const intentProblem = ({ entry, body, intent, config }) => {
   const shape = shapeOf(intent)
   const strings = Object.entries(intent).filter(([key]) => !numericFields.has(key)).map(([, value]) => value)
-  const labels = ['by', 'repo', 'machine', 'thread', 'issue', 'pr', 'dest'].filter((key) => intent[key] !== undefined).map((key) => intent[key])
+  const labels = ['by', 'repo', 'machine', 'thread', 'harness', 'issue', 'pr', 'dest'].filter((key) => intent[key] !== undefined).map((key) => intent[key])
   const checks = [
     [() => isIntentKind(intent.kind) && shape.required.every((key) => Object.hasOwn(intent, key))
       && Object.keys(intent).every((key) => shape.required.includes(key) || shape.optional.includes(key))
@@ -810,6 +815,7 @@ const intentProblem = ({ entry, body, intent, config }) => {
     [() => ridPattern.test(intent.rid) && !isUiRid(intent.rid) && intent.rid === body.id && intent.rid === entry.target, 'the intent rid does not match the post id'],
     [() => [intent.root, intent.re].every((rid) => rid === undefined || ridPattern.test(rid)), 'a target is not a rid'],
     [() => intent.kind !== 'ack' || (isDeliveryId(intent.delivery) && noncePattern.test(intent.nonce)), 'the ack names no delivery ID and nonce'],
+    [() => intent.harness === undefined || Object.hasOwn(sessionVariables, intent.harness), 'the harness is not one this client names'],
     [() => (intent.work === 1) === (entry.lane === 'work'), 'the intent does not match its lane'],
     [() => intent.by === entry.profile && (!isRootKind(intent.kind) || entry.lane === 'work' || intent.repo === entry.repo), 'the intent does not match its outbox record'],
     // The board refuses a bad profile with a 400, which would stop every flush at this file.
@@ -828,11 +834,13 @@ const intentProblem = ({ entry, body, intent, config }) => {
 }
 
 // Every coordinator write is a message write and carries the contract, and a work-lane todo the
-// release 3 one; another new todo or work item carries none, and a reply never the release 3 one.
+// release 3 one; another new todo or work item carries contract 4 when it carries its origin and
+// none otherwise, and a reply never the release 3 or 4 one.
 const contractFits = ({ entry, intent }) => {
   if (intent.by === coordinator) return entry.contract === messageContract
   if (entry.lane === 'work') return entry.contract === guideContract
-  return isRootKind(intent.kind) ? entry.contract === undefined : entry.contract !== guideContract
+  if (isRootKind(intent.kind)) return entry.contract === (carriesOrigin(intent) ? originContract : undefined)
+  return entry.contract !== guideContract && entry.contract !== originContract
 }
 
 // The intent fields that hold the number 1, not a string.
@@ -867,7 +875,7 @@ const isBoardUrl = (value) => isString(value) && checkBoardUrl(value).url === va
 const isOutboxPost = (entry) => {
   const recordFields = [entry?.target, entry?.profile, entry?.repo, entry?.board, entry?.body, entry?.queuedAt]
   return hasExactly({ epoch: null, contract: undefined, ...entry }, outboxFields) && (entry.epoch == null || isString(entry.epoch))
-    && [undefined, messageContract, guideContract].includes(entry.contract) && entry.schema === 1 && entry.op === 'post'
+    && [undefined, messageContract, guideContract, originContract].includes(entry.contract) && entry.schema === 1 && entry.op === 'post'
     && ['repo', 'work'].includes(entry.lane) && recordFields.every(isString)
 }
 
@@ -1284,7 +1292,7 @@ const flush = async ({ client, config, env, epoch, app, out, outcomes }) => {
     if (!entry || keptLaneTodo({ env, name, entry, config, out, outcomes })) continue
     // An app below the write's contract would refuse it and move past it, so it waits, in order,
     // for a host that takes it.
-    const need = entry.contract === guideContract ? laneWrites : messageWrites
+    const need = entry.contract === guideContract ? laneWrites : entry.contract === originContract ? originWrites : messageWrites
     if (entry.contract !== undefined && contractProblem(app, need)) {
       return { message: `${name} is ${need.noun}, and ${contractProblem(app, need)}: nothing is sent until the host runs ${need.deploy}`, brief: need.brief }
     }
@@ -1923,6 +1931,25 @@ const messageWrites = {
   brief: 'a message write waits for a host that takes messages; run devchat sync for details',
 }
 const guidanceWrites = { contract: guideContract, writes: 'guidance writes', deploy: '@filipgutica/devchat 1.9.0 or later' }
+// What a new root's origin needs (contract 4). Only a root queued under it carries one, so this
+// holds a queued root only when the host went back to an older release since.
+const originWrites = {
+  contract: originContract, writes: 'origin fields', deploy: '@filipgutica/devchat 1.17.0 or later', noun: 'a root with its origin',
+  brief: 'a root with its origin waits for a host that takes it; run devchat sync for details',
+}
+
+/**
+ * A new root's origin fields (contract 4): the harness this command runs in, from its session key,
+ * and on a todo the T3 thread (`T3CODE_THREAD_ID`). Both only when the last sync read an app at
+ * contract 4 or more, so an older host never gets a field its schema refuses. Returns the fields
+ * and the contract their outbox entry records, none when it carries no new field.
+ */
+const originOf = ({ kind, config, env }) => {
+  if (contractProblem(currentSnapshot({ config, env })?.app, originWrites)) return { fields: {}, contract: undefined }
+  const thread = kind === 'todo' && env.T3CODE_THREAD_ID ? requireLabel({ value: env.T3CODE_THREAD_ID, name: 'T3CODE_THREAD_ID' }) : undefined
+  const fields = { harness: sessionKeyOf(env).key?.harness, ...(thread ? { thread } : {}) }
+  return { fields, contract: carriesOrigin({ kind, ...fields }) ? originContract : undefined }
+}
 
 /** Why `app`, the app a sync read, takes none of `need`'s writes (messages by default), or null when it takes them. */
 const contractProblem = (app, need = messageWrites) => {
@@ -2114,7 +2141,9 @@ const workStart = async ({ args, env, cwd, out }) => {
   const identity = scopeIdentityOf({ cwd, env })
   let rid
   if (decision.target === 'board') {
-    const queued = queueIntent({ fields: { kind: 'work', channel: workChannel, text, repo: decision.repo, machine: config.machine, thread, issue }, repo: decision.repo, config, env })
+    const origin = originOf({ kind: 'work', config, env })
+    const fields = { kind: 'work', channel: workChannel, text, repo: decision.repo, machine: config.machine, thread, issue, ...origin.fields }
+    const queued = queueIntent({ fields, repo: decision.repo, config, env, contract: origin.contract })
     rid = queued.rid
     await reportQueued({ queued, repo: decision.repo, config, env, out })
   } else {
@@ -2218,7 +2247,9 @@ const todoAdd = async ({ args, env, cwd, out }) => {
   const config = readConfig(env)
   const decision = routeHere({ config, env, cwd })
   if (decision.target === 'board') {
-    const queued = queueIntent({ fields: { kind: 'todo', channel: todoChannel, text, repo: decision.repo, machine: config.machine }, repo: decision.repo, config, env })
+    const origin = originOf({ kind: 'todo', config, env })
+    const fields = { kind: 'todo', channel: todoChannel, text, repo: decision.repo, machine: config.machine, ...origin.fields }
+    const queued = queueIntent({ fields, repo: decision.repo, config, env, contract: origin.contract })
     await reportQueued({ queued, repo: decision.repo, config, env, out })
     return 0
   }
