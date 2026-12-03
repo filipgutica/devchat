@@ -1,6 +1,6 @@
 {
   "name": "devchat",
-  "version": "1.13.0",
+  "version": "1.15.0",
   "description": "Client for devchat: keeps the user's todos and routes each write to the devchat board or this machine.",
   "author": {
     "name": "Filip Gutica"
