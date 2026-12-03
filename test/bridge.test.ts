@@ -1960,6 +1960,27 @@ test('A delivery whose send answer was lost, then found by its key, is watched b
   })
 })
 
+test('The 24 hours start at the try T3 took: a first try that timed out, then Send again a day later, still has its answer mirrored', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false, mirror: true })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+  host.clock.now = new Date(host.clock.now.getTime() + day)
+  assert.equal(await host.bridge().resend(ui(1), ui(901)), 'resend')
+  await turn(host)
+  assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+  assert.equal(host.fake.accepted.send, 1, 'only Send again reached T3')
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), {}, 'watching, not no answer')
+  const runId = host.fake.runs('t-1').at(-1)?.runId ?? ''
+  host.fake.post('t-1', 'assistant', 'Shipped.', { runId })
+  host.fake.setRun(runId, 'completed')
+  await turn(host)
+  await turn(host)
+  assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped.'])
+})
+
 test('A turn seen complete just before the 24 hours end is still mirrored on the next run, not read as no answer', async (t) => {
   const host = await deliveredHost(t)
   host.clock.now = new Date(host.clock.now.getTime() + day - 1)

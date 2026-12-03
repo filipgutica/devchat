@@ -31,11 +31,11 @@ const watchSchema = z.object({
   /** The thread the delivery went to, and the machine it is on. */
   thread: z.string(),
   env: z.string(),
-  /** When the delivery's first try was sent: the watch reads the thread for 24 hours from then. */
+  /** When the try T3 took was sent: the watch reads the thread for 24 hours from then. */
   sentAt: z.iso.datetime(),
   /** The run the envelope started, as T3 answered the send or showed the envelope. */
   runId: z.string().optional(),
-  /** Without `runId`: the attempt keys, by which a read finds the envelope and so its run. */
+  /** Without `runId`: the key of the try T3 took, by which a read finds the envelope and so its run. */
   keys: z.array(attemptKey).optional(),
   state: z.enum(watchStates),
 })
@@ -98,10 +98,10 @@ type Unreachable = 'offline' | 'link-expired'
 type Pending = BridgeState['pending'][number]
 /** The thread a send or read acts on, and the machine it is on when it is not the host's coordinator thread. */
 type Target = { threadId: string; environmentId?: string }
-/** T3 shows one of a delivery's tries: the run its envelope started, when T3 says. */
-type Found = { runId: string | undefined }
-/** What T3 says of a send it took: the run the envelope started, and that run's status then. */
-type Taken = { runId?: string | undefined; status?: string | undefined }
+/** T3 shows one of a delivery's tries (`accepted`): the run its envelope started, when T3 says. */
+type Found = { runId: string | undefined; accepted: Try }
+/** The try T3 took, the run its envelope started, and that run's status then, as far as T3 says. */
+type Taken = { accepted: Try; runId?: string | undefined; status?: string | undefined }
 
 /** The pending entry for a message whose delivery waits: what kept it, when anything did. */
 const pendingEntry = (rid: string, root: string, outcome: Outcome): Pending => ({
@@ -206,9 +206,9 @@ function originEnvelope({ id, key, message, root, replies, watched }: { id: stri
   ].join('\n')
 }
 
-/** How long the bridge reads a thread for the answer to a delivery, from its first try (hub plan §3.3). */
+/** How long the bridge reads a thread for the answer to a delivery, from the try T3 took (hub plan §3.3). */
 const watchFor = 24 * 60 * 60 * 1000
-/** How long a finished watch stays, from its first try, so its line still shows. */
+/** How long a finished watch stays, from the try T3 took, so its line still shows. */
 const keepWatchFor = 7 * 24 * 60 * 60 * 1000
 /** T3 reads one run makes at most for the watches, so they never hold up the writer for long. */
 const watchReads = 20
@@ -342,7 +342,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * into the thread whose text T3 cut makes the read `unknown`, since it may be a try.
    */
   async function sentSince({ threadId, environmentId }: Target, tries: Try[]): Promise<Found | 'absent' | 'unknown'> {
-    const keys = new Set(tries.map(({ key }) => attemptLine(key)))
+    const keys = new Map(tries.map((one) => [attemptLine(one.key), one]))
     const shows = ({ role, text, truncated }: T3Message) => role === 'user' && !truncated && keys.has(text.split('\n').at(-1) ?? '')
     // A message sent into the thread whose text T3 cut may be one of the tries: without a match, the read proves nothing.
     let cut = false
@@ -351,7 +351,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     for (let page = 0; page < readPages; page += 1) {
       const { messages, earlierPosition } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }), ...(environmentId === undefined ? {} : { environmentId }) })
       const shown = messages.find(shows)
-      if (shown) return { runId: shown.runId }
+      const accepted = shown && keys.get(shown.text.split('\n').at(-1) ?? '')
+      if (shown && accepted) return { runId: shown.runId, accepted }
       cut ||= messages.some(({ role, truncated }) => role === 'user' && truncated)
       if (earlierPosition === null) return absent()
       const oldest = messages[0]?.position
@@ -541,12 +542,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const save = () => writeBridgeState(stateFile, state)
     // The watch is saved before `fwd`, so no crash leaves a delivery T3 took unwatched; until the
     // attempt goes, the watch waits, and one whose message never gets `fwd` is dropped (`runWatches`).
-    const mark = async ({ runId, status }: Taken = {}) => {
-      const tries = state.attempts[id]?.tries ?? []
-      const first = tries[0]
-      if (watch && first) {
+    // The 24 hours start at the try T3 took, not the first: an earlier one may have timed out.
+    const mark = async ({ accepted, runId, status }: Taken) => {
+      if (watch) {
         state.watches[id] = {
-          ...watch, sentAt: first.at, ...(runId ? { runId } : { keys: tries.map(({ key }) => key) }), state: status === 'queued' ? 'busy' : 'watching',
+          ...watch, sentAt: accepted.at, ...(runId ? { runId } : { keys: [accepted.key] }), state: status === 'queued' ? 'busy' : 'watching',
         }
         await save()
       }
@@ -624,7 +624,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     delete attempt.resend
     state.attempts[id] = attempt
     await writeBridgeState(stateFile, state)
-    let taken: Taken
+    let taken: Omit<Taken, 'accepted'>
     try {
       taken = await t3.send({ ...target, message: text(sent.key), clientRequestId: id })
     } catch (error) {
@@ -654,7 +654,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     }
     // A send that went through proves the connection; the status check's `expiresAt` still holds.
     if (status.state !== 'connected') status = { state: 'connected' }
-    return mark(taken)
+    return mark({ ...taken, accepted: sent })
   }
 
   /** The board's epoch, from its marker; null before one is set. */
@@ -796,7 +796,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * Watches each origin delivery T3 took for its answer (hub plan §3.3), after the sends, so they
    * never wait behind it. For each watch, least recently read first: a live reply by someone other
    * than the user with `re` the delivery ID is its answer, the thread's own `work note --re` or a
-   * mirror, and nothing more is read. Otherwise, within 24 hours of its first try, or later once its
+   * mirror, and nothing more is read. Otherwise, within 24 hours of the try T3 took, or later once its
    * run was seen complete, and while its machine is reachable, it reads the thread on that machine, at most `watchReads` reads a run in
    * all, and follows the run the envelope started. A run seen complete is mirrored on the next run:
    * a state writer pass runs between, and ingests any `work note --re` the thread posted before its
