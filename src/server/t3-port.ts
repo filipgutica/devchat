@@ -55,6 +55,20 @@ export type T3Thread = { title: string; providerInstanceId: string }
  */
 export type T3Link = { environmentId: string; label: string; status: 'reachable' | 'unreachable' | 'expired'; access: string; expiresAt: string }
 
+/**
+ * Whether T3 can reach the machine whose environment is `env` now (hub plan §3.2), from the host's
+ * links: the host's own environment is reachable with no link; a link T3 says expired, or whose
+ * `expiresAt` passed, is `link-expired`; any other link not `reachable`, or an environment the host
+ * neither is nor links to, is `offline`. Matched by environment ID, never by a machine's name.
+ */
+export function linkState({ env, host, links, now }: { env: string; host: string; links: readonly T3Link[]; now: Date }): 'reachable' | 'offline' | 'link-expired' {
+  if (env === host) return 'reachable'
+  const link = links.find(({ environmentId }) => environmentId === env)
+  if (!link) return 'offline'
+  if (link.status === 'expired' || Date.parse(link.expiresAt) <= now.getTime()) return 'link-expired'
+  return link.status === 'reachable' ? 'reachable' : 'offline'
+}
+
 /** A project on a machine, with its repository's identity when T3 knows one (P2). */
 export type T3Project = {
   projectId: string
@@ -63,8 +77,12 @@ export type T3Project = {
 }
 
 export type T3Port = {
-  /** Starts a thread in a project with its first message; T3 answers its ID. */
-  launch(input: { title: string; projectId: string; model: string; message: string; clientRequestId: string; environmentId?: string }): Promise<{ threadId: string }>
+  /**
+   * Starts a thread in a project, where the project's own default puts it, with its first message; T3 answers
+   * its ID and, when it says, the run (turn) the message starts and that run's status (P4).
+   * `clientRequestId` dedupes a retry only within one token session, as for `send`.
+   */
+  launch(input: { title: string; projectId: string; model: string; message: string; clientRequestId: string; environmentId?: string }): Promise<{ threadId: string; runId?: string; status?: string }>
   /**
    * Sends a message to a thread. `clientRequestId` dedupes a retry only within one token session
    * (P4 Q4), so the bridge never relies on it across a reconnect.
@@ -97,9 +115,10 @@ export class T3Error extends Error {
    * `thread-missing`: T3 answered that the thread does not exist, a definite failure that a retry
    * cannot fix. `unanswered`: T3 did not answer at all, so the token's state is unknown. `timeout`:
    * the call ran out of time with no answer, as a read in an environment whose machine is off does,
-   * or T3 says the linked machine did not answer.
+   * or T3 says the linked machine did not answer. `model-unavailable`: T3 refused a launch before
+   * starting anything, since the machine's provider does not offer the model.
    */
-  readonly reason: 'thread-missing' | 'unanswered' | 'timeout' | undefined
+  readonly reason: 'thread-missing' | 'unanswered' | 'timeout' | 'model-unavailable' | undefined
   constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: T3Error['reason'] }) {
     super(message)
     this.name = 'T3Error'

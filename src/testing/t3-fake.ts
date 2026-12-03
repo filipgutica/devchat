@@ -1,6 +1,6 @@
 import { T3Error, type T3Link, type T3Message, type T3Port, type T3Project, type T3Run, type T3Status } from '../server/t3-port.ts'
 
-type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' } | { kind: 'missing' }
+type Failure = { kind: 'definite'; state?: T3Status['state']; reason?: T3Error['reason'] } | { kind: 'lost' } | { kind: 'timeout' } | { kind: 'missing' }
 /** `ok` lets one call through, so a failure queued after it lands on a later call. */
 type Queued = Failure | { kind: 'ok' }
 
@@ -29,8 +29,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
   let links: T3Link[] = []
   const projectLists = new Map<string, T3Project[]>()
   const accepted = { launch: 0, send: 0 }
-  /** Each launch T3 performed, as it was asked for: the project, the title, and the first message. */
-  const launched: { threadId: string; projectId: string; title: string; message: string }[] = []
+  /** Each launch T3 performed, as it was asked for: the project, the title, the first message, the model, and the machine named. */
+  const launched: { threadId: string; projectId: string; title: string; message: string; model: string; environmentId: string | undefined }[] = []
   /** Each thread's project, title, and provider instance, as `t3_thread_list` and a read show them. */
   const meta = new Map<string, { projectId: string; title: string; providerInstanceId: string }>()
   let namespace = 1
@@ -57,7 +57,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
     if (failed.kind === 'timeout') return new T3Error('the call timed out', { kind: 'uncertain', reason: 'timeout' })
     return failed.kind === 'lost'
       ? new T3Error('the answer was lost', { kind: 'uncertain' })
-      : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) })
+      : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}), ...(failed.reason ? { reason: failed.reason } : {}) })
   }
 
   function add(threadId: string, role: T3Message['role'], text: string, runId?: string) {
@@ -114,11 +114,13 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
         homes.set(id, machine(environmentId))
         meta.set(id, { projectId, title, providerInstanceId: model.split('/', 1)[0] ?? model })
         addTurn(id, message)
-        launched.push({ threadId: id, projectId, title, message })
+        launched.push({ threadId: id, projectId, title, message, model, environmentId })
         return id
       })
       if (failed) throw thrown(failed)
-      return { threadId }
+      // As T3 answers (P4): the run the first message started, and its status now.
+      const { messageId: _first, ...run } = sentAs(threads.get(threadId)?.[0]?.id ?? '')
+      return { threadId, ...run }
     },
     async send({ threadId, message, clientRequestId, environmentId }) {
       calls.send += 1

@@ -11,6 +11,7 @@ import { parseRoute, routeHref, type Route, type View } from './route.ts'
 import { T3Notice } from './t3-notice.tsx'
 import { ThreadPane } from './thread-pane.tsx'
 import { GuidanceView } from './guidance.tsx'
+import { SendWorkSheet } from './send-work.tsx'
 import { ChannelView, NeedsYouView, NotFoundView, SearchView } from './views.tsx'
 
 /** The open page reads the board again this often (§12); nothing uses watchers. */
@@ -252,6 +253,11 @@ export function App() {
             </AppNavigation>
           )}
         </div>
+        {!refused && <SendWorkSheet offline={offline} onStarted={async ({ rid, repo, machine }) => {
+          // The new work item opens in its repo's Work tab, where its line says it is starting.
+          navigate({ view: { kind: 'channel', repo, tab: 'work', resolved: false }, thread: rid })
+          await onSaved(`Work sent to ${machine}`)
+        }} />}
       </DeliveriesInView.Provider>
       </AuthorsInView.Provider>
       <p className="sr-only" role="status">{announcement}</p>

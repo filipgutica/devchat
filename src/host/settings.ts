@@ -68,10 +68,15 @@ const t3 = z.object({ origin: t3Origin, access: t3Access }).strict()
  * The coordinator's model as T3's `modelSelection` takes it (P4 Q4): the provider instance, a slash,
  * and the model, such as `claudeAgent/claude-opus-5-5`. T3 refuses a model with no instance.
  */
-const coordinatorModel = labelValue.regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/\S+$/, '<provider instance>/<model>, such as claudeAgent/claude-opus-5-5')
+const instanceModel = labelValue.regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/\S+$/, '<provider instance>/<model>, such as claudeAgent/claude-opus-5-5')
 /** The daily coordinator thread (§13): its T3 project, its model, and when the morning summary fires. */
-const coordinator = z.object({ projectId: labelValue, model: coordinatorModel, summaryTime }).strict()
+const coordinator = z.object({ projectId: labelValue, model: instanceModel, summaryTime }).strict()
 export const defaultSummaryTime = '08:00'
+/**
+ * The models Send work offers, in this order (hub plan §3.4, §8), when the host's settings name none:
+ * Claude Opus 5.5 first, then Codex Sol 6.2. Each is `<provider instance>/<model>`, as T3 takes it.
+ */
+export const defaultLaunchModels = ['claudeAgent/claude-opus-5-5', 'codex/gpt-6.2-sol'] as const
 
 /**
  * The settings install and verify take. Without an allowlist or machine map, install keeps the
@@ -92,6 +97,8 @@ export const installSettingsSchema = z.object({
   push: push.optional(),
   t3: z.object({ origin: t3Origin.or(z.literal('')).optional(), access: t3Access.optional() }).strict().optional(),
   coordinator: coordinator.partial().strict().optional(),
+  // `--launch-model`, repeatable: an empty list clears the installed models, so the defaults apply.
+  launchModels: z.array(instanceModel).optional(),
 }).strict()
 
 export type InstallSettings = z.infer<typeof installSettingsSchema>
@@ -103,15 +110,20 @@ export const settingsSchema = installSettingsSchema.extend({
   push: push.optional(),
   t3: t3.optional(),
   coordinator: coordinator.optional(),
+  /** The models Send work offers, in order; without it, `defaultLaunchModels`. */
+  launchModels: z.array(instanceModel).min(1).optional(),
 }).strict()
 
 export type Settings = z.infer<typeof settingsSchema>
 
+/** The models Send work offers: the host's `launchModels`, or the defaults. */
+export const launchModelsOf = ({ launchModels }: Pick<Settings, 'launchModels'>): readonly string[] => launchModels ?? defaultLaunchModels
+
 /**
- * The allowlist and machine map from install's flags: an absent flag gives none, so install keeps
- * the installed value, and an empty one clears it.
+ * The allowlist, machine map, and launch models from install's flags: an absent flag gives none, so
+ * install keeps the installed value, and an empty one clears it.
  */
-export function listFlags({ allowlist, machine }: { allowlist?: string | undefined; machine?: string[] | undefined }) {
+export function listFlags({ allowlist, machine, 'launch-model': launchModel }: { allowlist?: string | undefined; machine?: string[] | undefined; 'launch-model'?: string[] | undefined }) {
   const entries = machine?.filter(Boolean).map((entry) => {
     const split = entry.indexOf('=')
     if (split < 1) throw new Error(`--machine ${entry}: use <name>=<T3 environment ID>`)
@@ -120,6 +132,7 @@ export function listFlags({ allowlist, machine }: { allowlist?: string | undefin
   return {
     ...(allowlist === undefined ? {} : { allowlist: allowlist.split(',').map((owner) => owner.trim()).filter(Boolean) }),
     ...(entries === undefined ? {} : { machines: Object.fromEntries(entries) }),
+    ...(launchModel === undefined ? {} : { launchModels: launchModel.filter(Boolean) }),
   }
 }
 
@@ -158,12 +171,15 @@ export function mergeSettings(update: InstallSettings, current: Settings | null)
   if (coordinator && (coordinator.projectId === undefined || coordinator.model === undefined)) {
     throw new Error('set the coordinator with both --coordinator-project and --coordinator-model')
   }
-  const { push: _push, t3: _t3, coordinator: _coordinator, ...rest } = update
+  const { push: _push, t3: _t3, coordinator: _coordinator, launchModels: _launchModels, ...rest } = update
   const push = update.push ?? current?.push
+  // An empty `--launch-model` leaves none, so Send work offers the defaults.
+  const launchModels = update.launchModels ?? current?.launchModels
   return settingsSchema.parse({
     ...rest,
     allowlist: update.allowlist ?? current?.allowlist,
     machines: update.machines ?? current?.machines,
+    ...(launchModels && launchModels.length > 0 ? { launchModels } : {}),
     ...(push ? { push } : {}),
     ...(t3 ? { t3 } : {}),
     ...(coordinator ? { coordinator } : {}),
@@ -171,11 +187,11 @@ export function mergeSettings(update: InstallSettings, current: Settings | null)
 }
 
 /**
- * The allowlist, machine map, and blocks install writes, for its plan (`absent: 'kept'`, what a
- * missing flag means) and its run (`'none'`, the merged settings).
+ * The allowlist, machine map, blocks, and launch models install writes, for its plan (`absent:
+ * 'kept'`, what a missing flag means) and its run (`'none'`, the merged settings).
  */
 export function describeLists(
-  { allowlist, machines, push, t3, coordinator }: Pick<InstallSettings, 'allowlist' | 'machines' | 'push' | 't3' | 'coordinator'>,
+  { allowlist, machines, push, t3, coordinator, launchModels }: Pick<InstallSettings, 'allowlist' | 'machines' | 'push' | 't3' | 'coordinator' | 'launchModels'>,
   absent: 'kept' | 'none' = 'kept',
 ) {
   const kept = 'kept from the installed app.json, empty on a first install'
@@ -185,7 +201,9 @@ export function describeLists(
   const fields = (block: object | undefined) => (block === undefined ? absent
     : Object.entries(block).map(([key, value]) => `${key}=${String(value) || 'cleared'}`).join(', '))
   const pushed = push === undefined ? (absent === 'kept' ? 'kept' : 'off') : push.enabled ? 'on' : 'off'
-  return `allowlist: ${list}; machines: ${map}; push: ${pushed}; t3: ${fields(t3)}; coordinator: ${fields(coordinator)}`
+  const defaults = `the defaults, ${defaultLaunchModels.join(', ')}`
+  const models = launchModels === undefined ? (absent === 'kept' ? 'kept' : defaults) : launchModels.join(', ') || defaults
+  return `allowlist: ${list}; machines: ${map}; push: ${pushed}; t3: ${fields(t3)}; coordinator: ${fields(coordinator)}; launch models: ${models}`
 }
 
 export const defaultPorts = { httpsPort: 8443, boardPort: 4100, appPort: 4101 } as const

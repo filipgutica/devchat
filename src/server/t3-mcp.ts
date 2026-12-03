@@ -127,12 +127,24 @@ const unansweredMachine = (message: string) =>
   || ['504', '524'].some((status) => message.startsWith(`The linked environment's address answered HTTP ${status} instead of T3 Code.`))
 
 /**
+ * T3's words (0.1.14 `requireAdvertisedModel`, code `model_unavailable`) for a launch model the
+ * machine's provider does not offer, or offers only in a newer version. T3 checks the model before it
+ * makes the thread (`mcp.validateLaunchModelSelection`), and sends a failure with a message as that
+ * text alone (`declaredFailureResult`), so only the words, for this call's model, tell it apart.
+ */
+const unavailableModel = (message: string, { instanceId, model }: ModelSelection) =>
+  message.startsWith(`Model ${model} is not advertised by provider ${instanceId}.`) || message.startsWith(`Model ${model} needs provider ${instanceId} at `)
+
+/** A launch's model, as T3 takes it: the provider instance and the model apart. */
+type ModelSelection = { instanceId: string; model: string }
+
+/**
  * A tool's failure as a `T3Error`, in fixed words: T3's text can quote what the call carried, so it
  * only decides the kind and never reaches a message or a log. A failure T3 says it refused before
  * acting is `definite`; any other, an internal error included, is `uncertain`, since T3 may have
  * acted before it failed and a retry after a re-approval would send the message again.
  */
-function toolFailure(text: string, structured: unknown, threadId: string | undefined) {
+function toolFailure({ text, structured, threadId, modelSelection }: { text: string; structured: unknown; threadId: string | undefined; modelSelection: ModelSelection | undefined }) {
   let code = declaredCode(structured)
   let message = text
   try {
@@ -145,6 +157,9 @@ function toolFailure(text: string, structured: unknown, threadId: string | undef
     // Plain text: the usual form.
   }
   if (code === 'runtime_mode_escalation_denied') return definite('T3 refused the call: the thread runs above devchat\'s access level', 'mode-denied')
+  if (modelSelection !== undefined && (code === 'model_unavailable' || unavailableModel(message, modelSelection))) {
+    return new T3Error('T3 refused the launch: the model is not available on that machine', { kind: 'definite', reason: 'model-unavailable' })
+  }
   const gone = threadId !== undefined && (missingThread(message, threadId) || (code === 'thread_not_found' && message !== 'The calling thread was not found.'))
   if (gone) return new T3Error('T3 refused the call: the thread does not exist', { kind: 'definite', reason: 'thread-missing' })
   // Archived, not gone: T3 can unarchive it, so the send is refused, and the user may stop trying.
@@ -278,7 +293,8 @@ const toolResult = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() }).loose()).default([]),
   structuredContent: z.unknown().optional(),
 })
-const launched = z.object({ threadId: z.string().min(1) })
+/** `runId` and `status` (P4): the turn the first message starts; T3 may answer null for either. */
+const launched = z.object({ threadId: z.string().min(1), runId: z.string().min(1).nullish(), status: z.string().nullish() })
 /** `runId` and `status` (P4): the turn the message starts or waits for; optional, so a peer that leaves them out still sends. */
 const sent = z.object({ messageId: z.string().min(1), runId: z.string().min(1).nullish(), status: z.string().nullish() })
 const readPage = z.object({
@@ -459,11 +475,11 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
   }
 
   /** One tool call and its structured result, read with `schema`; a T3 failure is a `T3Error`. */
-  async function tool<T>(name: string, args: { threadId?: string; [field: string]: unknown }, schema: z.ZodType<T>): Promise<T> {
+  async function tool<T>(name: string, args: { threadId?: string; modelSelection?: ModelSelection; [field: string]: unknown }, schema: z.ZodType<T>): Promise<T> {
     const result = toolResult.safeParse(await rpc(await liveToken(), 'tools/call', { name, arguments: args }))
     if (!result.success) throw uncertain(`T3's answer to ${name} is not a tool result`)
     const text = result.data.content.flatMap((part) => (part.type === 'text' && part.text !== undefined ? [part.text] : [])).join('\n')
-    if (result.data.isError) throw toolFailure(text, result.data.structuredContent, args.threadId)
+    if (result.data.isError) throw toolFailure({ text, structured: result.data.structuredContent, threadId: args.threadId, modelSelection: args.modelSelection })
     let structured = result.data.structuredContent
     try {
       structured ??= JSON.parse(text)
@@ -483,8 +499,11 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       // The settings hold `<provider instance>/<model>`; T3 takes them apart.
       const at = model.indexOf('/')
       const modelSelection = { instanceId: model.slice(0, at), model: model.slice(at + 1) }
-      const { threadId } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId) }, launched)
-      return { threadId }
+      // No `workspaceStrategy`: a worktree we name needs a `baseRef` (P8), and `t3_project_list` names no
+      // default branch. Without one, T3 applies the project's own default (T3 0.1.14 `launch`): a new
+      // worktree when the project's thread mode is worktree, else the project's checkout.
+      const { threadId, runId, status } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId) }, launched)
+      return { threadId, ...(runId ? { runId } : {}), ...(status ? { status } : {}) }
     },
     async send({ threadId, message, clientRequestId, environmentId }) {
       // `queue`: never steer or restart the coordinator's turn in progress.

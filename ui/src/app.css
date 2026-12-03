@@ -207,3 +207,39 @@ main:focus { outline: none; }
 .t3-notice .t3-steps { margin-top: var(--space-1); font-size: var(--text-sm); }
 .t3-connect { flex-wrap: wrap; align-items: center; }
 .t3-connect > [data-slot="input"] { flex: 1 1 12rem; max-width: 20rem; }
+
+/* ---------- Send work (hub plan §3.4): the dialog's form, a bottom sheet on a phone ---------- */
+/* The dialog body scrolls (ui-sdk.css); its fields stack with room between the groups. */
+.send-work-body { display: grid; align-content: start; gap: var(--space-5); }
+.send-work-body > .alert { margin: 0; }
+.send-work .select { position: relative; display: block; width: 100%; }
+.send-work select { appearance: none; }
+/* A native select draws no ::after, so its wrapper draws the select trigger's chevron, as in Guidance. */
+.send-work .select::after { content: ""; position: absolute; right: var(--space-3); top: 50%; width: var(--space-2); height: var(--space-2); border-right: 1.5px solid var(--color-muted); border-bottom: 1.5px solid var(--color-muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
+.send-work [data-slot="field"] { justify-items: stretch; }
+.send-work [data-slot="field"] > p > button { vertical-align: baseline; }
+.field-note { font-size: var(--text-sm); color: var(--color-muted); }
+
+/* Radio card group, copied from components.html: the native radio owns selection, the label the card surface. */
+.radio-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }
+.radio-cards > legend { margin-bottom: 0.375rem; padding: 0; }
+.radio-cards > :is(.field-error, .field-note) { grid-column: 1 / -1; }
+.radio-card { --depth: var(--shadow-raise); position: relative; display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-3); padding-right: var(--space-8); border: 1px solid transparent; border-radius: var(--radius-panel); background: var(--color-surface-raised); box-shadow: var(--depth); cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out); }
+.radio-card > strong { overflow-wrap: anywhere; font-weight: var(--weight-semibold); }
+.radio-card > span { color: var(--color-muted); font-size: var(--text-sm); }
+@media (hover: hover) { .radio-card:hover:not(:has(input:checked, input:disabled)) { background: color-mix(in srgb, var(--color-surface-muted) 45%, var(--color-surface-raised)); } }
+/* Depth and a check badge show the choice, without an accent ring. */
+.radio-card:has(input:checked) { --depth: var(--shadow-sink); background: var(--color-well); }
+.radio-card:has(input:disabled) { opacity: 0.58; cursor: not-allowed; }
+.radio-card input { appearance: none; position: absolute; top: var(--space-3); right: var(--space-3); width: 16px; height: 16px; margin: 0; border: 1px solid var(--color-border); border-radius: 50%; background: var(--color-surface-raised); color: var(--color-accent-text); cursor: inherit; }
+.radio-card input:checked { border-color: var(--color-accent); background: var(--color-accent); }
+.radio-card input:checked::after { content: ""; position: absolute; inset: 2px 4px 4px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); }
+/* The card draws the ring, so the radio inside it does not. */
+.radio-card input:focus-visible { outline: none; }
+.radio-card:has(input:focus-visible) { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+@media (forced-colors: active) {
+  .radio-card input:checked { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+}
+/* Messages: Send work takes the composer's place, with what it does beside it. */
+.send-work-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding-top: var(--space-2); }
+.send-work-bar > p { margin: 0; color: var(--color-muted); font-size: var(--text-sm); }

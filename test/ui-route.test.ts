@@ -15,11 +15,12 @@ import { createApp } from '../src/server/app.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { createPush, type PushSubscription } from '../src/server/push.ts'
 import { guideRecord } from '../src/server/guide-ui.ts'
+import { createSendWork } from '../src/server/send-work.ts'
 import { createStateWriter } from '../src/server/writer.ts'
 import { guideFingerprint, guideRid } from '../src/shared/guide.ts'
 import type { Intent } from '../src/shared/layout.ts'
 import { sha256, withoutDigest } from './digest.ts'
-import { startBoardServer } from '../src/testing/index.ts'
+import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
 
 type Labels = Record<string, string>
 type Headers = Record<string, string | string[] | undefined>
@@ -51,11 +52,14 @@ const browser: Headers = {
  * loopback. `openBoard` lets a test watch the writer's board calls.
  */
 async function startHost(t: TestContext, {
-  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, host = settings.host, bridge, push, loopbackAliases, t3,
+  withGuard = true, openBoard = () => board(), readBoard = () => board(), httpsPort = settings.httpsPort, host = settings.host, bridge, push, loopbackAliases, t3, sendWork, machines = {},
 }: {
   withGuard?: boolean; openBoard?: () => Board; readBoard?: () => Board; httpsPort?: number; host?: string
   bridge?: NonNullable<Parameters<typeof createApp>[0]['ui']>['bridge']
   t3?: NonNullable<Parameters<typeof createApp>[0]['ui']>['t3']
+  sendWork?: NonNullable<Parameters<typeof createApp>[0]['ui']>['sendWork']
+  /** The host's machine map, which the writer derives a root's `env` from. */
+  machines?: Record<string, string>
   /** Push on or off, over a sender that fails the test if called; without it the app has no push. */
   push?: 'on' | 'off'
   loopbackAliases?: string[]
@@ -67,12 +71,12 @@ async function startHost(t: TestContext, {
   await setupBoard(board(), settings.login, () => {})
   const dir = await mkdtemp(join(tmpdir(), 'devchat-ui-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: {} }, stateFile: join(dir, 'app-state.json'), openBoard })
+  const writer = createStateWriter({ settings: { allowlist: ['example'], machines }, stateFile: join(dir, 'app-state.json'), openBoard })
   const pushFile = join(dir, 'push.json')
   const pushing = push && await createPush({ enabled: push === 'on', file: pushFile, send: () => assert.fail('no push is sent here') })
   const app = createApp({ version: '0.0.0', openBoard: readBoard, ...(pushing ? { push: pushing } : {}), ui: {
     settings: { ...settings, host, httpsPort }, guard: withGuard ? guardReason : undefined, writer,
-    ...(bridge ? { bridge } : {}), ...(loopbackAliases ? { loopbackAliases } : {}), ...(t3 ? { t3 } : {}),
+    ...(bridge ? { bridge } : {}), ...(loopbackAliases ? { loopbackAliases } : {}), ...(t3 ? { t3 } : {}), ...(sendWork ? { sendWork } : {}),
   } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
@@ -1609,4 +1613,126 @@ test('On a board with no guidance yet, the Guidance read lists guide/global with
   const read = await host.guide()
   assert.equal(read.status, 200)
   assert.deepEqual(read.json<GuideReadBody>(), { channels: ['guide/global'], channel: 'guide/global', records: [] })
+})
+
+// Send work (hub plan §3.4): the sheet's reads, and the launch write with the server's checks.
+
+/**
+ * A host with Send work over the T3 fake: `laptop` is reachable with an allowlisted project, one off
+ * the allowlist, one with no repo, and one on GitLab under an allowlisted owner; `desktop` is the host itself with no project (P10); `server`
+ * is offline, and the link to `spare` expired.
+ */
+async function startSendWorkHost(t: TestContext) {
+  const machines = { laptop: 'env-1', desktop: 'env-host', server: 'env-2', spare: 'env-3' }
+  const fake = createT3Fake()
+  const link = (environmentId: string, status: 'reachable' | 'unreachable' | 'expired') => ({ environmentId, label: environmentId, status, access: 'full-access', expiresAt: '2099-01-01T00:00:00.000Z' })
+  fake.setLinks([link('env-1', 'reachable'), link('env-2', 'unreachable'), link('env-3', 'expired')])
+  fake.setProjects([
+    { projectId: 'p-2', title: 'Tools', repository: { canonicalKey: 'github.com/other/tools', owner: 'other', name: 'tools' } },
+    { projectId: 'p-1', title: 'Project', repository: { canonicalKey: 'github.com/example/project', owner: 'Example', name: 'project' } },
+    { projectId: 'p-3', title: 'Scratch' },
+    // An allowlisted owner and name, on another host than GitHub.
+    { projectId: 'p-4', title: 'Mirror', repository: { canonicalKey: 'gitlab.com/example/project', owner: 'example', name: 'project' } },
+  ], 'env-1')
+  const sendWork = createSendWork({ t3: fake.port, settings: { machines, allowlist: ['example'] } })
+  const host = await startHost(t, { sendWork, machines })
+  const launch = (fields: Record<string, unknown> = {}) => ({ kind: 'launch', rid: uiRid(), machine: 'laptop', project: 'p-1', model: 'codex/gpt-6.2-sol', text: 'Fix the flaky push test.', ...fields })
+  return { ...host, fake, launch }
+}
+
+test('Send work reads the machine map with each machine\'s state and the launch models, and on demand only the allowlisted projects of a reachable machine', async (t) => {
+  const host = await startSendWorkHost(t)
+  const info = await host.call('/api/ui/send-work')
+  assert.deepEqual([info.status, info.json<object>()], [200, {
+    machines: [
+      { name: 'desktop', state: 'reachable' }, { name: 'laptop', state: 'reachable' }, { name: 'server', state: 'offline' }, { name: 'spare', state: 'link-expired' },
+    ],
+    models: [{ model: 'claudeAgent/claude-opus-5-5', harness: 'claude' }, { model: 'codex/gpt-6.2-sol', harness: 'codex' }],
+  }])
+  const projects = async (machine: string) => {
+    const read = await host.call(`/api/ui/send-work/projects?machine=${machine}`)
+    return [read.status, read.json<object>()]
+  }
+  assert.deepEqual(await projects('laptop'), [200, { machine: 'laptop', projects: [{ projectId: 'p-1', title: 'Project', repo: 'Example/project' }] }])
+  // The host's own machine, which T3 asks to be named by no environmentId, with no git project.
+  const before = host.fake.calls.projects
+  assert.deepEqual(await projects('desktop'), [200, { machine: 'desktop', projects: [] }])
+  assert.equal(host.fake.calls.projects, before + 1)
+  // An unreachable machine is not read; the answers are fixed words, never T3's.
+  assert.deepEqual(await projects('server'), [409, { error: 'the machine is offline', refused: 'offline' }])
+  assert.deepEqual(await projects('spare'), [409, { error: 'the host\'s link to the machine expired', refused: 'link-expired' }])
+  assert.deepEqual(await projects('elsewhere'), [400, { error: 'not a machine of the host\'s map', refused: 'machine' }])
+  assert.equal(host.fake.calls.projects, before + 1)
+  host.fake.failNext({ kind: 'timeout' })
+  assert.deepEqual(await projects('laptop'), [503, { error: 'T3 did not answer', refused: 't3' }])
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite' })
+  assert.deepEqual(await projects('laptop'), [503, { error: 'T3 did not answer', refused: 't3' }])
+  host.fake.failNext({ kind: 'definite' })
+  const failed = await host.call('/api/ui/send-work')
+  assert.deepEqual([failed.status, failed.json<object>()], [503, { error: 'T3 did not answer', refused: 't3' }])
+})
+
+test('A launch write posts the user\'s work root with machine, env, repo, harness, mv, project, and model, once the server\'s check passes; a retry replays, even after the thread started or while T3 is down', async (t) => {
+  const host = await startSendWorkHost(t)
+  const body = host.launch()
+  const written = await host.write(body)
+  assert.equal(written.status, 201)
+  assert.deepEqual((await host.posted(body.rid)).labels, {
+    rid: body.rid, by: 'user', repo: 'Example/project', machine: 'laptop', env: 'env-1', harness: 'codex', mv: '1', project: 'p-1', model: 'codex/gpt-6.2-sol', status: 'open',
+  })
+  assert.equal((await host.posted(body.rid)).channel, 'work')
+  // The bridge started its thread: a retry of the same body still replays, with no T3 read.
+  const root = await host.owner.posted(`app:${body.rid}`)
+  await host.owner.label(root.id, { set: { thread: 'thread-1', title: 'Fix the flaky push test', fwd: 'thread-1' } })
+  host.fake.failAll('not-connected')
+  const reads = host.fake.calls.projects
+  const replay = await host.write(body)
+  assert.deepEqual([replay.status, replay.json().rid], [200, body.rid])
+  assert.equal(host.fake.calls.projects, reads)
+  const conflict = await host.write({ ...body, text: 'Another text.' })
+  assert.deepEqual([conflict.status, conflict.json().refused], [409, 'conflict'])
+  assert.equal((await host.messages('work')).length, 1)
+})
+
+test('A launch is refused, and nothing written, for an unknown machine, an unreachable one, a project not in the machine\'s list now, an off-allowlist or non-GitHub repo, another model, or unguarded text', async (t) => {
+  const host = await startSendWorkHost(t)
+  const refusals = [
+    [{ machine: 'elsewhere' }, 400, 'machine'],
+    [{ machine: 'server' }, 409, 'offline'],
+    [{ machine: 'spare' }, 409, 'link-expired'],
+    [{ project: 'p-9' }, 409, 'project'],
+    [{ project: 'p-2' }, 400, 'repo'],
+    [{ project: 'p-3' }, 400, 'repo'],
+    [{ project: 'p-4' }, 400, 'repo'],
+    [{ model: 'claudeAgent/claude-haiku-5-5' }, 400, 'model'],
+  ] as const
+  for (const [fields, status, refused] of refusals) {
+    const answer = await host.write(host.launch(fields))
+    assert.deepEqual([answer.status, answer.json().refused], [status, refused], JSON.stringify(fields))
+  }
+  // A project the sheet listed, gone from the machine's list since: the check reads it now.
+  host.fake.setProjects([], 'env-1')
+  const gone = await host.write(host.launch())
+  assert.deepEqual([gone.status, gone.json().refused], [409, 'project'])
+  const guarded = await host.write(host.launch({ text: 'Use api_key=<secret> to deploy.' }))
+  assert.deepEqual([guarded.status, guarded.json().refused], [422, 'guard'])
+  host.fake.failNext({ kind: 'definite' })
+  const down = await host.write(host.launch())
+  assert.deepEqual([down.status, down.json().refused], [503, 't3'])
+  assert.deepEqual(await host.messages('work'), [])
+})
+
+test('Only the UI route makes a launch root: an intent cannot ask for one or set its labels, and without T3 the route refuses it', async (t) => {
+  const host = await startSendWorkHost(t)
+  await host.submit({ v: 1, by: 'laptop-claude', rid: 'launch-1', kind: 'launch', machine: 'laptop', project: 'p-1', model: 'codex/gpt-6.2-sol', text: 'x' } as unknown as Intent)
+  await host.submit({ v: 1, by: 'laptop-claude', rid: 'work-1', kind: 'work', channel: 'work', text: 'x', mv: 1, project: 'p-1' } as unknown as Intent)
+  await host.writer.pass()
+  assert.deepEqual((await host.messages('inbox')).filter(({ labels }) => labels.refused !== undefined).map(({ labels }) => labels.refused), ['invalid', 'invalid'])
+  assert.deepEqual(await host.messages('work'), [])
+  assert.equal((await host.write({ ...host.launch(), by: 'user' })).status, 400)
+
+  const off = await startHost(t)
+  const refused = await off.write({ kind: 'launch', machine: 'laptop', project: 'p-1', model: 'codex/gpt-6.2-sol', text: 'x' })
+  assert.deepEqual([refused.status, refused.json().refused], [404, 't3'])
+  assert.equal((await off.call('/api/ui/send-work')).status, 404)
 })

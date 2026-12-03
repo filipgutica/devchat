@@ -28,11 +28,12 @@ const usage = `usage: devchat-host <command> [options]
               [--machine <name>=<T3 environment ID>]... [--push on|off]
               [--t3-origin http://127.0.0.1:<port>] [--t3-access <level>]
               [--coordinator-project <id>] [--coordinator-model <instance>/<model>] [--summary-time <HH:MM>]
-              [--node <path>] [--no-expose] [--dry-run]
-              Without a flag, install keeps the installed value; an empty --allowlist or
-              --machine clears it, and --t3-origin '' turns the T3 connection off. Levels:
-              read-only, approval-required, auto-accept-edits, auto, full-access. The summary
-              time defaults to 08:00.
+              [--launch-model <instance>/<model>]... [--node <path>] [--no-expose] [--dry-run]
+              Without a flag, install keeps the installed value; an empty --allowlist,
+              --machine, or --launch-model clears it, and --t3-origin '' turns the T3 connection
+              off. Levels: read-only, approval-required, auto-accept-edits, auto, full-access. The
+              summary time defaults to 08:00. Send work offers the --launch-model models in order,
+              claudeAgent/claude-opus-5-5 then codex/gpt-6.2-sol when none is set.
   verify      run the release 1 trust checks from your own account, without sudo
               --login <tailnet login> --host <name>.ts.net [ports as install] [--no-expose]
   status      show the services and what the app reports   [--app-port 4101] [--wait <seconds>]
@@ -71,6 +72,7 @@ const settingFlags = {
   'coordinator-project': { type: 'string' },
   'coordinator-model': { type: 'string' },
   'summary-time': { type: 'string' },
+  'launch-model': { type: 'string', multiple: true },
   'no-expose': { type: 'boolean' },
 } as const
 
@@ -87,7 +89,7 @@ async function ask(question: string) {
 type SettingValues = {
   login?: string; host?: string; 'https-port'?: string; 'board-port'?: string; 'app-port'?: string
   allowlist?: string; machine?: string[]; push?: string; 't3-origin'?: string; 't3-access'?: string
-  'coordinator-project'?: string; 'coordinator-model'?: string; 'summary-time'?: string
+  'coordinator-project'?: string; 'coordinator-model'?: string; 'summary-time'?: string; 'launch-model'?: string[]
 }
 
 async function resolveSettings(values: SettingValues): Promise<InstallSettings> {

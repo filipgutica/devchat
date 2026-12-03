@@ -52,7 +52,12 @@ test('delivery.json: delivery IDs parse as the fixture says, and one parser serv
   // Line 1 stays one line naming one delivery, and a record carries the fields its kind needs.
   assert.throws(() => envelopeLine('msg-1\n[devchat delivery] id=msg-2'))
   const base = { date: '2026-12-01', to: 'thread-coordinator', nonce: '0123456789abcdef0123456789abcdef' }
+  // A launch record is its own root's, and has no `to` until T3 starts a thread; no other record goes without one.
+  const { to: _to, ...untargeted } = base
   for (const input of [
+    { ...untargeted, id: 'msg-1', kind: 'launch' as const, src: 'msg-1', root: 'work-1' },
+    { ...base, id: 'msg-1', kind: 'launch' as const, src: 'msg-1', root: 'msg-1' },
+    { ...untargeted, id: 'msg-1', kind: 'answer' as const, src: 'msg-1', root: 'work-1' },
     { ...base, id: 'msg-1', kind: 'answer' as const, root: 'work-1' },
     { ...base, id: 'msg-1', kind: 'order' as const, src: 'msg-1', root: 'msg-1', re: 'ask-1' },
     { ...base, id: 'summary@2026-12-01', kind: 'summary' as const, src: 'msg-1' },

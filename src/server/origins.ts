@@ -1,16 +1,13 @@
 import { board, type Board, type MessageView } from '@vercel/board'
-import { channels, type Harness } from '../shared/layout.ts'
+import { channels } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
+import { harnessOf } from './send-work.ts'
 import { T3Error, type T3Port } from './t3-port.ts'
 import { allThreads, setLabelsUnlessDeleted } from './writer.ts'
 
 /** The roots that show an origin (hub plan §2.2): todos and work items. */
 const originChannels = [channels.todos, channels.work] as const
-
-/** The harness each T3 provider instance runs (plan §2.1); T3 Code for one devchat does not know. */
-const harnessOf = (providerInstanceId: string): Harness =>
-  providerInstanceId === 'claudeAgent' ? 'claude' : providerInstanceId === 'codex' ? 'codex' : 't3'
 
 /** Board's most characters in a label value. */
 const labelLimit = 256
@@ -32,6 +29,24 @@ export function titleLabel(title: string) {
   }
   cut = cut.trimEnd()
   return cut === '' || guardReason(cleaned) !== null || guardReason(cut) !== null ? null : cut
+}
+
+/** The title a launch gives its T3 thread when the user's text names none the guard passes. */
+export const launchFallbackTitle = 'Work from devchat'
+/** The most characters of the user's first line a launch title keeps. */
+const launchTitleLimit = 80
+
+/**
+ * The title devchat gives a thread it starts for Send work (hub plan §3.4): the user's first line
+ * with text, without a leading Markdown mark (`#`, `>`, or a list bullet), cut at 80 characters
+ * between code points with an ellipsis, as `titleLabel` cleans and guards it; `launchFallbackTitle`
+ * when nothing is left or the guard refuses it. It is devchat's own, never T3's.
+ */
+export function launchTitle(text: string) {
+  const line = text.split('\n').map((one) => one.trim().replace(/^(?:#{1,6}|>|[-*+])(?:\s+|$)/u, '').trim()).find((one) => one !== '') ?? ''
+  const points = Array.from(line)
+  const cut = points.length > launchTitleLimit ? `${points.slice(0, launchTitleLimit - 1).join('').trimEnd()}…` : line
+  return titleLabel(cut) ?? launchFallbackTitle
 }
 
 type OriginFillOptions = {

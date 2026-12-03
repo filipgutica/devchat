@@ -3,6 +3,7 @@ import { createContext, useContext, useRef, useState } from 'react'
 import { newRid, sendWrite, type DeliveryState, type Message, type T3State } from './api.ts'
 import { threadName } from './format.ts'
 import { Icon } from './icons.tsx'
+import { openSendWork } from './send-work.tsx'
 
 /** How long a message the bridge took up may wait without `fwd` before the UI says it did not reach the coordinator (§13). */
 export const undeliveredAfterMs = 10 * 60_000
@@ -19,9 +20,15 @@ export type Deliveries = {
 }
 export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', states: {}, resends: {}, offline: false, onSaved: async () => {} })
 
-/** Whether the bridge forwards this kind of post: the user's message root in `msg`, or the user's answer in `msg` or `work`. */
+/** Whether a root is one the user's Send work made, which the bridge starts as a T3 thread (hub plan §3.4). */
+export const isLaunchRoot = (message: Message) => message.re === null && message.channel === 'work' && message.labels.by === 'user' && message.labels.mv === '1'
+
+/**
+ * Whether the bridge forwards this kind of post: the user's message root in `msg`, the user's answer
+ * in `msg` or `work`, or a Send work root, which it starts.
+ */
 export const isUserMessage = (message: Message) => message.labels.by === 'user'
-  && (message.re === null ? message.channel === 'msg' : message.labels.kind === 'answer' && (message.channel === 'msg' || message.channel === 'work'))
+  && (message.re === null ? message.channel === 'msg' || isLaunchRoot(message) : message.labels.kind === 'answer' && (message.channel === 'msg' || message.channel === 'work'))
 
 /** The states only a delivery to the root's own thread has: not sent while its machine can't be reached, and after T3 took it. */
 type OriginState = 'offline' | 'link-expired' | WatchState
@@ -42,6 +49,8 @@ const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string>
   sending: 'Sending again',
   checking: 'Waiting for T3 to check the earlier send',
   refused: 'Paused: T3 refuses this send',
+  // Only a launch: T3 refused before it started anything, so no second-thread warning goes with it.
+  'model-unavailable': 'Paused: the model is not available on that machine',
   undeliverable: 'Not delivered: thread is gone',
   unconfirmed: 'Thread is gone; delivery could not be confirmed',
   'given-up': 'Stopped: T3 refused this send',
@@ -71,6 +80,38 @@ const originText = ({ name, machine }: { name: string; machine: string }) => ({
   'link-expired': `Not sent: the link to ${machine} expired`,
 })
 
+/** The line a Send work root's start reads in each state (hub plan §3.5), and once T3 started it. */
+const launchStateText: Partial<Record<DeliveryState, string>> = {
+  confirming: 'Waiting for T3 to confirm the start',
+  uncertain: 'Start uncertain',
+  sending: 'Starting again',
+  checking: 'Waiting for T3 before starting again',
+  refused: 'Paused: T3 refuses this start',
+  'given-up': 'Stopped: not started',
+  'given-up-unconfirmed': 'Stopped trying; the start could not be confirmed',
+  busy: 'Started · waiting for the thread\'s turn',
+  answered: 'Answered',
+  ended: 'Started · the thread\'s turn ended without an answer',
+  'no-answer': 'Started · no answer yet',
+}
+
+/**
+ * Where a Send work root stands: starting on its machine, waiting while the machine is offline or
+ * its link expired, held when T3's answer to the start was lost, and once T3 started it, the thread
+ * by its title and the watch of its first turn, as for an answer.
+ */
+function launchText(root: Message, state: DeliveryState | undefined, t3: T3State, now: number) {
+  const machine = root.labels.machine ?? 'its machine'
+  const { fwd, thread, title } = root.labels
+  if (fwd) return (state && launchStateText[state]) ?? `Started ${threadName({ thread: thread ?? fwd, title })} on ${machine}`
+  if (state === 'offline') return `Waiting: ${machine} is offline`
+  if (state === 'link-expired') return `Not started: the link to ${machine} expired`
+  if (state && state !== 'waiting') return launchStateText[state] ?? stateText[state as keyof typeof stateText] ?? null
+  if (t3 !== 'connected') return 'Waiting for T3 to connect before it starts'
+  const late = state === 'waiting' && now - Date.parse(root.createdAt) >= undeliveredAfterMs
+  return late ? `Not started yet on ${machine}` : `Starting on ${machine}…`
+}
+
 /**
  * Where the user's message stands (§12, "Honest delivery text"). `fwd` means T3 accepted it; a
  * state the bridge reports reads as `stateText` says. A message the bridge took up but has not sent
@@ -86,6 +127,12 @@ const originText = ({ name, machine }: { name: string; machine: string }) => ({
  */
 export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 't3' | 'states'>, root: Message = message, now = Date.now()) {
   if (!isUserMessage(message)) return null
+  if (isLaunchRoot(message)) return launchText(message, message.labels.rid === undefined ? undefined : states[message.labels.rid], t3, now)
+  // An answer under Send work's item goes only to the thread it starts, never to the coordinator.
+  if (isLaunchRoot(root) && !root.labels.thread) {
+    const start = root.labels.rid === undefined ? undefined : states[root.labels.rid]
+    return start === 'given-up' || start === 'given-up-unconfirmed' ? 'Not sent: the start was stopped' : 'Sent once the thread starts'
+  }
   const target = originTarget(root)
   const origin = target && originText(target)
   const state = message.labels.rid === undefined ? undefined : states[message.labels.rid]
@@ -113,18 +160,33 @@ export function Delivery({ message, root = message }: { message: Message; root?:
   const deliveries = useContext(DeliveriesInView)
   const text = deliveryText(message, deliveries, root)
   const target = originTarget(root)
+  const launch = isLaunchRoot(message)
+  const machine = message.labels.machine ?? 'its machine'
   /** Who gets the message, and what the page announces once it is delivered. */
-  const recipient = target ? { name: target.name, sent: originText(target).sent } : { name: 'The coordinator', sent: 'Sent to the coordinator' }
+  const recipient = launch ? { name: machine, sent: `Started on ${machine}` }
+    : target ? { name: target.name, sent: originText(target).sent } : { name: 'The coordinator', sent: 'Sent to the coordinator' }
   if (!text) return null
   const rid = message.labels.rid
+  const state = rid === undefined ? undefined : deliveries.states[rid]
+  // A launch's buttons follow its state; a message's its line, which names the state.
+  const held = launch ? !message.labels.fwd && state === 'uncertain' : text === stateText.uncertain
+  const stoppable = launch ? !message.labels.fwd && (state === 'uncertain' || state === 'refused' || state === 'model-unavailable' || state === 'checking')
+    : text === stateText.refused || text === stateText.uncertain || text === stateText.checking
   // A refused send can still have an earlier try T3 may have taken: one the user sent again.
-  const mayHaveArrived = text !== stateText.refused || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
+  const mayHaveArrived = (launch ? state !== 'refused' && state !== 'model-unavailable' : text !== stateText.refused) || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
+  // The thread an answer went to is gone (hub plan §3.5): offer a new thread on the same machine and repo, with this text.
+  const restart = message !== root && (state === 'undeliverable' || state === 'unconfirmed') && root.labels.machine !== undefined && root.labels.repo !== undefined
   return (
     <>
       <span className="delivery">{message.labels.fwd && <Icon name="check" />}{text}</span>
-      {rid && text === stateText.uncertain && <SendAgain delivery={rid} sent={recipient.sent} />}
-      {rid && (text === stateText.refused || text === stateText.uncertain || text === stateText.checking) && (
-        <StopTrying delivery={rid} mayHaveArrived={mayHaveArrived} recipient={recipient} />
+      {launch && held && <span>Sending again may start a second thread.</span>}
+      {rid && held && <SendAgain delivery={rid} sent={recipient.sent} />}
+      {rid && stoppable && <StopTrying delivery={rid} mayHaveArrived={mayHaveArrived} recipient={recipient} launch={launch} />}
+      {restart && (
+        <Button data-variant="text" data-size="sm" disabled={deliveries.offline}
+          onClick={() => openSendWork({ machine: root.labels.machine, repo: root.labels.repo, text: message.text })}>
+          Start a new thread with this
+        </Button>
       )}
     </>
   )
@@ -169,7 +231,7 @@ function SendAgain({ delivery, sent }: { delivery: string; sent: string }) {
  * try T3 may have taken (`mayHaveArrived`) says the message may have reached T3 already. The request
  * is retried as the same one while its answer is unknown; stopping is final, so a retry says so.
  */
-function StopTrying({ delivery, mayHaveArrived, recipient }: { delivery: string; mayHaveArrived: boolean; recipient: { name: string; sent: string } }) {
+function StopTrying({ delivery, mayHaveArrived, recipient, launch = false }: { delivery: string; mayHaveArrived: boolean; recipient: { name: string; sent: string }; launch?: boolean }) {
   const deliveries = useContext(DeliveriesInView)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -193,7 +255,9 @@ function StopTrying({ delivery, mayHaveArrived, recipient }: { delivery: string;
   }
   return (
     <>
-      <span>{mayHaveArrived ? 'devchat will stop trying. An earlier try may already have reached T3.' : `${recipient.name} will not get this message.`}</span>
+      <span>{launch
+        ? mayHaveArrived ? 'devchat will stop trying. T3 may already have started a thread.' : `devchat will not start this work on ${recipient.name}.`
+        : mayHaveArrived ? 'devchat will stop trying. An earlier try may already have reached T3.' : `${recipient.name} will not get this message.`}</span>
       <Button data-variant="text" data-size="sm" disabled={disabled} aria-busy={busy ? 'true' : undefined} onClick={() => void stop()}>Stop trying</Button>
       <Button data-variant="text" data-size="sm" disabled={busy} onClick={() => setAsking(false)}>Keep trying</Button>
       {error && <span role="alert">{error}</span>}

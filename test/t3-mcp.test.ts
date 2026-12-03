@@ -43,6 +43,10 @@ async function startStub(t: TestContext) {
   const stub = {
     fake, log, tokens, sessions,
     origin: '',
+    /** Each launch's arguments, as the app sent them. */
+    launchArgs: [] as Record<string, unknown>[],
+    /** Launches answer `runId` and `status` as null, as T3 may. */
+    launchRunNull: false,
     /** How the next answers come: a JSON body, or an event stream with a notification first, left open. */
     answer: 'json' as Answer,
     /** Unknown sessions get this: 404 after a T3 restart, or 400. */
@@ -113,10 +117,18 @@ async function startStub(t: TestContext) {
     const threadId = String(args.threadId ?? '')
     const target = typeof args.environmentId === 'string' ? { environmentId: args.environmentId } : {}
     try {
+      if (stub.toolError !== undefined) {
+        const error = stub.toolError
+        stub.toolError = undefined
+        return { error }
+      }
       if (name === t3Tools.launch) {
         const selection = args.modelSelection as { instanceId: string; model: string }
         assert.ok(selection.instanceId && selection.model, 'modelSelection names an instance and a model')
-        return { threadId: (await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })).threadId }
+        stub.launchArgs.push(args)
+        const launched = await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })
+        // T3's launch answer (P4): `runId` and `status` may be null.
+        return { threadId: launched.threadId, link: 't3://thread', projectId: args.projectId, modelSelection: selection, runId: stub.launchRunNull ? null : launched.runId ?? null, status: stub.launchRunNull ? null : launched.status ?? null }
       }
       if (name === t3Tools.links) {
         const { environmentId, links } = await fake.port.links()
@@ -131,11 +143,6 @@ async function startStub(t: TestContext) {
           repositoryIdentity: repository ? { displayName: null, ...repository } : null, scripts: [] })),
           nextCursor: start + page.length < all.length ? start + page.length : null,
         }
-      }
-      if (stub.toolError !== undefined) {
-        const error = stub.toolError
-        stub.toolError = undefined
-        return { error }
       }
       if (name === t3Tools.send) {
         if (stub.archived.has(threadId)) return { error: `Thread ${threadId} is archived and cannot receive messages.` }
@@ -415,6 +422,20 @@ test('environmentId goes to T3 on launch, send, and read, and only when given; a
   assert.deepEqual(stub.log.filter(({ tool }) => tool === t3Tools.projects).map(({ environmentId }) => environmentId), ['env-laptop', 'env-laptop', undefined])
 })
 
+test('A launch answers its thread, run, and status, null ones left out, and asks T3 for no workspace strategy, so the thread starts at the project\'s checkout', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const first = await client.launch({ title: 'Fix the test', projectId: 'p', model: 'codex/gpt-6.2-sol', message: 'm', clientRequestId: 'a' })
+  assert.deepEqual(first, { threadId: first.threadId, runId: `run:${first.threadId}:1`, status: 'running' })
+  stub.launchRunNull = true
+  const second = await client.launch({ title: 'Again', projectId: 'p', model: 'claudeAgent/claude-opus-5-5', message: 'm', clientRequestId: 'b' })
+  assert.deepEqual(second, { threadId: second.threadId })
+  assert.deepEqual(stub.launchArgs.map((args) => Object.keys(args).sort()), [
+    ['clientRequestId', 'message', 'modelSelection', 'projectId', 'title'], ['clientRequestId', 'message', 'modelSelection', 'projectId', 'title'],
+  ])
+  assert.deepEqual(stub.launchArgs[1]?.modelSelection, { instanceId: 'claudeAgent', model: 'claude-opus-5-5' })
+})
+
 test('A send answers its run and status, and a read each item\'s run and the newest runs up to runLimit; a peer that leaves them out still parses', async (t) => {
   const { stub, client } = await startClient(t)
   await client.connect('AUTO-FIRST0000001')
@@ -447,6 +468,25 @@ test('A read keeps an item that is neither a user nor an assistant message, such
   stub.fake.post('thread-a', 'other', '1. Do it.', { runId })
   const read = await client.read({ threadId: 'thread-a', limit: 10 })
   assert.deepEqual(read.messages.map(({ role, position, runId: run }) => [role, position, run]), [['user', 1, runId], ['assistant', 2, runId], ['other', 3, runId]])
+})
+
+/** T3's words, as of 0.1.14-nightly.20261202, for a launch model the provider does not offer (`requireAdvertisedModel`, code `model_unavailable`). */
+const modelUnavailableText = [
+  'Model gpt-6.2-sol is not advertised by provider codex. Advertised models: gpt-6.1-terra, gpt-6-luna.',
+  'Model gpt-6.2-sol needs provider codex at v0.200.0 or newer, but the detected CLI is v0.190.0.',
+]
+
+test('A launch whose model T3 does not offer on that machine is a definite model-unavailable refusal, in T3\'s words for this model or by its code; the same words for another model are not', async (t) => {
+  const { stub, client } = await startClient(t)
+  await client.connect('AUTO-FIRST0000001')
+  const launch = (clientRequestId: string) => client.launch({ title: 'one', projectId: 'p', model: 'codex/gpt-6.2-sol', message: 'm', clientRequestId, environmentId: 'env-laptop' })
+  for (const [n, text] of [...modelUnavailableText, JSON.stringify({ _tag: 'OrchestratorMcpFailure', code: 'model_unavailable', message: 'Any wording at all.' })].entries()) {
+    stub.toolError = text
+    await assert.rejects(launch(`a${n}`), (error) => definite(undefined, 'model-unavailable')(error) && !(error as Error).message.includes('gpt-6.2-sol'), text)
+  }
+  stub.toolError = 'Model gpt-6.1-terra is not advertised by provider codex. Advertised models: gpt-6-luna.'
+  await assert.rejects(launch('b'), (error) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === undefined)
+  assert.equal(stub.fake.accepted.launch, 0)
 })
 
 test('A send to an archived thread is a definite refusal: T3 refuses it before dispatch', async (t) => {

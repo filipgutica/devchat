@@ -124,6 +124,36 @@
       }
     },
     {
+      "name": "a launch: Send work's root, which the bridge starts as a T3 thread, with no to",
+      "input": {
+        "id": "ui-00000000-0000-4000-8000-000000000004",
+        "kind": "launch",
+        "src": "ui-00000000-0000-4000-8000-000000000004",
+        "root": "ui-00000000-0000-4000-8000-000000000004",
+        "date": "2026-12-01",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "repo": "example/project",
+        "machine": "laptop",
+        "env": "env-1"
+      },
+      "record": {
+        "id": "out:ui-00000000-0000-4000-8000-000000000004",
+        "channel": "out",
+        "text": "devchat delivery.",
+        "labels": {
+          "rid": "ui-00000000-0000-4000-8000-000000000004",
+          "kind": "launch",
+          "src": "ui-00000000-0000-4000-8000-000000000004",
+          "root": "ui-00000000-0000-4000-8000-000000000004",
+          "date": "2026-12-01",
+          "nonce": "0123456789abcdef0123456789abcdef",
+          "repo": "example/project",
+          "machine": "laptop",
+          "env": "env-1"
+        }
+      }
+    },
+    {
       "name": "a morning summary: no src, root, or re",
       "input": {
         "id": "summary@2026-12-01",
