@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -16,6 +17,15 @@ import type { Intent, UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
 
 const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+/** The delivery state `fixtures/delivery.json` gives for its case `name`, the state clients read. */
+function fixtureState(name: string) {
+  const { states } = JSON.parse(readFileSync(new URL('../fixtures/delivery.json', import.meta.url), 'utf8')) as { states: { name: string; state: string }[] }
+  const found = states.find((one) => one.name === name)
+  assert.ok(found, name)
+  return found.state
+}
+const unsentCase = "a reply with no record from before the bridge's cutover, under a root with machine and thread but no env"
 const agent = { v: 1, by: 'laptop-claude' } as const
 const day = 24 * 60 * 60 * 1000
 
@@ -1475,7 +1485,7 @@ test('A reply under a root without env from before this release first ran is nev
   await host.bridge().run()
   assert.deepEqual(sends(host), [], 'the old reply is not sent')
   assert.deepEqual(await host.records(), [], 'and gets no record')
-  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'unsent' })
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: fixtureState(unsentCase) })
   // Another run, and a restart, still send nothing for it.
   await host.bridge().run()
   assert.deepEqual(sends(host), [])
@@ -1484,7 +1494,7 @@ test('A reply under a root without env from before this release first ran is nev
   await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'test again' })
   await host.bridge().run()
   assert.deepEqual(host.delivered('t-1'), [ui(2)])
-  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(1)]: 'unsent' })
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(1)]: fixtureState(unsentCase) })
 })
 
 // The app records the cutover before it takes a write (`main.ts`); its first run may come later,
@@ -1513,7 +1523,7 @@ for (const order of ['a reply before the first run', 'the first run before a rep
       await started.run()
     }
     assert.deepEqual(host.delivered('t-1'), [ui(2)])
-    assert.deepEqual(await started.deliveries([ui(1)]), { [ui(1)]: 'unsent' })
+    assert.deepEqual(await started.deliveries([ui(1)]), { [ui(1)]: fixtureState(unsentCase) })
     // A restart keeps the cutover: the old reply still never goes.
     await host.bridge().cutover()
     await host.bridge().run()

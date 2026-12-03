@@ -29,6 +29,8 @@ const fixture = z.object({
     reason: z.string().optional(),
     prints: labels.optional(),
   })),
+  // The delivery states the app's deliveries read reports; bridge.test.ts runs each case through the bridge.
+  states: z.array(z.object({ name: z.string(), state: z.string() })),
 }).parse(JSON.parse(readFileSync(new URL('../fixtures/delivery.json', import.meta.url), 'utf8')))
 
 test('delivery.json: delivery IDs parse as the fixture says, and one parser serves the record, the envelope, and the ack', () => {
