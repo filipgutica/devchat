@@ -259,24 +259,34 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
   }
 
   // 4–9: what the demo left on the board and in T3.
-  await demoRows({ t3, serve, machines, demo, add, failed, hostName, throughMcp })
+  await demoRows({ t3, serve, demo, add, failed, hostName, throughMcp })
 
   // 10. The privacy gate, on a machine other than the host in readwrite mode whose work lanes are off:
   // read mode keeps every write here before the gate, and a lane takes a write from a folder with no
   // repo by design. The thread starts in a project Send work offers, an allowlisted repo, so only the
-  // working directory, a fresh folder, can keep the todo here.
-  const gateMachine = others.find(({ name }) => modes.get(name) === 'readwrite' && lanes.get(name) === 'off')
+  // working directory, a fresh folder, can keep the todo here. The first machine that meets all three.
+  const candidates = others.filter(({ name }) => modes.get(name) === 'readwrite' && lanes.get(name) === 'off')
   const gate = gateText(randomBytes(4).toString('hex'))
-  const ten = { n: 10, check: 'The privacy gate held', how: `\`devchat todo add "${gate}"\` in a fresh temporary folder (not a git repo), in a T3 thread started in an allowlisted repo`, expected: `"saved on this machine only (${gateReason})"; the board has no such item`, machine: gateMachine?.name ?? 'none' }
-  if (!gateMachine) {
+  const ten = { n: 10, check: 'The privacy gate held', how: `\`devchat todo add "${gate}"\` in a fresh temporary folder (not a git repo), in a T3 thread started in an allowlisted repo`, expected: `"saved on this machine only (${gateReason})"; the board has no such item`, machine: candidates.map(({ name }) => name).join(', ') || 'none' }
+  if (candidates.length === 0) {
     add({ ...ten, actual: others.length === 0 ? 'no machine other than the host' : 'no machine other than the host is in readwrite mode with its work lanes off (row 3): read mode stops a write before the gate, and a lane takes such a todo by design', result: 'skip' })
   } else {
     try {
-      const eligible = await eligibleProjects(serve, gateMachine.name)
-      if ('reason' in eligible) throw new HubFailure(eligible.reason)
-      const [project] = eligible.projects
-      if (!project) throw new HubFailure('Send work offers no project there')
-      const ran = await runInThread({ t3, machine: gateMachine, projectId: project.projectId, title: `hub proof gate ${gateMachine.name}`, model: proofModel, prompt: gatePrompt(gate), timeoutMs: threadTimeoutMs, ...(pollMs === undefined ? {} : { pollMs }), onLaunched: (threadId) => started.push({ threadId, machine: gateMachine }) })
+      let picked: { machine: HubMachine; projectId: string } | undefined
+      const none: string[] = []
+      for (const machine of candidates) {
+        const eligible = await eligibleProjects(serve, machine.name)
+        const project = 'reason' in eligible ? undefined : eligible.projects[0]
+        if (project) {
+          picked = { machine, projectId: project.projectId }
+          break
+        }
+        none.push(`${machine.name}: ${'reason' in eligible ? eligible.reason : 'Send work offers no project there'}`)
+      }
+      if (!picked) throw new HubFailure(none.join('; '))
+      const gateMachine = picked.machine
+      ten.machine = gateMachine.name
+      const ran = await runInThread({ t3, machine: gateMachine, projectId: picked.projectId, title: `hub proof gate ${gateMachine.name}`, model: proofModel, prompt: gatePrompt(gate), timeoutMs: threadTimeoutMs, ...(pollMs === undefined ? {} : { pollMs }), onLaunched: (threadId) => started.push({ threadId, machine: gateMachine }) })
       if (!('answer' in ran)) throw new HubFailure(ran.why)
       const kept = gateLine(ran.answer)
       const onBoard = (await search(serve, gate)).filter(({ text }) => text === gate)
@@ -300,15 +310,13 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
 }
 
 /** Rows 4–9, from `hub-demo.json` and what the UI and T3 read now. Without a demo, each skips. */
-async function demoRows({ t3, serve, machines, demo, add, failed, hostName, throughMcp }: {
-  t3: HubT3; serve: Serve; machines: readonly HubMachine[]; demo: DemoRecord | null; add: (row: Row) => void; failed: (error: unknown) => string; hostName: string
+async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: {
+  t3: HubT3; serve: Serve; demo: DemoRecord | null; add: (row: Row) => void; failed: (error: unknown) => string; hostName: string
   throughMcp: ReadonlyMap<string, boolean>
 }) {
-  const byName = new Map(machines.map((machine) => [machine.name, machine]))
-  const on = (name: string) => {
-    const env = byName.get(name)?.env
-    return env === undefined ? {} : { environmentId: env }
-  }
+  // T3 is read in the environment the demo recorded, not by today's machine map: a machine the map
+  // no longer names, or names with another environment, is still read where the demo acted (null is the host's own).
+  const on = (env: string | null | undefined) => (env ? { environmentId: env } : {})
   const noDemo = 'no --demo <dir> with hub-demo.json from pnpm demo:hub'
   const seeded = demo?.machines.filter(({ seeded: done, todo }) => done && todo) ?? []
 
@@ -351,10 +359,11 @@ async function demoRows({ t3, serve, machines, demo, add, failed, hostName, thro
     let deliveredAt: string | null = null
     try {
       // The thread the demo saw the root come from, not whatever the root names now.
-      const origin = demo?.machines.find(({ name }) => name === reply.machine)?.work?.originThread
+      const replied = demo?.machines.find(({ name }) => name === reply.machine)
+      const origin = replied?.work?.originThread
       if (!origin) throw new HubFailure(`the demo recorded no origin thread for ${reply.root}`)
       const { root } = await readThread(serve, reply.root)
-      const { messages } = await t3.read({ threadId: origin, limit: 100, ...on(reply.machine) })
+      const { messages } = await t3.read({ threadId: origin, limit: 100, ...on(replied?.env) })
       const envelopes = messages.filter(({ role, text }) => role === 'user' && text.split('\n', 1)[0] === envelopeLine(reply.rid))
       // The envelope's last line, exactly as the bridge writes it: `devchat-attempt: <32 hex>`.
       const last = envelopes[0]?.text.split('\n').at(-1) ?? ''
@@ -389,7 +398,7 @@ async function demoRows({ t3, serve, machines, demo, add, failed, hostName, thro
 
   // 8, 9. Send work started there, and the thread reported back.
   const launch = demo?.launch
-  const eight = { n: 8, check: 'Send work started there', how: 'T3 t3_thread_read of the launched thread; the root\'s labels', expected: 'read in the picked environment; provider instance and project (as T3 reads them) and the root\'s thread match the picks and the recorded thread', machine: launch?.machine ?? 'none' }
+  const eight = { n: 8, check: 'Send work started there', how: 'T3 t3_thread_read of the launched thread; the root\'s labels', expected: 'read in the environment the demo recorded, which the root names; provider instance and project (as T3 reads them) and the root\'s thread match the picks and the recorded thread', machine: launch?.machine ?? 'none' }
   const nine = { n: 9, check: 'It reported back', how: `GET /api/ui/thread?rid=${launch?.rid ?? '<launch root>'}`, expected: 'a reply with via=t3', machine: launch?.machine ?? 'none' }
   if (!launch) {
     add({ ...eight, actual: demo ? 'the demo sent no work' : noDemo, result: 'skip' })
@@ -401,7 +410,7 @@ async function demoRows({ t3, serve, machines, demo, add, failed, hostName, thro
     // The thread the demo saw the bridge start, compared with the root; T3's own read of it says the rest.
     const recorded = launch.threadId
     if (!recorded) throw new HubFailure(`the demo recorded no thread for ${launch.rid}`)
-    const read = await t3.read({ threadId: recorded, limit: 1, ...on(launch.machine) })
+    const read = await t3.read({ threadId: recorded, limit: 1, ...on(launch.env) })
       .then(({ thread }) => ({ thread }), (error: unknown) => ({ problem: failed(error) }))
     const instance = launch.model.slice(0, launch.model.indexOf('/'))
     /** Each check: what it found, and whether it held; null when T3 did not name the project. */
@@ -411,7 +420,7 @@ async function demoRows({ t3, serve, machines, demo, add, failed, hostName, thro
         : read.thread.projectId === launch.projectId ? [`project ${read.thread.projectId}`, true] : [`project ${read.thread.projectId} in T3, picked ${launch.projectId}`, false],
     ]
     checks.push(
-      [`env ${root.labels.env ?? '?'}`, (root.labels.env ?? null) === (byName.get(launch.machine)?.env ?? launch.env)],
+      [`env ${root.labels.env ?? 'none'}${(root.labels.env ?? null) === launch.env ? '' : `, recorded ${launch.env ?? 'none (the host)'}`}`, (root.labels.env ?? null) === launch.env],
       root.labels.thread === recorded ? [`root thread ${recorded} (recorded)`, true] : [`root thread ${root.labels.thread ?? 'none'}, recorded ${recorded}`, false],
     )
     const result = checks.some(([, ok]) => ok === false) ? 'fail' : checks.some(([, ok]) => ok === null) ? 'unverified' : 'pass'

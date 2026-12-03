@@ -336,3 +336,51 @@ test('Row 2 needs a reachable link whose expiresAt is a time still to come', asy
     assert.equal(rows.find(({ n }) => n === 2)?.result, 'fail', JSON.stringify(expiresAt))
   }
 })
+
+test('Row 8 reads T3 in the environment the demo recorded, and the root must name that one; a machine the map no longer names is still read there, never on the host', async (t) => {
+  // The demo sent work to desktop while its environment was env-original; the map and the root now say env-desktop.
+  const moved = await proveAfterDemo(t, { record: (demo) => { if (demo.launch) demo.launch.env = 'env-original' } })
+  assert.equal(moved.row(8).result, 'fail', moved.row(8).actual)
+  assert.match(moved.row(8).actual, /env env-desktop, recorded env-original/)
+
+  // The proof runs on the host alone: desktop, where the demo acted, is not in its map.
+  const hub = await startHub(t, { answers: proofAnswers })
+  const log = createLog({ quiet: true })
+  const demo = await runDemo({ t3: hub.t3, serve: hub.serve, machines: hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'studio'] }), model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: 'chromium', seedTimeoutMs: 10_000, pollMs: 50, record: (plan) => recordWrites(hub, plan) })
+  const reads: { threadId: string; environmentId: string | undefined }[] = []
+  const t3: HubT3 = { ...hub.t3, read: (input) => { reads.push({ threadId: input.threadId, environmentId: input.environmentId }); return hub.t3.read(input) } }
+  const { rows } = await runProof({
+    t3, serve: hub.serve, machines: hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['studio'] }), demo, version: '1.22.0', log, threadTimeoutMs: 5000, pollMs: 50,
+    failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
+  })
+  const row = (n: number) => rows.find((one) => one.n === n)
+  assert.equal(row(8)?.result, 'pass', row(8)?.actual)
+  assert.equal(row(6)?.result, 'pass', row(6)?.actual)
+  for (const threadId of [demo.launch?.threadId, originOf(demo)]) {
+    assert.deepEqual(reads.filter((read) => read.threadId === threadId).map(({ environmentId }) => environmentId), ['env-desktop'], threadId ?? '')
+  }
+})
+
+test('Row 10 runs on the first readwrite machine with its lanes off that has a project Send work offers', async (t) => {
+  const hub = await startHub(t, {
+    answers: {
+      'hub proof doctor desktop': doctor({ machine: 'desktop', plugin: 'dev' }),
+      'hub proof doctor laptop': doctor({ machine: 'laptop', plugin: 'dev' }),
+      'hub proof gate laptop': `\`\`\`\n${gateHeld}\n\`\`\``,
+    },
+  })
+  // desktop, first by name, has a T3 project but none with a repo Send work offers; laptop, linked, has one.
+  hub.fake.setProjects([{ projectId: 'p-scratch', title: 'scratch' }], 'env-desktop')
+  hub.fake.setProjects([{ projectId: 'p-devchat', title: 'devchat', repository: { canonicalKey: 'github.com/example/devchat', owner: 'example', name: 'devchat' } }], 'env-laptop')
+  const expiresAt = new Date(Date.now() + 86_400_000).toISOString()
+  const links = ['desktop', 'laptop'].map((label) => ({ environmentId: `env-${label}`, label, status: 'reachable', access: 'full-access', expiresAt }) as const)
+  hub.host.setLinks([...links])
+  hub.fake.setLinks([...links])
+  const { rows } = await runProof({
+    t3: hub.t3, serve: hub.serve, machines: hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'laptop'] }), demo: null, version: '1.22.0', log: createLog({ quiet: true }), threadTimeoutMs: 5000, pollMs: 50,
+    failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
+  })
+  const ten = rows.find(({ n }) => n === 10)
+  assert.deepEqual(ten && { machine: ten.machine, result: ten.result }, { machine: 'laptop', result: 'pass' }, ten?.actual)
+  assert.deepEqual(hub.fake.launched.filter(({ title }) => title.startsWith('hub proof gate')).map(({ environmentId, projectId }) => ({ environmentId, projectId })), [{ environmentId: 'env-laptop', projectId: 'p-devchat' }])
+})
