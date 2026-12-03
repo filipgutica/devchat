@@ -246,8 +246,8 @@ export async function startUiHost({
     },
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
-     * todos in #global and a project channel, a resolved todo, and a queued message whose question
-     * the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
+     * todos in #global and a project channel, among them the user's own, a resolved todo, every
+     * origin line a root shows, and a queued message whose question the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
      * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
      * one whose coordinator thread is gone, one T3 took whose thread then went before the bridge
      * could confirm it, one T3 refuses (paused, with Stop trying), one the user stopped trying, one
@@ -270,13 +270,17 @@ export async function startUiHost({
         await pass()
       }
       const agent = { v: 1, by: 'laptop-claude' } as const
+      // Each origin line the rows show (contract 4): a harness with a T3 thread (Claude Code, Codex,
+      // T3 Code), a CLI session with no thread, a machine only, and none at all, as an older root has.
+      // The user's own todo, "You · devchat", is written through the UI route below.
       const intents: Intent[] = [
         { ...agent, rid: 'seed-todo-1', kind: 'todo', channel: 'todos', text: 'Rotate the backup drive before Friday.' },
-        { ...agent, rid: 'seed-todo-2', kind: 'todo', channel: 'todos', text: 'Write the release notes for 0.2.', repo: 'example/devchat' },
-        { ...agent, rid: 'seed-todo-4', kind: 'todo', channel: 'todos', text: 'Review the board backup checklist.', repo: 'example/devchat' },
+        { ...agent, rid: 'seed-todo-2', kind: 'todo', channel: 'todos', text: 'Write the release notes for 0.2.', repo: 'example/devchat', machine: 'laptop' },
+        { ...agent, rid: 'seed-todo-4', kind: 'todo', channel: 'todos', text: 'Review the board backup checklist.', repo: 'example/devchat', machine: 'laptop', harness: 'claude' },
         { ...agent, rid: 'seed-todo-3', kind: 'todo', channel: 'todos', text: 'Renew the tailnet certificate.' },
         { ...agent, rid: 'seed-done-3', kind: 'done', root: 'seed-todo-3', text: '' },
-        { ...agent, by: 'desktop-claude', rid: 'seed-work-1', kind: 'work', channel: 'work', text: 'devchat: build the web UI', repo: 'example/devchat' },
+        { ...agent, by: 'desktop-claude', rid: 'seed-work-1', kind: 'work', channel: 'work', text: 'devchat: build the web UI', repo: 'example/devchat',
+          machine: 'desktop', harness: 'claude', thread: '0d6a71fb-5c2e-4f1a-9b7d-3e8c2a4f6b10' },
         { ...agent, by: 'desktop-claude', rid: 'seed-note-1', kind: 'note', root: 'seed-work-1', text: [
           '# Local board checks',
           '',
@@ -296,10 +300,14 @@ export async function startUiHost({
         // The same PR number in another repo keeps its own link (pr.12.2).
         { ...agent, by: 'desktop-codex', rid: 'seed-note-2', kind: 'note', root: 'seed-work-1', text: 'The matching design-system change is up too.', pr: 'https://github.com/example/design-system/pull/12' },
         { ...agent, by: 'desktop-claude', rid: 'seed-ask-1', kind: 'ask', root: 'seed-work-1', block: 1, text: 'Should the composer keep a draft after a refused write?' },
-        { ...agent, rid: 'seed-work-2', kind: 'work', channel: 'work', text: 'annoterm: render Markdown tables', repo: 'example/annoterm' },
+        // A long machine name, which the row cuts short.
+        { ...agent, rid: 'seed-work-2', kind: 'work', channel: 'work', text: 'annoterm: render Markdown tables', repo: 'example/annoterm',
+          machine: 'build-workstation-in-the-back-office-rack', harness: 'claude', thread: 'e52b7d14-9c0a-4f3e-a8d6-1f7c4b2e0a95' },
         { ...agent, rid: 'seed-ask-2', kind: 'ask', root: 'seed-work-2', text: 'Should wide tables scroll sideways in narrow terminals?' },
-        { ...agent, by: 'desktop-codex', rid: 'seed-work-3', kind: 'work', channel: 'work', text: 'Docs preview deploys', repo: 'example/devchat' },
-        { ...agent, rid: 'seed-work-4', kind: 'work', channel: 'work', text: 'Document how to restore the board from a backup', repo: 'example/devchat' },
+        { ...agent, by: 'desktop-codex', rid: 'seed-work-3', kind: 'work', channel: 'work', text: 'Docs preview deploys', repo: 'example/devchat',
+          machine: 'desktop', harness: 'codex', thread: '4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28' },
+        { ...agent, rid: 'seed-work-4', kind: 'work', channel: 'work', text: 'Document how to restore the board from a backup', repo: 'example/devchat',
+          machine: 'laptop', harness: 't3', thread: 'a3f81c0e-2d7b-4c95-8e61-0b4f7a2d9c53' },
         { ...agent, rid: 'seed-work-5', kind: 'work', channel: 'work', text: 'Add a local seed for browser checks', repo: 'example/devchat' },
         { ...agent, rid: 'seed-done-5', kind: 'done', root: 'seed-work-5', text: '' },
         { ...agent, by: 'desktop-codex', rid: 'seed-ask-3', kind: 'ask', root: 'seed-work-3', text: 'Deploy previews for every branch, or only for pull requests?' },
@@ -313,6 +321,7 @@ export async function startUiHost({
       )
       for (const intent of intents) await this.submit(intent)
       await pass()
+      await writer.writeUser({ kind: 'todo', rid: 'ui-00000000-0000-4000-8000-000000000020', text: 'Check the new board backup restores.', repo: 'example/devchat' })
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000001', root: 'seed-work-3', re: 'seed-ask-3', text: 'Only for pull requests.' })
       await writer.writeUser({ kind: 'react', rid: 'ui-00000000-0000-4000-8000-000000000003', root: message, re: 'seed-ask-4', react: 'up' })
       await this.seedGuidance()

@@ -6,8 +6,8 @@ The app is the only writer in `todos`, `work`, `msg`, `sched`, and `out`. Agents
 | Channel | Board records | Labels |
 | --- | --- | --- |
 | `inbox` | Intent roots and the app marker with ID `app` | `refused` on a rejected intent, `applied` on the app marker |
-| `todos` | Todo roots | `rid`, `status`, `host`, `repo` or `work=1`, `kind=ask` for nightly questions |
-| `work` | Work roots and their notes, questions, and answers | Root labels `rid`, `status`, `repo`, `issue`, `pr.<n>` and `pr.<n>.<k>`, `machine`, `env`, `thread`, `ask`, `turn`, `pushed`. Posts carry `by` and the applicable `kind`, `re`, `block`, `pr.<n>`, or `react`; the user's answer carries `fwd` once the bridge forwarded it. |
+| `todos` | Todo roots | `rid`, `status`, `host`, `repo`, `machine`, `env`, `thread`, `harness`, or `work=1` with none of them; `kind=ask` for nightly questions |
+| `work` | Work roots and their notes, questions, and answers | Root labels `rid`, `status`, `repo`, `issue`, `pr.<n>` and `pr.<n>.<k>`, `machine`, `env`, `thread`, `harness`, `ask`, `turn`, `pushed`. Posts carry `by` and the applicable `kind`, `re`, `block`, `pr.<n>`, or `react`; the user's answer carries `fwd` once the bridge forwarded it. |
 | `msg` | Message threads | `rid`, `status`, `repo`, `kind=summary`, `ask`, `turn`, `dest`; `fwd` on the user's root and answers once forwarded |
 | `sched` | Schedule roots and replies | `rid`, `status`, `every`, `last`, `repo` |
 | `out` | Delivery roots with ID `out:<delivery id>` | `rid` (the delivery ID), `kind`, `src`, `root`, `re`, `date`, `to`, `nonce`, the root's routing labels, `dest`, `done`, `fwd`, `undeliverable`, `unconfirmed` |
@@ -25,8 +25,8 @@ A new root has `channel`. A reply has `root`, the target root's `rid`.
 
 | Kind | Target | Optional fields |
 | --- | --- | --- |
-| `todo` | `channel: "todos"` | `repo`, `machine`, `thread`; or, for a work-lane todo (release 3), `work: 1` with no `repo`, `thread`, or `machine` (so the app derives no `env`). The app writes `work=1` on the root. |
-| `work` | `channel: "work"` | `repo`, `machine`, `thread`, `issue` |
+| `todo` | `channel: "todos"` | `repo`, `machine`, `thread`, `harness`; or, for a work-lane todo (release 3), `work: 1` with no `repo`, `thread`, `machine` (so the app derives no `env`), or `harness`. The app writes `work=1` on the root. |
+| `work` | `channel: "work"` | `repo`, `machine`, `thread`, `issue`, `harness` |
 | `note` | `root` | `re`, `pr` as a URL |
 | `ask` | `root` | `re`, `block: 1` |
 | `done`, `drop` | `root` | `re`. Use an empty string for `text`; the app writes the canonical reply with the fixed text `Resolved.` or `Dropped.`, because Board refuses a post with no text. Under a message root the coordinator's `done` may carry its closing text instead. |
@@ -38,9 +38,13 @@ A new root has `channel`. A reply has `root`, the target root's `rid`.
 
 In `msg` only the coordinator posts, with one exception: once a thread holds a queue post, any profile may post a note, question, or resolve there, so the worker that picks the message up answers it. A queue applies only to a message root the user wrote (`by=user`); its `dest` must be allowlisted like a root's `repo`, and the root's own `repo` never changes. A reaction (`react`) is UI-only: an intent with that kind is `invalid`.
 
-A `rid` uses letters, digits, and `.`, `_`, `:`, `-`, at most 196 characters (Board reads `|` in a label query as OR). Every field the app copies into a label (`by`, `repo`, `machine`, `thread`, `issue`, `pr`) is 1 to 256 characters with no control characters and no lone surrogates, Board's label-value rule. `text` is at most 10,000 characters, not blank, with no NUL and no lone surrogates, Board's message-text rule.
+A `rid` uses letters, digits, and `.`, `_`, `:`, `-`, at most 196 characters (Board reads `|` in a label query as OR). Every field the app copies into a label (`by`, `repo`, `machine`, `thread`, `harness`, `issue`, `pr`) is 1 to 256 characters with no control characters and no lone surrogates, Board's label-value rule. `text` is at most 10,000 characters, not blank, with no NUL and no lone surrogates, Board's message-text rule.
 
 `re` names the post that the reply handles. For a new root, the router supplies any applicable provenance fields. The app derives `env` from `machine`. The schema refuses `env`, the reserved user profile, state fields such as `status`, and other fields outside the table. The app checks the target, the repo allowlist, and the pending-reply rule during ingest.
+
+Contract 4 adds a root's origin. `harness`, the new schema field, names the harness of the session that wrote a todo or work root: `claude` (Claude Code), `codex` (Codex), or `t3` (T3 Code). A todo may carry `thread`, the T3 thread it comes from, as a work item does; the schema took it before contract 4, but the client sends it on a todo only from contract 4, with `harness`. The app copies both into root labels, as it copies `machine`. A client sends `harness`, and a todo's `thread`, only while `/devchat.json` reports `contract` 4 or more, since an older app's schema refuses `harness` as `invalid`.
+
+To roll a host back below contract 4, pause new sends, let the contract-4 app apply every post in `inbox`, then install the older release. An older app refuses a contract-4 intent it finds in `inbox` as `invalid`, and the refusal stays after the newer release returns. A client holds a contract-4 root in its outbox while the host reports an older contract, and sends it once the host takes it again.
 
 The app writes user answers with `by=user` and `kind=answer`.
 
@@ -296,7 +300,7 @@ The approval: the app registers a client with the `redirect_uri` `http://127.0.0
 
 ## `/devchat.json`
 
-The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the board contract: 2 from release 2, 3 from release 3; a client queues a release 2 write only under 2 or more, and a work-lane todo or any post or label write in `guide/*` only under 3), `t3.state` (`off` without a T3 connection; otherwise what the bridge's last run found: `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when the last status check read a token), and `push.enabled`. `devchat-host verify` refuses any other field.
+The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the board contract: 2 from release 2, 3 from release 3, 4 from the origin fields; a client queues a release 2 write only under 2 or more, a work-lane todo or any post or label write in `guide/*` only under 3, and a root's `harness` or a todo's `thread` only under 4), `t3.state` (`off` without a T3 connection; otherwise what the bridge's last run found: `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when the last status check read a token), and `push.enabled`. `devchat-host verify` refuses any other field.
 
 ## Test helpers
 

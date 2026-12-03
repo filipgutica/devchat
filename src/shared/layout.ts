@@ -30,7 +30,7 @@ export const labelKeys = [
   'subject', 'origin', 'generic', 'created', 'linked', 'superseded-by', 'pin',
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
   'private', 'block', 'react', 'digest', 'nonce', 'undeliverable', 'unconfirmed',
-  'plan', 'sources', 'listed', 'edit', 'records',
+  'plan', 'sources', 'listed', 'edit', 'records', 'harness',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
@@ -107,10 +107,15 @@ const base = {
   rid,
   by: labelValue.refine((profile) => profile !== 'user', 'The user profile is reserved'),
 }
+/** The harnesses a root's origin names (contract 4): Claude Code, Codex, or T3 Code. */
+export const harnesses = ['claude', 'codex', 't3'] as const
+export type Harness = typeof harnesses[number]
 const provenance = {
   repo: labelValue.optional(),
   machine: labelValue.optional(),
   thread: labelValue.optional(),
+  // Contract 4: the harness the client's session runs in. The app copies it into a label, as `machine`.
+  harness: z.enum(harnesses).optional(),
 }
 const reply = {
   ...base,
@@ -122,8 +127,8 @@ const reply = {
 // (refused `profile`); the schema checks only that each field fits a label value.
 
 // A work-lane todo (`work: 1`, release 3) comes from a repo the router keeps off the board (§5):
-// it names no `repo`, `thread`, or `machine` (so the app derives no `env`), so nothing of that repo,
-// its session, or the work machine reaches the board.
+// it names no `repo`, `thread`, `machine` (so the app derives no `env`), or `harness`, so nothing of
+// that repo, its session, or the work machine reaches the board.
 const todoIntent = z.strictObject({
   ...base,
   ...provenance,
@@ -131,8 +136,8 @@ const todoIntent = z.strictObject({
   channel: z.literal(channels.todos),
   text,
   work: z.literal(1).optional(),
-}).refine((todo) => todo.work === undefined || (todo.repo === undefined && todo.thread === undefined && todo.machine === undefined),
-  'A work-lane todo has no repo, thread, or machine')
+}).refine((todo) => todo.work === undefined || (todo.repo === undefined && todo.thread === undefined && todo.machine === undefined && todo.harness === undefined),
+  'A work-lane todo has no repo, thread, machine, or harness')
 
 export const intentSchema = z.discriminatedUnion('kind', [
   todoIntent,

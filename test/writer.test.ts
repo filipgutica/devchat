@@ -667,7 +667,7 @@ test('Pending inbox schedules are canceled before each pass and counted in /devc
   const response = await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)
   const info: unknown = await response.json()
   assert.deepEqual(info, {
-    app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, inboxSchedulesCanceled: 1, contract: 3, t3: { state: 'off' }, push: { enabled: false },
+    app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, inboxSchedulesCanceled: 1, contract: 4, t3: { state: 'off' }, push: { enabled: false },
   })
   // devchat-host verify's strict schema: any field outside it fails the host check.
   assert.deepEqual(appInfo.parse(info), info)

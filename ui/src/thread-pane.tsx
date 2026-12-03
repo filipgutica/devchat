@@ -4,7 +4,7 @@ import { newRid, type Message, type T3State, type Thread } from './api.ts'
 import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { Composer, type Question } from './composer.tsx'
 import { DeliveryLine, messageHint } from './delivery.tsx'
-import { byOf, channelName, replyCount } from './format.ts'
+import { byOf, channelName, originLine, replyCount, showsOrigin } from './format.ts'
 import { Icon } from './icons.tsx'
 import { MessageMarkdown } from './markdown.tsx'
 import { MessageRow, MessageStream, type RowStatus } from './message.tsx'
@@ -194,7 +194,10 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
           <>
             <ol className="stream" aria-label="Thread root">
               <MessageRow by={byOf(root)} at={root.createdAt}>
-                <MessageMarkdown text={root.text} /><ThreadRefs root={root} />
+                <MessageMarkdown text={root.text} />
+                {/* The origin first, as the rows show it; the refs below keep the full thread ID to copy. */}
+                {showsOrigin(root) && <p className="msg-links thread-origin">{originLine(labels)}</p>}
+                <ThreadRefs root={root} />
                 <DeliveryLine message={root} />
               </MessageRow>
             </ol>

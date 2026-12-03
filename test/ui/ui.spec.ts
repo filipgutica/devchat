@@ -2532,3 +2532,58 @@ test('The scope picker fills the phone toolbar, and a record’s alert is as wid
   const field = page.getByRole('textbox', { name: 'Edit guidance' })
   expect((await alert.boundingBox())!.width).toBeCloseTo((await field.boundingBox())!.width, 0)
 })
+
+test('Each todo and work row shows its origin on a muted second line, and the thread pane shows it too', async ({ page, host }) => {
+  await host.seed()
+  const origin = (list: string) => rows(page, list).locator('.row-origin')
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 800 })
+    await open(page, host, '#/repo/example/devchat?tab=work')
+    await expect(origin('Open work items in #devchat')).toHaveText([
+      'desktop · Claude Code · thread 0d6a71fb',
+      'desktop · Codex · thread 4b9e2c17',
+      'laptop · T3 Code · thread a3f81c0e',
+    ])
+    // The row's link reads as the item's text alone; the origin is not part of its name.
+    await expect(rows(page, 'Open work items in #devchat').first().getByRole('link')).toHaveAccessibleName('devchat: build the web UI')
+    // Each row is a whole number of pixels tall: a fractional one makes a long list's scroll extent
+    // fractional, and WebKit, which rounds it, then leaves the last row under a phone's pinned composer.
+    const heights = await rows(page, 'Open work items in #devchat').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height))
+    expect(heights.filter((height) => !Number.isInteger(height)), `row heights at ${width}px: ${heights.join(', ')}`).toEqual([])
+    await open(page, host, '#/repo/example/devchat?tab=todos')
+    await expect(origin('Open todos in #devchat')).toHaveText(['laptop', 'laptop · Claude Code', 'You · devchat'])
+    await open(page, host, '#/global?tab=todos')
+    await expect(origin('Open todos in #global')).toHaveText(['Origin not recorded'])
+    // A long machine name ends in an ellipsis inside the row, never wider than the page.
+    await open(page, host, '#/repo/example/annoterm?tab=work')
+    const long = origin('Open work items in #annoterm').first()
+    await expect(long).toHaveText('build-workstation-in-the-back-office-rack · Claude Code · thread e52b7d14')
+    expect(await long.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(width === 375)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  }
+  await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
+  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · thread 4b9e2c17')
+})
+
+test('An origin line shows whichever parts a root has, as plain text, and cuts a thread at 8 characters, not code units', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'origin-odd', kind: 'work', channel: 'work', text: 'Odd labels.', machine: '<svg onload=x>', thread: '1234567😀suffix' })
+  await host.submit({ ...agent, rid: 'origin-partial', kind: 'work', channel: 'work', text: 'No machine.', harness: 'codex', thread: '0d6a71fb-more' })
+  await host.submit({ ...agent, rid: 'origin-none', kind: 'work', channel: 'work', text: 'No origin.' })
+  // A harness devchat does not know, as a later host might write it, shows no name.
+  await host.owner.post('work', { id: 'origin-unknown', text: 'Unknown harness.', labels: {
+    rid: 'origin-unknown', status: 'open', by: 'agent', machine: 'laptop', harness: '__proto__', thread: '0d6a71fb-more',
+  } })
+  await host.pass()
+  await page.setViewportSize({ width: 375, height: 800 })
+  await open(page, host, '#/global?tab=work')
+  // Soft, so one run reports every form that renders wrong.
+  const origin = (text: string) => rows(page, 'Open work items in #global').filter({ hasText: text }).locator('.row-origin')
+  await expect.soft(origin('Odd labels.')).toHaveText('<svg onload=x> · thread 1234567😀')
+  await expect(origin('Odd labels.').locator('*')).toHaveCount(0)
+  await expect.soft(origin('No machine.')).toHaveText('Codex · thread 0d6a71fb')
+  await expect.soft(origin('No origin.')).toHaveText('Origin not recorded')
+  await expect.soft(origin('Unknown harness.')).toHaveText('laptop · thread 0d6a71fb')
+  await open(page, host, '#/global?tab=work&thread=origin-odd')
+  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('<svg onload=x> · thread 1234567😀')
+  await expect(page.locator('#thread-pane .thread-origin *')).toHaveCount(0)
+})

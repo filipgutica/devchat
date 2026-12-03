@@ -81,6 +81,16 @@
   ],
   "commands": [
     {
+      "command": "todo add \"<text>\"",
+      "intent": "todo",
+      "notes": "repo and machine from the router. harness comes from the session's harness (CLAUDE_CODE_SESSION_ID: claude, CODEX_THREAD_ID: codex); thread from T3CODE_THREAD_ID. The client sends harness and thread only while the host's /devchat.json reports contract 4 or more; under an older host the todo carries neither. A work-lane todo carries none of them."
+    },
+    {
+      "command": "work start \"<goal>\" [--issue <ref>]",
+      "intent": "work",
+      "notes": "repo and machine from the router; thread from T3CODE_THREAD_ID under any contract. harness comes from the session's harness (CLAUDE_CODE_SESSION_ID: claude, CODEX_THREAD_ID: codex), and the client sends it only while the host's /devchat.json reports contract 4 or more; under an older host the work item keeps its thread but carries no harness."
+    },
+    {
       "command": "msg post \"<text>\" [--summary] --profile coordinator",
       "intent": "msg",
       "notes": "No repo unless it equals the session's source repo. --summary adds summary: 1. --for <delivery id> derives the rid from the delivery ID and the kind, so a redo replays the same post."
@@ -167,6 +177,200 @@
         "issue": "example/project#1",
         "status": "open"
       }
+    },
+    {
+      "name": "todo root with its origin (contract 4): machine, harness, and thread",
+      "intent": {
+        "v": 1,
+        "rid": "todo-2",
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Check the backups.",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "thread": "thread-1",
+        "harness": "claude"
+      },
+      "post": {
+        "channel": "todos",
+        "root": null,
+        "text": "Check the backups.",
+        "labels": {
+          "rid": "todo-2",
+          "by": "agent",
+          "repo": "example/project",
+          "machine": "laptop",
+          "thread": "thread-1",
+          "harness": "claude"
+        }
+      },
+      "rootLabels": {
+        "rid": "todo-2",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "thread": "thread-1",
+        "harness": "claude",
+        "status": "open"
+      }
+    },
+    {
+      "name": "work root with its origin (contract 4): harness beside machine and thread",
+      "intent": {
+        "v": 1,
+        "rid": "work-3",
+        "kind": "work",
+        "channel": "work",
+        "text": "Fix the import.",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "thread": "thread-1",
+        "harness": "claude"
+      },
+      "post": {
+        "channel": "work",
+        "root": null,
+        "text": "Fix the import.",
+        "labels": {
+          "rid": "work-3",
+          "by": "agent",
+          "repo": "example/project",
+          "machine": "laptop",
+          "thread": "thread-1",
+          "harness": "claude"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-3",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "thread": "thread-1",
+        "harness": "claude",
+        "status": "open"
+      }
+    },
+    {
+      "name": "todo root from a CLI session (contract 4): harness, no thread",
+      "intent": {
+        "v": 1,
+        "rid": "todo-3",
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Check the logs.",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "harness": "claude"
+      },
+      "post": {
+        "channel": "todos",
+        "root": null,
+        "text": "Check the logs.",
+        "labels": {
+          "rid": "todo-3",
+          "by": "agent",
+          "repo": "example/project",
+          "machine": "laptop",
+          "harness": "claude"
+        }
+      },
+      "rootLabels": {
+        "rid": "todo-3",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "harness": "claude",
+        "status": "open"
+      }
+    },
+    {
+      "name": "work root from Codex (contract 4)",
+      "intent": {
+        "v": 1,
+        "rid": "work-5",
+        "kind": "work",
+        "channel": "work",
+        "text": "Fix the export.",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "harness": "codex"
+      },
+      "post": {
+        "channel": "work",
+        "root": null,
+        "text": "Fix the export.",
+        "labels": {
+          "rid": "work-5",
+          "by": "agent",
+          "repo": "example/project",
+          "machine": "laptop",
+          "harness": "codex"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-5",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "harness": "codex",
+        "status": "open"
+      }
+    },
+    {
+      "name": "work root from T3 Code (contract 4)",
+      "intent": {
+        "v": 1,
+        "rid": "work-6",
+        "kind": "work",
+        "channel": "work",
+        "text": "Fix the report.",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "thread": "thread-3",
+        "harness": "t3"
+      },
+      "post": {
+        "channel": "work",
+        "root": null,
+        "text": "Fix the report.",
+        "labels": {
+          "rid": "work-6",
+          "by": "agent",
+          "repo": "example/project",
+          "machine": "laptop",
+          "thread": "thread-3",
+          "harness": "t3"
+        }
+      },
+      "rootLabels": {
+        "rid": "work-6",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "thread": "thread-3",
+        "harness": "t3",
+        "status": "open"
+      }
+    },
+    {
+      "name": "a root with a harness devchat does not know",
+      "intent": {
+        "v": 1,
+        "rid": "work-4",
+        "kind": "work",
+        "channel": "work",
+        "text": "Fix the import.",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "harness": "other"
+      },
+      "refused": "invalid"
     },
     {
       "name": "note under a work item",
@@ -364,6 +568,20 @@
         "work": 1,
         "rid": "todo-work-5",
         "env": "env-1"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "work-lane todo with a harness",
+      "intent": {
+        "v": 1,
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Update the release checklist.",
+        "by": "agent",
+        "work": 1,
+        "rid": "todo-work-6",
+        "harness": "claude"
       },
       "refused": "invalid"
     },

@@ -16,8 +16,9 @@ export type AppInfo = {
   board: { reachable: boolean }
   epoch?: number
   /**
-   * The board contract the app accepts: 2 from release 2, 3 from release 3. A client queues a
-   * release 2 write only under 2 or more, and a work-lane todo or a write in `guide/*` only under 3.
+   * The board contract the app accepts: 2 from release 2, 3 from release 3, 4 from the hub's origin
+   * fields. A client queues a release 2 write only under 2 or more, a work-lane todo or a write in
+   * `guide/*` only under 3, and a root's `harness`, or a todo's `thread`, only under 4.
    */
   contract: number
   t3: { state: T3State; expiresAt?: string }
@@ -25,11 +26,12 @@ export type AppInfo = {
 } & Partial<WriterStats>
 
 /**
- * The release 3 contract: release 2's messages, queue, ack, and reactions, plus work-lane todos and
+ * Contract 4: release 3's, plus a root's origin, `harness` on a todo or work root and `thread` on a
+ * todo. Release 3's is release 2's messages, queue, ack, and reactions, plus work-lane todos and
  * the guidance contract (`fixtures/guide.json`). `push` follows the host's `push.enabled`, and `t3`
  * the bridge's connection; each reads off without one.
  */
-const release = { contract: 3 } as const satisfies Pick<AppInfo, 'contract'>
+const release = { contract: 4 } as const satisfies Pick<AppInfo, 'contract'>
 
 /**
  * The board client caches its owner token until it expires and never reads the file again, while
