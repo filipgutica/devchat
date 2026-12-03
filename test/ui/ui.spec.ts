@@ -2260,6 +2260,34 @@ test.describe('with T3 connected', () => {
   })
 })
 
+test.describe('with T3 connected and no coordinator, as the hub runs', () => {
+  test.use({ hostOptions: { t3: 'connected', coordinator: false } })
+
+  test('A reply under a root with no thread reads Saved. No thread to deliver to., as the bridge reports it', async ({ page, host }) => {
+    await host.seed()
+    await open(page, host, '#/global?tab=work&thread=seed-work-42')
+    await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use the old drive for now.' }).locator('.delivery'))
+      .toHaveText('Saved. No thread to deliver to.')
+  })
+})
+
+test.describe('with a coordinator set but T3 not connected', () => {
+  test.use({ hostOptions: { t3: 'not-connected' } })
+
+  test('A reply under a root with no thread waits for the coordinator: it reads Saved to the board, never No thread to deliver to.', async ({ page, host }) => {
+    await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+    await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+    await host.pass()
+    await open(page, host, '#/global?tab=work&thread=work-1')
+    await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+    await composer(page, 'Answer laptop · Claude Code').press('Enter')
+    await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
+    await host.pass()
+    await page.reload()
+    await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved to the board')
+  })
+})
+
 test.describe('with T3 connected, answers to a root\'s own thread', () => {
   test.use({ hostOptions: { t3: 'connected' } })
 
@@ -2289,7 +2317,7 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await expect(answer('Yes, keep it for a month.')).toHaveText('Waiting: server is offline')
   })
 
-  test('Every user reply shows a state line: one from before this release under a root without env is not sent, a later one goes through the machine map, and one under a root with no thread stays saved', async ({ page, host }) => {
+  test('Every user reply shows a state line: one from before this release under a root without env is not sent, a later one goes through the machine map, and one under a root with no thread is saved', async ({ page, host }) => {
     await host.seed()
     const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
     await open(page, host, '#/global?tab=work&thread=seed-work-41')
@@ -2299,8 +2327,10 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await expect(answer('Sending it again: check the counts next.')).toHaveText('Delivered to Restore the board backup to the old drive on Desktop')
     expect(host.t3?.messages('6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61').map(({ text }) => text.split('\n', 1)[0]))
       .toEqual(['[devchat delivery] id=ui-00000000-0000-4000-8000-000000000043'])
+    // With a coordinator set, the bridge would send a reply under a root with no thread to it; this
+    // one is from before the bridge was on, so it is only saved.
     await open(page, host, '#/global?tab=work&thread=seed-work-42')
-    await expect(answer('Use the old drive for now.')).toHaveText('Saved. No thread to deliver to.')
+    await expect(answer('Use the old drive for now.')).toHaveText('Saved to the board')
     // No user reply in the seed's work threads shows a blank state line.
     for (const thread of ['seed-work-3', 'seed-work-4', 'seed-work-21', 'seed-work-33']) {
       await open(page, host, `#/repo/example/devchat?tab=work&thread=${thread}`)

@@ -21,7 +21,7 @@ const screens = [
   { name: 'navigation drawer', hash: '#/needs-you', ready: 'You answered' },
   // A reply from before this release under a root without env, and one under a root with no thread.
   { name: 'a reply not sent', hash: '#/global?tab=work&thread=seed-work-41', ready: 'Not sent: sent before devchat could deliver it' },
-  { name: 'a reply with no thread', hash: '#/global?tab=work&thread=seed-work-42', ready: 'Saved. No thread to deliver to.' },
+  { name: 'a reply with no thread', hash: '#/global?tab=work&thread=seed-work-42', ready: 'Use the old drive for now.' },
   // The thread pane's overflow menu, open, and the note Copy thread ID leaves.
   { name: 'thread actions', hash: '#/repo/example/devchat?tab=work&thread=seed-work-3', ready: 'Only for pull requests.' },
 ]

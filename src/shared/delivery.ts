@@ -116,6 +116,8 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  * - `unsent`: never sent, and never will be: the message, under a root whose `env` comes from the
  *   machine map, was written before the bridge's cutover, the start of the first release that sends
  *   there, when devchat had nowhere to send it. The user sends it again.
+ * - `untargeted`: never sent: an answer in `work` whose root names no T3 thread the bridge can send
+ *   to, while no coordinator is set. It stays on the board.
  *
  * And where a delivery T3 took to its root's own thread stands, while the bridge watches for its
  * answer (hub plan §3.3, §3.5); a watched delivery without one of these reads as delivered:
@@ -125,5 +127,5 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  * - `ended`: its turn failed, was cancelled, or completed with no message, so nothing is mirrored.
  * - `no-answer`: 24 hours passed without its turn completing; the bridge stopped reading the thread.
  */
-export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'model-unavailable' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed' | 'offline' | 'link-expired' | 'unsent'
+export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'model-unavailable' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed' | 'offline' | 'link-expired' | 'unsent' | 'untargeted'
   | 'busy' | 'answered' | 'ended' | 'no-answer'

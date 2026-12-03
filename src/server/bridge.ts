@@ -1258,7 +1258,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /**
    * The asked messages' states from their records and attempts; answers the ones that have neither.
-   * A message with no record that `predates` this release under a derived `env` reads `unsent`.
+   * A message with no record the bridge never sends reads as `unrecordedState` says.
    */
   async function askedStates(port: BoardPort, state: BridgeState, rids: string[], found: Record<string, DeliveryState>) {
     const since = await readSince()
@@ -1271,17 +1271,31 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       const record = await findOwn(port, `out:${id}`)
       const usable = record !== null && isMessageRecord(record)
       if (usable && (record.labels.undeliverable !== undefined || id in state.attempts)) found[id] = recordedState(id, record.labels, state)
-      else if (record === null && await isUnsent(port, since, message)) found[id] = 'unsent'
-      else unrecorded.push(id)
+      else {
+        const never = record === null ? await unrecordedState(port, since, message) : undefined
+        if (never) found[id] = never
+        else unrecorded.push(id)
+      }
     }
     return unrecorded
   }
 
-  /** Whether a message the bridge has no record of `predates` this release under a derived `env`; reads its root only when its time could. */
-  async function isUnsent(port: BoardPort, since: string | undefined, message: MessageView) {
-    if (since === undefined || Date.parse(message.createdAt) >= Date.parse(since)) return false
+  /**
+   * The state of a message with no record that the bridge never sends: `unsent` when it `predates`
+   * the cutover under a derived `env`; `untargeted` for an answer in `work` with nowhere to go, its
+   * root naming no thread the bridge can reach while no coordinator is set (`targeted`). An answer
+   * under a Send work root is never `untargeted`: it waits for the thread its root starts. Reads the
+   * root only when one of them could apply.
+   */
+  async function unrecordedState(port: BoardPort, since: string | undefined, message: MessageView): Promise<DeliveryState | undefined> {
+    if (!isCandidate(message)) return undefined
+    const old = since !== undefined && Date.parse(message.createdAt) < Date.parse(since)
+    const answer = message.re !== null && message.channel === channels.work && coordinatorThread === undefined
+    if (!old && !answer) return undefined
     const root = message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
-    return isCandidate(message) && predates(since, message, root)
+    if (old && predates(since, message, root)) return 'unsent'
+    if (answer && !isLaunchRoot(root) && !targeted(root, message)) return 'untargeted'
+    return undefined
   }
 
   /**

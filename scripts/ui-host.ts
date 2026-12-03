@@ -41,6 +41,11 @@ type UiHostOptions = {
    */
   t3?: T3Seed
   /**
+   * With `t3`, whether the bridge has a coordinator thread, as the host's `coordinator` setting gives
+   * it: without one, as the hub runs, a message whose root names no thread goes nowhere. On by default.
+   */
+  coordinator?: boolean
+  /**
    * Push on (§14), over a sender that only records each push: nothing reaches a push service. Each
    * pass then runs push after the writer, and the Needs you view offers Turn on notifications. Off when unset.
    */
@@ -69,7 +74,7 @@ const shell = join(repoRoot, 'dist', 'ui')
  */
 export async function startUiHost({
   bind = '127.0.0.1', port = 0, host = '127.0.0.1', login = 'user@example.com', allowlist = ['example'],
-  guard = true, ingestEvery, t3, push: pushOn = false, directory = join(repoRoot, '.board', 'ui-host'), loopbackAliases = [],
+  guard = true, ingestEvery, t3, coordinator: coordinatorOn = true, push: pushOn = false, directory = join(repoRoot, '.board', 'ui-host'), loopbackAliases = [],
 }: UiHostOptions = {}) {
   await mkdir(directory, { recursive: true })
   const server = await startBoardServer({ directory })
@@ -165,12 +170,14 @@ export async function startUiHost({
     // A thread's answer comes back through the writer, as on the host (hub plan §3.3).
     mirror: { write: writer.mirror, allowlist },
     machines,
-    async coordinatorThread(date) {
-      if (goneThread) return goneThread
-      const thread = coordinator.get(date) ?? await seedThread(`devchat coordinator ${date}`, `coordinator@${date}`)
-      coordinator.set(date, thread)
-      return thread
-    },
+    ...(coordinatorOn ? {
+      async coordinatorThread(date: string) {
+        if (goneThread) return goneThread
+        const thread = coordinator.get(date) ?? await seedThread(`devchat coordinator ${date}`, `coordinator@${date}`)
+        coordinator.set(date, thread)
+        return thread
+      },
+    } : {}),
   })
   /** With `t3`, the origin fill: a root's title and harness from its T3 thread, once the token works. */
   const origins = t3 && createOriginFill({ t3: t3Port, machines })
@@ -393,8 +400,8 @@ export async function startUiHost({
       // a T3 thread on desktop, written before the host had a machine map (release 1.4.0): its root has
       // `machine` and `thread` but no `env`, made here by a machine name the map spells in another case.
       // The bridge sends to it through the map now, but never sends that old reply ("Not sent: … Send it
-      // again."). The other names no thread, so its reply has nowhere to go ("Saved. No thread to
-      // deliver to.").
+      // again."). The other names no thread: its reply goes to the coordinator, and with `coordinator`
+      // off it has nowhere to go ("Saved. No thread to deliver to.").
       const oldThread = '6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61'
       fake.addThread({ threadId: oldThread, title: 'Restore the board backup to the old drive', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })
       await this.submit({ v: 1, by: 'desktop-claude', rid: 'seed-work-41', kind: 'work', channel: 'work', text: 'Restore last week\'s board backup to the old drive', machine: 'Desktop', harness: 'claude', thread: oldThread })

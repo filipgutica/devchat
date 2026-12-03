@@ -26,6 +26,7 @@ function fixtureState(name: string) {
   return found.state
 }
 const unsentCase = "a reply with no record from before the bridge's cutover, under a root with machine and thread but no env"
+const untargetedCase = 'an answer in work with no record, under a root with no thread, while no coordinator is set'
 const agent = { v: 1, by: 'laptop-claude' } as const
 const day = 24 * 60 * 60 * 1000
 
@@ -1427,7 +1428,7 @@ test('The origin envelope quotes no question the server guard refuses, whole or 
   assert.deepEqual(quoted, [fixed, fixed])
 })
 
-test('Without a coordinator, nothing is delivered for a root without env or thread: a message root, a work item with no thread, one on a machine off the map', async (t) => {
+test('Without a coordinator, nothing is delivered for a root without env or thread: a message root, a work item with no thread, one on a machine off the map; the answers in work read untargeted', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   await host.submit(
     ...askedWork,
@@ -1444,7 +1445,8 @@ test('Without a coordinator, nothing is delivered for a root without env or thre
   await host.bridge().run()
   assert.deepEqual(sends(host), [{ threadId: 't-1', environmentId: 'env-1' }])
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(5)])
-  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3), ui(4)]), {})
+  const untargeted = fixtureState(untargetedCase)
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3), ui(4)]), { [ui(3)]: untargeted, [ui(4)]: untargeted })
   for (const rid of [ui(1), ui(2), ui(3), ui(4)]) assert.equal((await host.posted(rid)).labels.fwd, undefined, rid)
 })
 
@@ -1541,7 +1543,7 @@ test('The pre-release rule holds only for a derived env: an older reply under a 
   assert.deepEqual(host.delivered('t-1'), [ui(1)])
 })
 
-test('Without a coordinator, a message past the cursor whose root names no thread reads no state, not waiting; one with a thread waits', async (t) => {
+test('Without a coordinator, a message past the cursor whose root names no thread does not wait: a message root reads no state, an answer in work untargeted; one with a thread waits', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   await host.submit(...askedWork, ...originItem('work-3', 'laptop', 't-1'))
   const bridge = host.bridge()
@@ -1551,7 +1553,19 @@ test('Without a coordinator, a message past the cursor whose root names no threa
     { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'No thread to go to.' },
     { kind: 'answer', rid: ui(3), root: 'work-3', re: 'work-3-ask', text: 'This one goes next run.' },
   )
-  assert.deepEqual(await bridge.deliveries([ui(1), ui(2), ui(3)]), { [ui(3)]: 'waiting' })
+  assert.deepEqual(await bridge.deliveries([ui(1), ui(2), ui(3)]), { [ui(2)]: fixtureState(untargetedCase), [ui(3)]: 'waiting' })
+})
+
+test('With a coordinator set but T3 down, an answer under a root with no thread is not untargeted: it goes to the coordinator once T3 answers', async (t) => {
+  const host = await startOriginHost(t)
+  await host.submit(...askedWork)
+  host.fake.failAll('not-connected')
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'For the coordinator.' })
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
+  host.fake.failAll(null)
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(1))).labels.fwd !== undefined, true)
 })
 
 test('With a coordinator, a message root and an answer under a root with no thread still go to the coordinator; an origin answer goes to its thread', async (t) => {
