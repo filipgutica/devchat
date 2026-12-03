@@ -59,13 +59,21 @@ type HostOptions = {
    * `allowlist` given or the writer's own; `write` wraps the writer's mirror, as a crash after it would.
    */
   mirror?: boolean | { allowlist?: string[]; write?: (write: StateWriter['mirror']) => StateWriter['mirror'] }
+  /** Whether setup posted the board marker, `epoch=1`; without it the app's start waits for one. */
+  marker?: boolean
+  /** Runs before each channel read the bridge makes, as a change landing between two reads would. */
+  beforeChannelRead?: (channel: string) => Promise<void>
+  /** Each Board client the bridge opens, in place of the host's: a fresh one per open. */
+  open?: (handle: MemoryHandle) => MemoryHandle
 }
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, beforeLabel, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false }: HostOptions = {}) {
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, beforeLabel, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false, marker = true, beforeChannelRead, open = (handle) => handle }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
+  // Setup's board marker (`setupBoard`), before the app first starts.
+  if (marker) await handle.post('sys', { id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const clock = { now: new Date('2026-12-02T12:00:00Z') }
@@ -97,12 +105,38 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     afterLabel?.(change)
     return labelled
   }
-  const bridgeBoard = { ...handle, thread, label }
+  const channel: typeof handle.channel = (name) => ({
+    messages: async (query) => {
+      await beforeChannelRead?.(name)
+      return handle.channel(name).messages(query)
+    },
+  })
+  const bridgeBoard = { ...handle, thread, label, channel }
   const mirrored = mirror === false ? undefined : {
     write: mirror === true || !mirror.write ? writer.mirror : mirror.write(writer.mirror),
     allowlist: mirror === true ? ['example'] : mirror.allowlist ?? ['example'],
   }
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}), ...(mirrored ? { mirror: mirrored } : {}), machines })
+  const made = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => open(bridgeBoard), cutoverRetry: 1, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}), ...(mirrored ? { mirror: mirrored } : {}), machines })
+  /**
+   * A fresh app process on the same state files. As `main.ts` does, it records the cutover before it
+   * does anything else: its first run, deliveries read, or resend waits for that.
+   */
+  const bridge = () => {
+    const app = made()
+    let started: Promise<unknown> | undefined
+    const start = () => (started ??= app.cutover())
+    const after = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => async (...args: A) => {
+      await start()
+      return call(...args)
+    }
+    return {
+      ...app,
+      cutover: () => (started = app.cutover()) as ReturnType<typeof app.cutover>,
+      run: after(app.run), deliveries: after(app.deliveries), resend: after(app.resend), stop: after(app.stop), resends: after(app.resends),
+    }
+  }
+  // The app first started before any write a test makes, as on the host, where it is the only writer.
+  if (marker) await made().cutover()
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -126,6 +160,11 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   })
   const stateFile = join(dir, 'bridge-state.json')
   return { handle, clock, writer, fake, coordinator, coordinatorThread, bridge, stateFile, submit, write, messages, posted, records, delivered }
+}
+
+/** A restored board under the running app: the board marker's `epoch` changes in place, its post and Board ID kept. */
+async function relabelEpoch(host: { handle: MemoryHandle }, epoch: string) {
+  await host.handle.label((await host.handle.posted('board')).id, { set: { epoch } })
 }
 
 /**
@@ -202,9 +241,8 @@ test('First enable on a board with release 1 replies writes no record and leaves
   await host.write({ kind: 'msg', rid: ui(2), text: 'An earlier message.' })
   assert.equal((await host.posted('work-1')).labels.ask, 'answered')
 
-  // The bridge first runs after them: its cutover is later than both.
-  await new Promise((done) => setTimeout(done, 5))
-  host.clock.now = new Date()
+  // Release 1 wrote them, with no cutover: this release first starts after both.
+  await rm(cutoverFileOf(host.stateFile))
   await host.bridge().run()
   assert.deepEqual(await host.messages('out'), [])
   assert.equal(host.fake.calls.send, 0)
@@ -217,12 +255,14 @@ test('First enable on a board with release 1 replies writes no record and leaves
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3)])
   assert.equal((await host.posted('work-1')).labels.ask, 'answered', 'forwarding changes no root label')
 
-  // A new epoch is a restored board: the cursor starts again at the marker's post.
-  await host.write({ kind: 'answer', rid: ui(4), root: 'work-1', text: 'Before the restore.' })
-  await new Promise((done) => setTimeout(done, 5))
-  await host.handle.post('sys', { id: 'board', text: 'marker', labels: { epoch: '2' } })
+  // A new epoch is a restored board: the app's next start records a new cutover, where the cursor starts.
+  await host.write({ kind: 'answer', rid: ui(4), root: 'work-1', text: 'On the restored board, before the restart.' })
+  await relabelEpoch(host, '2')
   await host.bridge().run()
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3)])
+  await host.write({ kind: 'answer', rid: ui(5), root: 'work-1', text: 'After the restart.' })
+  await host.bridge().run()
+  assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3), ui(5)])
 })
 
 test('A definite failure is retried and never marked; two replies to one root, the first failing, arrive once each, in order', async (t) => {
@@ -870,11 +910,12 @@ test('After a new board epoch, the old state file neither answers a read nor tak
   const bridge = host.bridge()
   await bridge.run()
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
-  await host.handle.post('sys', { id: 'board', text: 'marker', labels: { epoch: '2' } })
+  await relabelEpoch(host, '2')
   assert.deepEqual(await bridge.deliveries([ui(1)]), {})
   assert.equal(await bridge.resend(ui(1), ui(900)), 'refused')
-  // The next run starts the new epoch at the channel heads: it never sends the old message.
+  // The next run holds until the app restarts, and the restart's cutover is past the old message: it is never sent.
   await bridge.run()
+  await host.bridge().run()
   assert.deepEqual(await bridge.deliveries([ui(1)]), {})
   assert.equal(host.fake.accepted.send, 0)
 })
@@ -1492,8 +1533,7 @@ test('A reply under a root without env from before this release first ran is nev
   // An earlier release ran: no cutover yet. The reply waits past the cursor, as one does while T3 is down.
   await rm(cutoverFileOf(host.stateFile))
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'test' })
-  // This release first runs just after the reply.
-  host.clock.now = new Date(Date.parse((await host.posted(ui(1))).createdAt) + 1)
+  // This release first starts just after the reply.
   await host.bridge().run()
   assert.deepEqual(sends(host), [], 'the old reply is not sent')
   assert.deepEqual(await host.records(), [], 'and gets no record')
@@ -1502,7 +1542,6 @@ test('A reply under a root without env from before this release first ran is nev
   await host.bridge().run()
   assert.deepEqual(sends(host), [])
 
-  await new Promise((done) => setTimeout(done, 5))
   await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'test again' })
   await host.bridge().run()
   assert.deepEqual(host.delivered('t-1'), [ui(2)])
@@ -1510,25 +1549,18 @@ test('A reply under a root without env from before this release first ran is nev
 })
 
 // The app records the cutover before it takes a write (`main.ts`); its first run may come later,
-// after the user's first reply. A reply from an earlier release is never sent, also one written in
-// the millisecond the cutover was taken; a reply this release accepted always is.
+// after the user's first reply. A reply from an earlier release is never sent; a reply this release
+// accepted always is.
 for (const order of ['a reply before the first run', 'the first run before a reply'] as const) {
   test(`With the cutover recorded at start, ${order}: the new reply goes and the earlier release's never does`, async (t) => {
     const host = await startOriginHost(t, { coordinator: false })
     await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
     await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Written by the earlier release.' })
     await rm(cutoverFileOf(host.stateFile))
-    // The app starts in the same millisecond as the earlier release's last write.
-    host.clock.now = new Date((await host.posted(ui(1))).createdAt)
     const started = host.bridge()
     await started.cutover()
-    const later = async () => {
-      await new Promise((done) => setTimeout(done, 5))
-      await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Written after the start.' })
-    }
+    const later = () => host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Written after the start.' })
     if (order === 'a reply before the first run') await later()
-    // The first run comes a minute later, after any reply written at start.
-    host.clock.now = new Date(Date.now() + 60_000)
     await started.run()
     if (order === 'the first run before a reply') {
       await later()
@@ -1537,7 +1569,6 @@ for (const order of ['a reply before the first run', 'the first run before a rep
     assert.deepEqual(host.delivered('t-1'), [ui(2)])
     assert.deepEqual(await started.deliveries([ui(1)]), { [ui(1)]: fixtureState(unsentCase) })
     // A restart keeps the cutover: the old reply still never goes.
-    await host.bridge().cutover()
     await host.bridge().run()
     assert.deepEqual(host.delivered('t-1'), [ui(2)])
   })
@@ -1570,24 +1601,21 @@ async function startFreshHost(t: TestContext) {
 
 const noState = async (host: Awaited<ReturnType<typeof startHost>>) => assert.equal(await stat(host.stateFile).catch(() => null), null, 'no bridge state')
 
-// With no bridge state, or under a new `epoch`, the first run starts the cursor just before the first
-// message from the cutover, or from the board marker's post if later: a reply the app took before that
-// run still goes, and one from before a new epoch's marker does not.
+// With no bridge state, or under a new `epoch`, the first run starts each cursor at the cutover the
+// app recorded at its start: a reply the app took before that run still goes, and one the restored
+// board took before the restart does not.
 for (const start of ['no bridge state', 'a new epoch'] as const) {
   test(`With ${start}, a reply the UI route takes before the next run goes in that run`, async (t) => {
     const host = await startFreshHost(t)
     await host.submit(...originItem('work-1', 'laptop', 't-1'))
-    const bridge = host.bridge()
+    let bridge = host.bridge()
     await bridge.cutover()
     if (start === 'a new epoch') {
       await bridge.run()
-      await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'work-1-ask', text: 'Before the new marker.' })
-      await new Promise((done) => setTimeout(done, 5))
-      await host.handle.post('sys', { id: 'board', text: 'marker', labels: { epoch: '2' } })
-      const marker = await host.handle.posted('board')
-      assert.equal(marker.labels.epoch, '2', 'the board is under a new epoch')
-      assert.ok(Date.parse((await host.posted(ui(2))).createdAt) < Date.parse(marker.createdAt), 'the earlier reply is older than the marker')
-      await new Promise((done) => setTimeout(done, 5))
+      await relabelEpoch(host, '2')
+      await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'work-1-ask', text: 'On the restored board, before the restart.' })
+      bridge = host.bridge()
+      await bridge.cutover()
     } else await noState(host)
     const write = await startUiRoute(t, host, bridge)
     assert.equal(await write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Taken before the run.' }), 201)
@@ -1616,10 +1644,9 @@ test('With no bridge state, a reply older than the cutover is never sent, also u
   const host = await startFreshHost(t)
   await host.submit(...originItem('work-1', 'laptop', 't-1'))
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Written by the earlier release.' })
-  // This release first runs just after the reply.
-  host.clock.now = new Date(Date.parse((await host.posted(ui(1))).createdAt) + 1)
+  // This release first starts just after the reply.
+  await rm(cutoverFileOf(host.stateFile))
   await host.bridge().run()
-  await new Promise((done) => setTimeout(done, 5))
   await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Written after the start.' })
   await host.bridge().run()
   assert.deepEqual(host.delivered('t-1'), [ui(2)])
@@ -1630,6 +1657,8 @@ test('With no bridge state and a cutover file devchat cannot read, the app takes
   const errors = t.mock.method(console, 'error', () => {})
   const host = await startFreshHost(t)
   await host.submit(...originItem('work-1', 'LAPTOP', 't-1'), ...originItem('work-2', 'laptop', 't-1'))
+  // The cutover the app recorded at its first start, before these replies, then damaged.
+  const recorded = await readFile(cutoverFileOf(host.stateFile), 'utf8')
   await writeFile(cutoverFileOf(host.stateFile), '{"since":')
   const bridge = host.bridge()
   assert.equal(await bridge.cutover(), null)
@@ -1643,8 +1672,8 @@ test('With no bridge state and a cutover file devchat cannot read, the app takes
   assert.equal(bridge.status().state, 'connected', 'the T3 status is still read')
   assert.equal(errors.mock.calls.filter(({ arguments: [line] }) => String(line).includes('no message is sent until')).length, 1, 'logged once')
 
-  // Fixed, with a cutover before the replies: the next run starts the state and sends both.
-  await writeFile(cutoverFileOf(host.stateFile), JSON.stringify({ since: '2026-01-01T00:00:00.000Z' }))
+  // Fixed, as recorded before the replies: the next run starts the state and sends both.
+  await writeFile(cutoverFileOf(host.stateFile), recorded)
   await bridge.run()
   assert.deepEqual(host.delivered('t-1'), [ui(1), ui(2)])
 })
@@ -1652,6 +1681,7 @@ test('With no bridge state and a cutover file devchat cannot read, the app takes
 test('A cutover file devchat cannot read holds only the replies under a derived env, and the app still starts and takes writes', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   await host.submit(...originItem('work-1', 'LAPTOP', 't-1'), ...originItem('work-2', 'laptop', 't-1'))
+  const recorded = await readFile(cutoverFileOf(host.stateFile), 'utf8')
   await writeFile(cutoverFileOf(host.stateFile), '{"since":')
   // The app's start (`main.ts`): the cutover comes before it listens, and must not stop it.
   const bridge = host.bridge()
@@ -1666,8 +1696,8 @@ test('A cutover file devchat cannot read holds only the replies under a derived 
   assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: 'waiting' })
   assert.equal(await readFile(cutoverFileOf(host.stateFile), 'utf8'), '{"since":', 'the file is left for the user to fix')
 
-  // Fixed, with a cutover before the reply: the next run sends it.
-  await writeFile(cutoverFileOf(host.stateFile), JSON.stringify({ since: '2026-01-01T00:00:00.000Z' }))
+  // Fixed, as recorded before the reply: the next run sends it.
+  await writeFile(cutoverFileOf(host.stateFile), recorded)
   await bridge.run()
   assert.deepEqual(host.delivered('t-1'), [ui(2), ui(1)])
 })
@@ -1677,9 +1707,125 @@ test('The pre-release rule holds only for a derived env: an older reply under a 
   await host.submit(...originItem('work-1', 'laptop', 't-1'))
   await rm(cutoverFileOf(host.stateFile))
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Sent while T3 was down.' })
-  host.clock.now = new Date(Date.parse((await host.posted(ui(1))).createdAt) + 1)
   await host.bridge().run()
   assert.deepEqual(host.delivered('t-1'), [ui(1)])
+})
+
+// The cutover is a place in Board's log, which orders every write across channels; a post's time
+// does not, as Board stamps it with the host's clock to the millisecond.
+test('A reply, the board marker, and a reply in one millisecond: only the reply the app took after its start goes', async (t) => {
+  const host = await startHost(t, { coordinator: false, marker: false })
+  host.fake.addThread({ threadId: 't-1', title: 'Ship the draft PR', providerInstanceId: 'claudeAgent', environmentId: 'env-1' })
+  host.fake.setLinks([link('env-1')])
+  await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
+  // The host's clock stands still: each post below gets the same time.
+  t.mock.timers.enable({ apis: ['Date'], now: host.clock.now.getTime() })
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Written by the earlier release.' })
+  await host.handle.post('sys', { id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
+  const bridge = host.bridge()
+  await bridge.cutover()
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Taken after the start.' })
+  const times = new Set(await Promise.all([ui(1), ui(2)].map(async (rid) => (await host.posted(rid)).createdAt)))
+  times.add((await host.handle.posted('board')).createdAt)
+  assert.equal(times.size, 1, 'one millisecond')
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(2)])
+  assert.deepEqual(await bridge.deliveries([ui(1)]), { [ui(1)]: fixtureState(unsentCase) })
+})
+
+test('A reply the app takes after its start goes, also when the host clock then steps back', async (t) => {
+  const start = Date.parse('2026-12-02T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: start })
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
+  // A clock correction sets the host an hour back; then the user answers.
+  t.mock.timers.setTime(start - 60 * 60_000)
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'After the step back.' })
+  assert.ok(Date.parse((await host.posted(ui(1))).createdAt) < start, 'Board stamped it before the start')
+  await host.bridge().run()
+  assert.deepEqual(host.delivered('t-1'), [ui(1)])
+})
+
+test('A board restored under the running app sends nothing until the next start; then only what the app took after it goes', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  const running = host.bridge()
+  await running.run()
+  // The restore relabels the marker in place: its post, and so its Board ID and time, stay as they were.
+  await relabelEpoch(host, '2')
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Taken by the running app on the restored board.' })
+  await running.run()
+  await running.run()
+  assert.deepEqual(sends(host), [], 'nothing is sent before the next start')
+  assert.deepEqual(await running.deliveries([ui(1)]), {})
+  assert.equal(JSON.parse(await readFile(host.stateFile, 'utf8')).epoch, '1', 'no fresh state is saved')
+  assert.equal(errors.mock.calls.filter(({ arguments: [line] }) => String(line).includes('until the app restarts')).length, 1, 'logged once')
+
+  const restarted = host.bridge()
+  await restarted.cutover()
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Taken after the restart.' })
+  await restarted.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(2)])
+  assert.deepEqual(await restarted.deliveries([ui(1)]), {}, 'what the new cutover skipped never reads as waiting')
+})
+
+test('When the epoch changes between the first start\'s head reads, the start reads again: its cutover is the new epoch\'s', async (t) => {
+  let restore: (() => Promise<void>) | undefined
+  const host = await startHost(t, {
+    coordinator: false,
+    async beforeChannelRead(channel) {
+      const now = channel === 'msg' ? restore : undefined
+      restore = channel === 'msg' ? undefined : restore
+      await now?.()
+    },
+  })
+  host.fake.addThread({ threadId: 't-1', title: 'Ship the draft PR', providerInstanceId: 'claudeAgent', environmentId: 'env-1' })
+  host.fake.setLinks([link('env-1')])
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Written by the earlier release.' })
+  await rm(cutoverFileOf(host.stateFile))
+  // A restore lands after the start read the head of `work` and before it reads `msg`, and the board takes a reply.
+  restore = async () => {
+    await relabelEpoch(host, '2')
+    await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'On the restored board, before the start.' })
+  }
+  const bridge = host.bridge()
+  await bridge.cutover()
+  assert.equal(restore, undefined, 'the restore landed during the start')
+  assert.equal(JSON.parse(await readFile(cutoverFileOf(host.stateFile), 'utf8')).epoch, '2')
+  await host.write({ kind: 'answer', rid: ui(3), root: 'work-1', text: 'Taken after the start.' })
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(3)])
+})
+
+test('While Board refuses the app\'s first start, the start tries again with a new client, and records the cutover once Board answers', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {})
+  let refusing = false
+  const clients: MemoryHandle[] = []
+  const host = await startHost(t, {
+    coordinator: false,
+    open(handle) {
+      // Board is up but still writing its owner token: the client starts, and every call is refused.
+      const client = refusing ? { ...handle, posted: async () => { throw new Error('unauthorized: no owner token yet') } } : { ...handle }
+      clients.push(client)
+      return client
+    },
+  })
+  await rm(cutoverFileOf(host.stateFile))
+  refusing = true
+  clients.length = 0
+  let listening = false
+  const started = host.bridge().cutover().then(() => { listening = true })
+  for (let wait = 0; wait < 200 && clients.length < 3; wait += 1) await new Promise((done) => setTimeout(done, 5))
+  assert.ok(clients.length >= 3, `it tries again (${clients.length} tries)`)
+  assert.equal(new Set(clients).size, clients.length, 'each try with a new client')
+  assert.equal(listening, false, 'the app does not listen yet')
+  assert.equal(await stat(cutoverFileOf(host.stateFile)).catch(() => null), null, 'no cutover yet')
+  refusing = false
+  await started
+  assert.equal(JSON.parse(await readFile(cutoverFileOf(host.stateFile), 'utf8')).epoch, '1')
+  assert.equal(errors.mock.calls.filter(({ arguments: [line] }) => String(line).includes('unauthorized: no owner token yet')).length, 1, 'each reason is logged once')
 })
 
 test('Without a coordinator, a message past the cursor whose root names no thread does not wait: a message root reads no state, an answer in work untargeted; one with a thread waits', async (t) => {

@@ -114,8 +114,8 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  *   bridge checks again each run.
  * - `link-expired`: not sent; the host's link to that machine expired. It waits until the user links again in T3.
  * - `unsent`: never sent, and never will be: the message, under a root whose `env` comes from the
- *   machine map, was written before the bridge's cutover, the start of the first release that sends
- *   there, when devchat had nowhere to send it. The user sends it again.
+ *   machine map, was written before the bridge's cutover: the app's start under the board's epoch,
+ *   first that of the release that sends there, when devchat had nowhere to send it. The user sends it again.
  * - `untargeted`: never sent: an answer in `work` whose root names no T3 thread the bridge can send
  *   to, while no coordinator is set. It stays on the board.
  *

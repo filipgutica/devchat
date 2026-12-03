@@ -38,7 +38,8 @@ const server = createApp({
   mcp: { settings, whois: createLocalWhois(), hostname: hostname(), writer, onWrite: () => void loop.wake() },
 })
 // The bridge's cutover before the first write the app takes: a reply this release accepts is never
-// mistaken for one an earlier release left with nowhere to go.
+// mistaken for one an earlier release left with nowhere to go. On a start under a new board epoch it
+// reads Board, and waits for it to answer; a start whose cutover matches reads only the epoch.
 if (t3) await t3.bridge.cutover()
 server.listen(settings.appPort, '127.0.0.1')
 await once(server, 'listening')

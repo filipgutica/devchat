@@ -109,7 +109,7 @@ type Attempt = BridgeState['attempts'][string]
  * What one message came to in a run. All but `settled` keep the later messages of its thread waiting.
  * `retry`: T3 refused its send; `model-unavailable`: T3 refused a launch's model. `offline` and `link-expired`: its origin thread's machine is not
  * reachable, so nothing was sent; `unlinked`: the links read failed, so the run could not tell;
- * `no-cutover`: its root's `env` is derived and the cutover file cannot be read, so the run cannot tell whether it is `unsent`.
+ * `no-cutover`: its root's `env` is derived and the bridge has no cutover for the board's epoch, so the run cannot tell whether it is `unsent`.
  */
 type Outcome = 'settled' | 'retry' | 'model-unavailable' | 'held' | Unreachable | 'unlinked' | 'no-cutover'
 type Unreachable = 'offline' | 'link-expired'
@@ -151,15 +151,27 @@ async function readBridgeState(file: string): Promise<BridgeState | null> {
 }
 
 /**
- * The cutover, `bridge-cutover.json` beside the bridge state: `since`, when the first release that
- * derives a root's `env` from the machine map (`originEnv`) started. A user's message from before
- * then, under a root whose `env` is derived, is never delivered: it was written when devchat had
- * nowhere to send it, and reads `unsent`. It is written once and kept apart from the bridge state,
- * which a new board `epoch` starts again.
+ * The cutover, `bridge-cutover.json` beside the bridge state: the board `epoch` and the head of each
+ * message channel (`heads`, a Board read cursor) when the app last started under that epoch, before
+ * it took any write. Board's log orders every post across channels, whatever the clock says, so a
+ * message at or before its channel's head was written before that start, and one after it since.
+ * A fresh bridge state starts its cursors there. A user's message at or before the head, under a
+ * root whose `env` is derived from the machine map (`originEnv`), is never delivered: it was written
+ * when devchat had nowhere to send it, and reads `unsent`. It is kept apart from the bridge state.
  */
-const cutoverSchema = z.object({ since: z.iso.datetime() })
-/** The cutover's `since` as read: undefined before it is recorded, null when its file cannot be read. */
-type Since = string | undefined | null
+const cutoverSchema = z.object({ epoch: z.string(), heads: z.object({ [channels.work]: z.string(), [channels.msg]: z.string() }) })
+type Cutover = z.infer<typeof cutoverSchema>
+/** The cutover as read: undefined before it is recorded, null when its file cannot be read. */
+type Recorded = Cutover | undefined | null
+
+/**
+ * Whether Board message `id` is at or before `head`: both are places in a local board's log, numbered
+ * from its start. Undefined when either is not such a number, so the bridge cannot tell.
+ */
+function atOrBefore(id: string, head: string) {
+  const place = /^\d+$/
+  return place.test(id) && place.test(head) ? BigInt(id) <= BigInt(head) : undefined
+}
 /** Where the cutover of the bridge with this state file is kept. */
 export const cutoverFileOf = (stateFile: string) => join(dirname(stateFile), 'bridge-cutover.json')
 
@@ -318,6 +330,8 @@ type BridgeOptions = {
   summary?: { time: string; state: (date: string) => Promise<string> }
   openBoard?: () => Board
   now?: () => Date
+  /** Milliseconds between the app's start's tries to read Board for its cutover. */
+  cutoverRetry?: number
   /** Messages per reconciliation read; T3 answers at most 100. */
   readLimit?: number
   /** Reads one reconciliation makes at most before it counts as failed: 50 pages of 100 hold any day's coordinator thread. */
@@ -354,7 +368,7 @@ const standingLimit = 100
  * whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
  * failure clears the attempt and is retried.
  */
-export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500, mirror, machines = {} }: BridgeOptions) {
+export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), cutoverRetry = 2_000, readLimit = 100, readPages = 50, scanLimit = 500, mirror, machines = {} }: BridgeOptions) {
   /**
    * The T3 thread a message under this root is answered in (hub plan §3.1): the root's own `thread`,
    * on the machine its `env` names, or for an older root without `env`, the machine map's entry for
@@ -370,11 +384,19 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   const derived = (root: MessageView) => root.labels.env === undefined && originOf(root) !== null
 
   /**
-   * Whether `message` was written before the cutover (`since`) under a root whose `env` is derived: then devchat had nowhere to send it, so it is never sent now (`unsent`). The
-   * user sends it again.
+   * Whether `message` was written before the app's start that recorded `boundary`. Undefined when the
+   * bridge cannot tell: no cutover for the board's epoch, or a Board ID it cannot order.
    */
-  const predates = (since: Since, message: MessageView, root: MessageView) => typeof since === 'string'
-    && derived(root) && Date.parse(message.createdAt) < Date.parse(since)
+  const beforeCutover = (boundary: Cutover | null, message: MessageView) => {
+    const head = boundary?.heads[message.channel as keyof Cutover['heads']]
+    return head === undefined ? undefined : atOrBefore(message.id, head)
+  }
+
+  /**
+   * Whether `message` came `beforeCutover` under a root whose `env` is derived: then devchat had
+   * nowhere to send it, so it is never sent now (`unsent`), and the user sends it again.
+   */
+  const predates = (boundary: Cutover | null, message: MessageView, root: MessageView) => derived(root) ? beforeCutover(boundary, message) : false
 
   const cutoverFile = cutoverFileOf(stateFile)
 
@@ -382,44 +404,74 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   let unreadableLogged = false
 
   /**
-   * The cutover's `since`; undefined before `cutover` wrote it; null when the file is there but
-   * cannot be read as one, which is logged once. The file is read again each time, so a fixed one counts at once.
+   * The cutover; undefined before `cutover` wrote it; null when the file is there but cannot be read
+   * as one, which is logged once. The file is read again each time, so a fixed one counts at once.
    */
-  async function readSince(): Promise<Since> {
+  async function readCutover(): Promise<Recorded> {
     try {
-      return cutoverSchema.parse(JSON.parse(await readFile(cutoverFile, 'utf8'))).since
+      return cutoverSchema.parse(JSON.parse(await readFile(cutoverFile, 'utf8')))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       // The reason only: a parse error would quote the file.
-      const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof SyntaxError ? 'not JSON' : 'no since time')
+      const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof SyntaxError ? 'not JSON' : 'not a cutover')
       if (!unreadableLogged) console.error(`devchat: bridge: cannot read ${cutoverFile} (${reason}); replies under a root without env wait until it is fixed`)
       unreadableLogged = true
       return null
     }
   }
 
-  /**
-   * Records the cutover once, and answers its `since`. The app calls it before it takes any write, so
-   * every message an earlier release took is older than `since` and every one this release takes is
-   * not: `since` is a millisecond ahead of the clock, and the call returns once the clock reaches it.
-   * It reads no Board, which may not answer yet while the host starts. Each run calls it too, so a
-   * bridge started without it still never sends an earlier release's message. A file it cannot read
-   * is left for the user to fix, and answers null: the app still starts, and only the messages the
-   * cutover decides wait (`no-cutover`), or every message while the bridge has no state (`loadState`).
-   */
-  async function cutover(): Promise<string | null> {
-    const recorded = await readSince()
-    if (recorded !== undefined) return recorded
-    const at = new Date(now().getTime() + 1)
-    const since = at.toISOString()
-    await writeFile(`${cutoverFile}.tmp`, JSON.stringify({ since }), { mode: 0o600 })
-    await rename(`${cutoverFile}.tmp`, cutoverFile)
-    await delay(Math.max(0, at.getTime() - now().getTime()))
-    return since
+  /** The cutover for the board's `epoch`: null when none is recorded for it, or its file cannot be read. */
+  async function boundaryFor(epoch: string | null) {
+    const recorded = await readCutover()
+    return recorded && recorded.epoch === epoch ? recorded : null
   }
 
-  /** The cutover's `since` for the run in progress, which `deliver` compares against. */
-  let runSince: Since
+  /**
+   * The app's start, before it takes any write (`main.ts`): records the cutover when none is recorded
+   * for the board's epoch, and answers it. It waits for the board marker's epoch, reads each message
+   * channel's head, and reads the epoch again; when the epoch changed meanwhile, it reads both again.
+   * While Board does not answer, as when the host starts before Board has written the token the app
+   * reads, it tries again every `cutoverRetry` ms, with a new client each time, and logs each new
+   * reason once. A start whose cutover matches the epoch reads no head. A file it cannot read is left
+   * for the user to fix, with no Board read, and answers null: the app still starts, and only the
+   * messages the cutover decides wait (`no-cutover`), or every message while the bridge has no state.
+   */
+  async function cutover(): Promise<Cutover | null> {
+    const recorded = await readCutover()
+    if (recorded === null) return null
+    let logged: string | undefined
+    const retry = async (reason: string) => {
+      if (reason !== logged) console.error(`devchat: bridge: cannot record the cutover yet (${reason}); the app starts once it can`)
+      logged = reason
+      await delay(cutoverRetry)
+    }
+    for (;;) {
+      let read: Cutover
+      try {
+        const port = createBoardPort(openBoard())
+        const epoch = await boardEpoch(port)
+        if (epoch === null) {
+          await retry('the board marker has no epoch')
+          continue
+        }
+        if (recorded?.epoch === epoch) return recorded
+        read = { epoch, heads: { [channels.work]: await headOf(port, channels.work), [channels.msg]: await headOf(port, channels.msg) } }
+        if (await boardEpoch(port) !== epoch) continue
+      } catch (error) {
+        await retry(error instanceof Error ? error.message : String(error))
+        continue
+      }
+      await writeFile(`${cutoverFile}.tmp`, JSON.stringify(read), { mode: 0o600 })
+      await rename(`${cutoverFile}.tmp`, cutoverFile)
+      return read
+    }
+  }
+
+  /** The place in Board's log a read of the channel answers now: every message it has is at or before it, every later one after. */
+  const headOf = async (port: BoardPort, channel: string) => (await port.readChannel(channel, { limit: 1 })).cursor
+
+  /** The cutover for the run in progress, which `deliver` compares against: null when the board's epoch has none. */
+  let runBoundary: Cutover | null = null
 
   let status: T3Status = { state: 'not-connected' }
   /**
@@ -492,9 +544,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * keeps the target it was written with. Null when the record cannot be used; `untargeted` when no
    * record exists and the message has nowhere to go: its root names no thread and no coordinator is set;
    * `unsent` when no record exists and the message `predates` this release under a derived `env`;
-   * `no-cutover` when it could, but the cutover file cannot be read.
+   * `no-cutover` when it could, but the bridge cannot tell: no cutover for the board's epoch.
    */
-  async function recordFor(port: BoardPort, id: string, message: MessageView, root: MessageView, since: Since) {
+  async function recordFor(port: BoardPort, id: string, message: MessageView, root: MessageView, boundary: Cutover | null) {
     const existing = await findOwn(port, `out:${id}`)
     if (existing) {
       const { to, thread, env } = existing.labels
@@ -502,8 +554,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return usable ? { id: existing.id, to, ...(to === thread && env !== undefined ? { env } : {}), undeliverable: existing.labels.undeliverable !== undefined } : null
     }
     if (!targeted(root, message)) return 'untargeted'
-    if (since === null && derived(root)) return 'no-cutover'
-    if (predates(since, message, root)) return 'unsent'
+    const before = predates(boundary, message, root)
+    if (before === undefined) return 'no-cutover'
+    if (before) return 'unsent'
     const origin = originOf(root)
     const date = localDate(now())
     const to = origin ? origin.thread : await dayThread(date)
@@ -620,7 +673,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (!live) return 'settled'
     const id = message.labels.rid ?? ''
     if (live.shown === live.root && isLaunchRoot(live.root)) return launch(port, state, live.root)
-    const record = await recordFor(port, id, live.shown, live.root, runSince)
+    const record = await recordFor(port, id, live.shown, live.root, runBoundary)
     if (record === 'untargeted' || record === 'unsent') return 'settled'
     if (record === 'no-cutover') return record
     if (!record) {
@@ -856,44 +909,28 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     return state !== null && state.epoch === await boardEpoch(port) ? state : null
   }
 
-  /** Whether the bridge logged that it cannot start its state without the cutover, so it says so once. */
+  /** Whether the bridge logged that it cannot start its state without a cutover for the epoch, so it says so once. */
   let unstartedLogged = false
 
   /**
    * The bridge state under the board's `epoch`. With none saved, or one from another epoch, each
-   * channel's cursor starts just before its first message from `start`: the cutover's `since`, or the
-   * board marker's post when that is later (a new epoch's board). So the first run, whenever it comes,
-   * skips only what came before: a message the app took after the cutover always goes. Null, with
-   * nothing saved, while the cutover cannot be read: a fixed file starts the state on the next run.
+   * channel's cursor starts at the head the cutover recorded for this epoch, at the app's start: the
+   * first run, whenever it comes, skips only what came before that start, and a message the app took
+   * since always goes, whatever the clock says. Null, with nothing saved, while the epoch has no
+   * cutover: its file cannot be read, or the epoch changed while the app runs. A fixed file starts the
+   * state on the next run; a new epoch, at the app's next start, which records its cutover.
    */
-  async function loadState(port: BoardPort, since: string | null) {
-    const marker = await findOwn(port, boardMarker.id)
-    const epoch = marker?.labels.epoch ?? null
+  async function loadState(epoch: string | null, boundary: Cutover | null) {
     const state = await readBridgeState(stateFile)
     if (state !== null && state.epoch === epoch) return state
-    if (since === null) {
-      if (!unstartedLogged) console.error(`devchat: bridge: no message is sent until ${cutoverFile} is fixed, since the bridge starts its cursor from it`)
+    if (boundary === null) {
+      if (!unstartedLogged) console.error(`devchat: bridge: no message is sent until the app restarts, or ${cutoverFile} is fixed: the bridge starts its cursor from the cutover the app records at its start, and it has none for the board's epoch`)
       unstartedLogged = true
       return null
     }
-    const start = Math.max(Date.parse(since), marker ? Date.parse(marker.createdAt) : 0)
-    const cursor: Record<string, string> = {}
-    for (const channel of messageChannels) cursor[channel] = await cursorBefore(port, channel, start)
-    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, stops: {}, watches: {} }
+    const fresh: BridgeState = { epoch, cursor: { ...boundary.heads }, pending: [], attempts: {}, stops: {}, watches: {} }
     await writeBridgeState(stateFile, fresh)
     return fresh
-  }
-
-  /** The cursor just before a channel's first message from `start` (ms): the message before it, or the channel's start. */
-  async function cursorBefore(port: BoardPort, channel: string, start: number) {
-    let cursor = '0'
-    for await (const page of channelPages(port, channel, '0')) {
-      for (const message of page.messages) {
-        if (Date.parse(message.createdAt) >= start) return cursor
-        cursor = message.id
-      }
-    }
-    return cursor
   }
 
   /**
@@ -1150,18 +1187,19 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   }
 
   /**
-   * One run. On first enable, with no state or under a new `epoch`, the cursor starts just before
-   * the first message from the cutover, or from the board marker's post if later (`loadState`):
-   * nothing older is forwarded, so release 1 replies get no record and pending roots stay pending,
-   * while a message the app took since is never skipped. Then the held and resent deliveries, the messages a definite failure left,
+   * One run. On first enable, with no state or under a new `epoch`, the cursor starts at the cutover
+   * the app recorded at its start (`loadState`): nothing older is forwarded, so release 1 replies get
+   * no record and pending roots stay pending, while a message the app took since is never skipped.
+   * The run only reads the cutover; only the app's start records one. Then the held and resent deliveries, the messages a definite failure left,
    * and the posts after the cursor, in log order. A message held or to retry blocks the later
    * messages of its own thread, which wait behind it in `pending`, so a thread's messages arrive in
    * order; other threads go on. A connection failure stops the run and keeps the cursor before the message.
    */
   async function run() {
-    runSince = await cutover()
     const port = createBoardPort(openBoard())
-    const state = await loadState(port, runSince)
+    const epoch = await boardEpoch(port)
+    runBoundary = await boundaryFor(epoch)
+    const state = await loadState(epoch, runBoundary)
     links = undefined
     timedOut.clear()
     try {
@@ -1311,7 +1349,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * A message with no record the bridge never sends reads as `unrecordedState` says.
    */
   async function askedStates(port: BoardPort, state: BridgeState, rids: string[], found: Record<string, DeliveryState>) {
-    const since = await readSince()
+    const boundary = await boundaryFor(state.epoch)
     const unrecorded: string[] = []
     for (const id of rids) {
       const message = await findOwn(port, `app:${id}`)
@@ -1322,7 +1360,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       const usable = record !== null && isMessageRecord(record)
       if (usable && (record.labels.undeliverable !== undefined || id in state.attempts)) found[id] = recordedState(id, record.labels, state)
       else {
-        const never = record === null ? await unrecordedState(port, since, message) : undefined
+        const never = record === null ? await unrecordedState(port, boundary, message) : undefined
         if (never) found[id] = never
         else unrecorded.push(id)
       }
@@ -1337,13 +1375,13 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * under a Send work root is never `untargeted`: it waits for the thread its root starts. Reads the
    * root only when one of them could apply.
    */
-  async function unrecordedState(port: BoardPort, since: Since, message: MessageView): Promise<DeliveryState | undefined> {
+  async function unrecordedState(port: BoardPort, boundary: Cutover | null, message: MessageView): Promise<DeliveryState | undefined> {
     if (!isCandidate(message)) return undefined
-    const old = typeof since === 'string' && Date.parse(message.createdAt) < Date.parse(since)
+    const old = beforeCutover(boundary, message) === true
     const answer = message.re !== null && message.channel === channels.work && coordinatorThread === undefined
     if (!old && !answer) return undefined
     const root = message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
-    if (old && predates(since, message, root)) return 'unsent'
+    if (old && derived(root)) return 'unsent'
     if (answer && !isLaunchRoot(root) && !targeted(root, message)) return 'untargeted'
     return undefined
   }

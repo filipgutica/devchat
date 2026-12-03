@@ -78,6 +78,8 @@ async function startHost(t: TestContext, { writerAllowlist = ['example'], allowl
     now,
     ...(summaryTime ? { summary: { time: summaryTime, state: (date: string) => coordinator().summaryState(date) } } : {}),
   })
+  // The app first started before any write a test makes (`main.ts`): its cutover is recorded first.
+  await bridge().cutover()
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await owner.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
