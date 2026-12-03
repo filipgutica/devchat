@@ -1107,6 +1107,48 @@ test('R3-1: two applies of one late plan each pass devchat-host their own record
   }
 })
 
+test('R3-1b: when both applies resolve under the claim, the second sources is refused with nothing written, and a rerun resumes with the bound records', async () => {
+  const host = await hostOf('host-r3-1b', { caps: { global: { active: 500, candidate: 500 }, project: { active: 1, candidate: 10 } } })
+  const repo = 'example-owner/r3-race-b'
+  const record = bundleRecord({ id: fid(14102), scope: 'project', repo, subject: 'release-notes', text: learning('r3-1b planned') })
+  const { rid } = migratedRid({ scope: 'project', repo, subject: record.subject, text: record.text })
+  const hash = await freezeLate({ host, machineName: 'laptop-r3-1b', records: [record] })
+  // Both pause before sources: A resolved the record, B, with the slot full, none.
+  const a = pausingHost(host, 'r3-1b-a', 'sources')
+  const b = pausingHost(host, 'r3-1b-b', 'sources')
+  resetProxy()
+  const first = host.run(['migrate', 'apply', '--plan', hash, '--host-bin', a.bin])
+  let second
+  try {
+    await a.ready()
+    const filler = ownerRecord({ channel: `guide/gh/${repo}`, subject: 'release-notes', text: learning('r3-1b filler') })
+    second = host.run(['migrate', 'apply', '--plan', hash, '--host-bin', b.bin])
+    await b.ready()
+    await setLabels(filler.id, { set: { state: 'archived' } })
+    failPostsOf(record.text)
+    a.go()
+    assert.equal((await first).status, 1)
+    const bound = sha256(`guide/gh/${repo} ${rid} active ${record.id}\n`)
+    assert.equal((await receiptOf(hash))[0].labels.records, bound)
+    const listedBefore = await sourceList()
+    b.go()
+    const refused = await second
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, new RegExp(`plan ${hash}'s records changed: its receipt binds records ${bound}, this file ${sha256('')}\\. Nothing was written: run devchat migrate apply again, which resumes with the records file the receipt binds`, 'u'))
+    assert.doesNotMatch(refused.stderr, /plan its sources again/u)
+    assert.equal((await receiptOf(hash))[0].labels.records, bound, 'the receipt is unchanged')
+    assert.deepEqual(await sourceList(), listedBefore, 'nothing was listed')
+    resetProxy()
+    assert.match(await ok(apply(host, hash)), /applied: 1 record\(s\) posted, 0 already on the board/u)
+    assert.equal((await receiptOf(hash))[0].labels.done, '1')
+    assert.equal((await roots(`guide/gh/${repo}`)).filter(({ labels }) => labels['mig.1'] === record.id).length, 1, 'the record stands once')
+  } finally {
+    a.go()
+    b.go()
+    await Promise.allSettled([first, second])
+  }
+})
+
 test('R3-2: a sources step whose stdin is cut short writes nothing, and the rerun lists the plan\'s sources', async () => {
   const host = await hostOf('host-r3-2')
   const record = bundleRecord({ id: fid(14201), text: learning('r3-2 withdrawn'), state: 'withdrawn' })

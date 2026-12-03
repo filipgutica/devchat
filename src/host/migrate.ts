@@ -248,7 +248,7 @@ export async function postSources(handle: Board, plan: string, sources: readonly
     throw new Error(`plan ${plan}'s source list changed: its receipt holds digest ${receipt.labels.digest ?? '(none)'}, this list ${digest}`)
   }
   if (receipt.labels.records !== records) {
-    throw new Error(`plan ${plan}'s records changed: its receipt binds records ${receipt.labels.records ?? '(none)'}, this file ${records}. Let go with devchat-host migrate abandon --plan ${plan}, then plan its sources again`)
+    throw new Error(`plan ${plan}'s records changed: its receipt binds records ${receipt.labels.records ?? '(none)'}, this file ${records}. Nothing was written: run devchat migrate apply again, which resumes with the records file the receipt binds`)
   }
   log(found ? `unchanged: receipt for plan ${plan}` : `applied: receipt for plan ${plan} (${wanted.length} source IDs, digest ${digest}, records ${records})`)
   const root = await findSysRoot(handle, sourceList.labels) ?? await postOnce(handle, migrationIds.sourceList(plan), 'the source list in sys',

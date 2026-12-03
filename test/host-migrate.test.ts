@@ -548,7 +548,7 @@ test('sources binds the records file to the receipt: release refuses any other f
   await postSources(owner, planA, [], recordsDigest(recordsFile), silent)
   const receipt = async () => (await sysThreads(owner)).find(({ labels }) => labels.kind === 'migration-receipt' && labels.plan === planA)?.labels
   assert.equal((await receipt())?.records, recordsDigest(recordsFile))
-  await assert.rejects(postSources(owner, planA, [], none, silent), new RegExp(`plan ${planA}'s records changed: its receipt binds records ${recordsDigest(recordsFile)}, this file ${none}`), 'a rerun cannot bind fewer records')
+  await assert.rejects(postSources(owner, planA, [], none, silent), new RegExp(`plan ${planA}'s records changed: its receipt binds records ${recordsDigest(recordsFile)}, this file ${none}\\. Nothing was written: run devchat migrate apply again, which resumes with the records file the receipt binds`), 'a rerun cannot bind fewer records')
   // An empty file, as a release by hand without the records, or a stdin that hit EOF, brings.
   for (const other of ['', `guide/global ${rid} active ${sources[0]}`, `guide/global ${rid} active ${sources[0]}\n`.replace('active', 'candidate')]) {
     await assert.rejects(releaseMigration(owner, planA, other, silent),
