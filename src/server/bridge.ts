@@ -405,7 +405,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * It reads no Board, which may not answer yet while the host starts. Each run calls it too, so a
    * bridge started without it still never sends an earlier release's message. A file it cannot read
    * is left for the user to fix, and answers null: the app still starts, and only the messages the
-   * cutover decides wait (`no-cutover`).
+   * cutover decides wait (`no-cutover`), or every message while the bridge has no state (`loadState`).
    */
   async function cutover(): Promise<string | null> {
     const recorded = await readSince()
@@ -856,28 +856,44 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     return state !== null && state.epoch === await boardEpoch(port) ? state : null
   }
 
-  /** The bridge state, started at each channel's head on first enable or under a new `epoch`. */
-  async function loadState(port: BoardPort) {
-    const epoch = await boardEpoch(port)
+  /** Whether the bridge logged that it cannot start its state without the cutover, so it says so once. */
+  let unstartedLogged = false
+
+  /**
+   * The bridge state under the board's `epoch`. With none saved, or one from another epoch, each
+   * channel's cursor starts just before its first message from `start`: the cutover's `since`, or the
+   * board marker's post when that is later (a new epoch's board). So the first run, whenever it comes,
+   * skips only what came before: a message the app took after the cutover always goes. Null, with
+   * nothing saved, while the cutover cannot be read: a fixed file starts the state on the next run.
+   */
+  async function loadState(port: BoardPort, since: string | null) {
+    const marker = await findOwn(port, boardMarker.id)
+    const epoch = marker?.labels.epoch ?? null
     const state = await readBridgeState(stateFile)
     if (state !== null && state.epoch === epoch) return state
+    if (since === null) {
+      if (!unstartedLogged) console.error(`devchat: bridge: no message is sent until ${cutoverFile} is fixed, since the bridge starts its cursor from it`)
+      unstartedLogged = true
+      return null
+    }
+    const start = Math.max(Date.parse(since), marker ? Date.parse(marker.createdAt) : 0)
     const cursor: Record<string, string> = {}
-    for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
+    for (const channel of messageChannels) cursor[channel] = await cursorBefore(port, channel, start)
     const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, stops: {}, watches: {} }
     await writeBridgeState(stateFile, fresh)
     return fresh
   }
 
-  /**
-   * Saves the bridge state when none is saved under the board's `epoch`, with the cursor at each
-   * channel's head, as a run would. The UI route calls it before each write the bridge may deliver,
-   * so a fresh cursor never starts past a message the app took before the next run (first enable, or
-   * a restored board). It takes its turn with the runs, which write the same file.
-   */
-  async function ensureState() {
-    const port = createBoardPort(openBoard())
-    if (await currentState(port) !== null) return
-    await exclusive(() => loadState(port))
+  /** The cursor just before a channel's first message from `start` (ms): the message before it, or the channel's start. */
+  async function cursorBefore(port: BoardPort, channel: string, start: number) {
+    let cursor = '0'
+    for await (const page of channelPages(port, channel, '0')) {
+      for (const message of page.messages) {
+        if (Date.parse(message.createdAt) >= start) return cursor
+        cursor = message.id
+      }
+    }
+    return cursor
   }
 
   /**
@@ -1134,9 +1150,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   }
 
   /**
-   * One run. On first enable, with no state or under a new `epoch`, the cursor starts at each
-   * channel's head, unless the UI route started it before a write (`ensureState`): nothing older is
-   * forwarded, so release 1 replies get no record and pending roots stay pending. Then the held and resent deliveries, the messages a definite failure left,
+   * One run. On first enable, with no state or under a new `epoch`, the cursor starts just before
+   * the first message from the cutover, or from the board marker's post if later (`loadState`):
+   * nothing older is forwarded, so release 1 replies get no record and pending roots stay pending,
+   * while a message the app took since is never skipped. Then the held and resent deliveries, the messages a definite failure left,
    * and the posts after the cursor, in log order. A message held or to retry blocks the later
    * messages of its own thread, which wait behind it in `pending`, so a thread's messages arrive in
    * order; other threads go on. A connection failure stops the run and keeps the cursor before the message.
@@ -1144,12 +1161,12 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   async function run() {
     runSince = await cutover()
     const port = createBoardPort(openBoard())
-    const state = await loadState(port)
+    const state = await loadState(port, runSince)
     links = undefined
     timedOut.clear()
     try {
       status = await t3.status()
-      if (status.state !== 'connected') return
+      if (status.state !== 'connected' || state === null) return
       const blocked = new Set<string>()
       await runAttempts(port, state, blocked)
       await runPending(port, state, blocked)
@@ -1418,7 +1435,6 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   return {
     run: () => exclusive(run),
     cutover,
-    ensureState,
     deliveries,
     resend: (delivery: string, request: string) => exclusive(() => resend(delivery, request)),
     stop: (delivery: string, request: string) => exclusive(() => stop(delivery, request)),

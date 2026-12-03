@@ -22,7 +22,7 @@ export type UiRouteOptions = {
   /** Runs after each write the route made: main wakes the ingest loop (§12). */
   onWrite?: () => void
   /** The bridge, when T3 is configured: it takes "Send again" and says where each delivery stands. */
-  bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends' | 'ensureState'>
+  bridge?: Pick<Bridge, 'resend' | 'stop' | 'deliveries' | 'resends'>
   /** Push (§14): its public key and the browsers' subscriptions. Without it push reads as off. */
   push?: Pick<Push, 'enabled' | 'publicKey' | 'subscribe' | 'unsubscribe' | 'has'>
   /**
@@ -267,17 +267,6 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     }
   }
 
-  /**
-   * Before a post the bridge may deliver: the bridge's state, so a run that starts one later never
-   * puts its cursor past this post. A failure here is logged and the write goes on: the bridge runs
-   * on the same Board and state file, so it cannot deliver until they answer either.
-   */
-  async function bridgeReady() {
-    await bridge?.ensureState().catch((error: unknown) => {
-      console.error('devchat: bridge: could not start its state before a write:', error instanceof Error ? error.message : error)
-    })
-  }
-
   async function write(request: IncomingMessage, response: ServerResponse) {
     const guarded = await guardWrite(request, response)
     if (!guarded) return
@@ -305,7 +294,6 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     }
     if (isGuideWrite(parsed.write)) return guideWrite(parsed.write, guard, response)
     if (parsed.write.kind === 'launch') return launch(parsed.write, response)
-    await bridgeReady()
     const result = await writer.writeUser(parsed.write)
     if ('refused' in result) return json(response, refusalStatus[result.refused], { error: 'refused', refused: result.refused })
     const { replayed, ...written } = result
@@ -322,7 +310,6 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
    */
   async function launch(write: LaunchWrite, response: ServerResponse) {
     if (!sendWork) return json(response, 404, { error: 'T3 is off', refused: 't3' })
-    await bridgeReady()
     const result = await writer.launch(write, () => sendWork.check(write))
     if ('refused' in result) {
       const { refused } = result
