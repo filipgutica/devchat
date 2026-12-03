@@ -1,5 +1,3 @@
-import { Button } from '@ui-sdk/react/button'
-import { useState } from 'react'
 import { isGithubRepo } from '../../src/shared/github.ts'
 import type { Message } from './api.ts'
 
@@ -53,8 +51,8 @@ function pullRequestRef(key: string, n: string, value: string, repo: string | nu
 
 /**
  * The work item's issue and pull requests (`pr.<n>`, and `pr.<n>.2`, `pr.<n>.3` for the same number
- * from other repos), as the root's labels give them (§2). The source thread is shown apart: its
- * label is a bare T3 Code thread ID, which no link can open.
+ * from other repos), as the root's labels give them (§2). The source thread is not among them: its
+ * label is a bare T3 Code thread ID, which no link can open, so the pane's menu copies it instead.
  */
 export function threadRefs(root: Message): Ref[] {
   const { labels } = root
@@ -70,7 +68,7 @@ export function threadRefs(root: Message): Ref[] {
 }
 
 /** Copies through the Clipboard API, or, where the page is not a secure context, the copy command. */
-async function copyText(value: string) {
+export async function copyText(value: string) {
   try {
     await navigator.clipboard.writeText(value)
     return true
@@ -87,30 +85,15 @@ async function copyText(value: string) {
   }
 }
 
-/** The source thread's ID as text, with a button that copies it to paste into T3 Code. */
-function SourceThread({ id }: { id: string }) {
-  const [copied, setCopied] = useState<boolean | null>(null)
-  return (
-    <span className="source-thread">
-      From thread {id}
-      <Button data-variant="text" data-size="sm" onClick={async () => setCopied(await copyText(id))} onBlur={() => setCopied(null)}>
-        {copied === null ? 'Copy ID' : copied ? 'Copied' : 'Copy failed'}
-      </Button>
-    </span>
-  )
-}
-
 /** The root's references as a message's links line; nothing when it has none. */
 export function ThreadRefs({ root }: { root: Message }) {
   const refs = threadRefs(root)
-  const thread = root.labels.thread
-  if (refs.length === 0 && !thread) return null
+  if (refs.length === 0) return null
   return (
     <p className="msg-links">
       {refs.map(({ key, text, href }) => href
         ? <a key={key} href={href} target="_blank" rel="noreferrer">{text}</a>
         : <span key={key}>{text}</span>)}
-      {thread && <SourceThread id={thread} />}
     </p>
   )
 }

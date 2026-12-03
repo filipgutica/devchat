@@ -34,8 +34,8 @@ test('Needs you lists open and blocked questions first, then the threads the use
   await open(page, host)
   // Answer C in its thread, so it moves to the second list.
   await page.getByRole('link', { name: 'Reply: Keep the old URL?' }).click()
-  await composer(page, 'Answer laptop-claude').fill('Yes, keep it.')
-  await composer(page, 'Answer laptop-claude').press('Enter')
+  await composer(page, 'Answer laptop · Claude Code').fill('Yes, keep it.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
   await expect(page.getByText('Saved to the board. Waiting for the agent.')).toBeVisible()
 
   await expect(rows(page, 'Needs you')).toHaveCount(2)
@@ -74,7 +74,8 @@ test('A channel lists its own todos and work items, by tab; #global holds those 
   await expect(rows(page, 'Open todos in #global')).toContainText('Global todo.')
   const todoList = page.getByRole('list', { name: 'Open todos in #global' })
   await expect(todoList).toHaveClass('rows')
-  await expect(todoList.getByRole('link', { name: 'Global todo.' })).toHaveCSS('white-space', 'nowrap')
+  // A todo wraps to three lines at most, so a long one is still readable in the list.
+  await expect(todoList.getByRole('link', { name: 'Global todo.' })).toHaveCSS('-webkit-line-clamp', '3')
   await expect(todoList.locator('+ .row-more').getByRole('link', { name: 'Show resolved' })).toBeVisible()
   await page.getByRole('tab', { name: 'Work' }).click()
   await expect(rows(page, 'Open work items in #global')).toHaveText([/Global work\./])
@@ -310,8 +311,8 @@ test('An answer goes under the work item with re set to the question the pane sh
   await expect(pane.getByRole('heading', { name: /Thread/ })).toBeFocused()
   await expect(pane.locator('.pane-head .badge.info')).toHaveText('Needs you')
   await expect(rows(page, 'Replies').first()).not.toContainText('Asks you')
-  await composer(page, 'Answer desktop-codex').fill('Use 8443.')
-  await composer(page, 'Answer desktop-codex').press('Enter')
+  await composer(page, 'Answer desktop · Codex').fill('Use 8443.')
+  await composer(page, 'Answer desktop · Codex').press('Enter')
   await expect(rows(page, 'Replies')).toHaveCount(2)
   await expect(pane.locator('.pane-head .badge')).toHaveCount(0)
   await expect(pane.getByText('Saved to the board. Waiting for the agent.')).toBeVisible()
@@ -344,8 +345,8 @@ test('Resolve hides a thread from the default view; Show resolved lists it with 
   await expect(resolved.first()).toContainText('Resolved by You')
   await expect(resolved.first().locator('.row-meta time')).toHaveText(/^Today \d/)
 
-  await composer(page, 'Reply to laptop-claude').fill('Reopening: the exporter drops a column.')
-  await composer(page, 'Reply to laptop-claude').press('Enter')
+  await composer(page, 'Reply to laptop · Claude Code').fill('Reopening: the exporter drops a column.')
+  await composer(page, 'Reply to laptop · Claude Code').press('Enter')
   await expect(pane.getByRole('button', { name: 'Resolve' })).toBeVisible()
   await expect(page.getByText('No resolved work items in #one.')).toBeVisible()
   await page.getByRole('link', { name: 'Show open' }).click()
@@ -367,7 +368,7 @@ test('Search finds a resolved thread', async ({ page, host }) => {
   await expect(page.getByText('1 thread matches “parrot”.')).toBeVisible()
   await expect(rows(page, 'Results for parrot')).toHaveCount(1)
   await expect(rows(page, 'Results for parrot').first()).toContainText('Feed the parrot.')
-  await expect(rows(page, 'Results for parrot').first()).toContainText('Resolved by laptop-claude')
+  await expect(rows(page, 'Results for parrot').first()).toContainText('Resolved by laptop · Claude Code')
 })
 
 test('A retry after a dropped answer resends the same rid and body, and the board gets one post', async ({ page, host }) => {
@@ -768,7 +769,7 @@ test('A reply stays bound to the question it started under: a new question block
   await open(page, host, '#/needs-you?thread=work-1')
   // By role alone: the field's name changes to "Reply to …" once a read shows the answer.
   const field = page.getByRole('complementary', { name: /Thread/ }).getByRole('textbox')
-  await expect(field).toHaveAccessibleName('Answer laptop-claude')
+  await expect(field).toHaveAccessibleName('Answer laptop · Claude Code')
   await field.fill('Use 8443.')
 
   await host.submit({ ...agent, rid: 'ask-2', root: 'work-1', kind: 'ask', text: 'Which host?' })
@@ -795,8 +796,8 @@ test('"You answered" shows the user\'s answer, not an agent note posted after it
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
   await open(page, host, '#/needs-you?thread=work-1')
-  await composer(page, 'Answer laptop-claude').fill('Use 8443.')
-  await composer(page, 'Answer laptop-claude').press('Enter')
+  await composer(page, 'Answer laptop · Claude Code').fill('Use 8443.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
   await expect(page.locator('.thread-pane .composer-hint')).toContainText('Saved to the board.')
   // The pending guard skips this note for the root's state, but it is the thread's last post.
   await host.submit({ ...agent, rid: 'note-1', root: 'work-1', kind: 'note', text: 'Still building.' })
@@ -829,11 +830,13 @@ test('A work item shows its issue and pull requests, linked only from values tha
   // A pull request in another repo opens there, never on the item's repo.
   await expect(pane.getByRole('link', { name: 'PR example/service#35' })).toHaveAttribute('href', 'https://github.com/example/service/pull/35')
   await expect(pane.getByRole('link', { name: 'PR example/docs#35' })).toHaveAttribute('href', 'https://github.com/example/docs/pull/35')
-  // The source thread is a bare T3 Code thread ID: text, with a button that copies it.
-  await expect(pane.getByText('From thread thread-7f3a')).toBeVisible()
+  // The source thread is a bare T3 Code thread ID: no raw ID in the thread, and the pane's menu copies it.
+  await expect(pane.getByText('From thread')).toHaveCount(0)
   await expect(pane.getByRole('link', { name: /thread-7f3a/ })).toHaveCount(0)
-  await pane.getByRole('button', { name: 'Copy ID' }).click()
-  await expect(pane.getByRole('button', { name: 'Copied' })).toBeVisible()
+  await pane.getByRole('button', { name: 'Thread actions' }).click()
+  await page.getByRole('menuitem', { name: 'Copy thread ID' }).click()
+  await expect(pane.getByRole('status')).toHaveText('Copied the thread ID')
+  await expect(pane.getByRole('button', { name: 'Thread actions' })).toBeFocused()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('thread-7f3a')
 
   await open(page, host, '#/needs-you?thread=work-2')
@@ -843,11 +846,11 @@ test('A work item shows its issue and pull requests, linked only from values tha
   await expect(pane.getByText('PR #8')).toBeVisible()
   await expect(pane.getByRole('link', { name: /^PR/ })).toHaveCount(0)
   await expect(pane.getByRole('link', { name: /example\.com/ })).toHaveCount(0)
-  await expect(pane.getByText('From thread https://example.com/t/1')).toBeVisible()
+  await expect(pane.getByRole('button', { name: 'Thread actions' })).toBeVisible()
   expect(await page.locator('a[href^="javascript:" i]').count()).toBe(0)
 })
 
-test('Without the Clipboard API, as on the tailnet plain-http origin, Copy ID copies through the copy command', async ({ page, host }) => {
+test('Without the Clipboard API, as on the tailnet plain-http origin, Copy thread ID copies through the copy command', async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', thread: 'thread-7f3a' })
   await host.pass()
   await page.addInitScript(() => {
@@ -858,8 +861,9 @@ test('Without the Clipboard API, as on the tailnet plain-http origin, Copy ID co
   })
   await open(page, host, '#/needs-you?thread=work-1')
   const pane = page.getByRole('complementary', { name: /Thread/ })
-  await pane.getByRole('button', { name: 'Copy ID' }).click()
-  await expect(pane.getByRole('button', { name: 'Copied' })).toBeVisible()
+  await pane.getByRole('button', { name: 'Thread actions' }).click()
+  await page.getByRole('menuitem', { name: 'Copy thread ID' }).click()
+  await expect(pane.getByRole('status')).toHaveText('Copied the thread ID')
   expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe('thread-7f3a')
 })
 
@@ -1033,8 +1037,9 @@ test('Yes sends one answer on a double tap, then focus advances; No sends down a
 
   await page.getByRole('button', { name: 'No', exact: true }).click()
   const summary = page.locator('.answered summary')
-  // The two this test answered, and the seed's four: a message and the work items on desktop, laptop, and server.
-  await expect(summary).toHaveText('You answered 6 · waiting for the agents')
+  // The two this test answered, and the seed's six: a message, the work items on desktop, laptop, and
+  // server, and the two in #global whose replies predate the release.
+  await expect(summary).toHaveText('You answered 8 · waiting for the agents')
   await expect(summary).toBeFocused()
   expect(host.writes).toHaveLength(2)
   expect(JSON.parse(host.writes[1]!)).toMatchObject({ kind: 'react', root: 'seed-work-2', re: 'seed-ask-2', react: 'down' })
@@ -1324,15 +1329,15 @@ test.describe('with a coordinator', () => {
     await expect(line).toHaveText('Sent to the coordinator')
   })
 
-  test('A reply in a work thread gets no delivery line, since one from before the bridge was on is never sent', async ({ page, host }) => {
+  test('A reply in a work thread whose root names no thread, waiting for the coordinator, reads Saved to the board', async ({ page, host }) => {
     await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
     await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
     await host.pass()
     await open(page, host, '#/global?tab=work&thread=work-1')
-    await composer(page, 'Answer laptop-claude').fill('Use port 4101.')
-    await composer(page, 'Answer laptop-claude').press('Enter')
+    await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+    await composer(page, 'Answer laptop · Claude Code').press('Enter')
     await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
-    await expect(page.locator('.thread-pane .delivery')).toHaveCount(0)
+    await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved to the board')
   })
 })
 
@@ -1355,8 +1360,8 @@ test.describe('delivery lines with a coordinator', () => {
     await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
     await host.pass()
     await open(page, host, '#/global?tab=work&thread=work-1')
-    await composer(page, 'Answer laptop-claude').fill('Use port 4101.')
-    await composer(page, 'Answer laptop-claude').press('Enter')
+    await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+    await composer(page, 'Answer laptop · Claude Code').press('Enter')
     await host.pass()
     await page.reload()
     const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' })
@@ -2189,7 +2194,20 @@ test('Each todo and work row shows its origin on a muted second line, and the th
     const heights = await rows(page, 'Open work items in #devchat').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height))
     expect(heights.filter((height) => !Number.isInteger(height)), `row heights at ${width}px: ${heights.join(', ')}`).toEqual([])
     await open(page, host, '#/repo/example/devchat?tab=todos')
-    await expect(origin('Open todos in #devchat')).toHaveText(['laptop', 'laptop · Claude Code', 'You · devchat'])
+    await expect(origin('Open todos in #devchat')).toHaveText(['laptop', 'laptop · Claude Code', 'desktop · Claude Code', 'You · devchat'])
+    // A long todo wraps to three lines and is cut there; its link keeps the whole text as its name.
+    const longTodo = rows(page, 'Open todos in #devchat').filter({ hasText: 'Move the 7 old board exports' }).getByRole('link')
+    const lines = await longTodo.evaluate((element) => {
+      // A clamped box reports no overflow, so an unclamped copy at the same width shows what was cut.
+      const whole = element.cloneNode(true) as HTMLElement
+      Object.assign(whole.style, { position: 'absolute', visibility: 'hidden', display: 'block', webkitLineClamp: 'none', width: `${element.clientWidth}px` })
+      element.after(whole)
+      const full = whole.clientHeight
+      whole.remove()
+      return { shown: element.clientHeight / parseFloat(getComputedStyle(element).lineHeight), cut: full > element.clientHeight }
+    })
+    expect(lines).toEqual({ shown: 3, cut: true })
+    await expect(longTodo).toHaveAccessibleName(/Then update the export log\.$/)
     await open(page, host, '#/global?tab=todos')
     await expect(origin('Open todos in #global')).toHaveText(['Origin not recorded'])
     // A long machine name ends in an ellipsis inside the row, never wider than the page.
@@ -2199,8 +2217,14 @@ test('Each todo and work row shows its origin on a muted second line, and the th
     expect(await long.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(width === 375)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   }
+  // In the pane the root reads as written by its origin, in the body face, with no second machine line.
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
-  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · thread 4b9e2c17')
+  const author = page.getByRole('list', { name: 'Thread root' }).locator('.author')
+  await expect(author).toHaveText('desktop · Codex · thread 4b9e2c17')
+  expect(await author.evaluate((element) => getComputedStyle(element).fontFamily)).not.toMatch(/Mono/)
+  await expect(page.getByRole('list', { name: 'Thread root' }).locator('.msg-links')).toHaveCount(0)
+  // A reply by an agent reads as its machine and harness, not its profile handle.
+  await expect(page.getByRole('list', { name: 'Replies' }).locator('.author').first()).toHaveText('desktop · Codex')
 })
 
 test.describe('with T3 connected', () => {
@@ -2232,7 +2256,7 @@ test.describe('with T3 connected', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     }
     await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
-    await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · Docs preview deploys for pull requests')
+    await expect(page.getByRole('list', { name: 'Thread root' }).locator('.author')).toHaveText('desktop · Codex · Docs preview deploys for pull requests')
   })
 })
 
@@ -2263,6 +2287,27 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await page.reload()
     await expect(answer('And label it.')).toHaveText('Sending to Rotate the nightly backup on server…')
     await expect(answer('Yes, keep it for a month.')).toHaveText('Waiting: server is offline')
+  })
+
+  test('Every user reply shows a state line: one from before this release under a root without env is not sent, a later one goes through the machine map, and one under a root with no thread stays saved', async ({ page, host }) => {
+    await host.seed()
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    await open(page, host, '#/global?tab=work&thread=seed-work-41')
+    // The root has machine and thread but no env; the app took its title through the machine map.
+    await expect(page.getByRole('list', { name: 'Thread root' }).locator('.author')).toHaveText('Desktop · Claude Code · Restore the board backup to the old drive')
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+    await expect(answer('Sending it again: check the counts next.')).toHaveText('Delivered to Restore the board backup to the old drive on Desktop')
+    expect(host.t3?.messages('6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61').map(({ text }) => text.split('\n', 1)[0]))
+      .toEqual(['[devchat delivery] id=ui-00000000-0000-4000-8000-000000000043'])
+    await open(page, host, '#/global?tab=work&thread=seed-work-42')
+    await expect(answer('Use the old drive for now.')).toHaveText('Saved. No thread to deliver to.')
+    // No user reply in the seed's work threads shows a blank state line.
+    for (const thread of ['seed-work-3', 'seed-work-4', 'seed-work-21', 'seed-work-33']) {
+      await open(page, host, `#/repo/example/devchat?tab=work&thread=${thread}`)
+      const mine = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { has: page.locator('.author', { hasText: /^You$/ }) })
+      await expect(mine.first()).toBeVisible()
+      for (const reply of await mine.all()) await expect(reply.locator('.delivery')).not.toHaveText('')
+    }
   })
 
   test('Once delivered, an answer says what came of the thread\'s turn: waiting for it, answered with the mirrored final message, ended, or no answer yet', async ({ page, host }) => {
@@ -2297,8 +2342,8 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await host.pass()
     const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Yes, wait for it.' }).locator('.delivery')
     await open(page, host, '#/repo/example/devchat?tab=work&thread=work-x')
-    await composer(page, 'Answer desktop-codex').fill('Yes, wait for it.')
-    await composer(page, 'Answer desktop-codex').press('Enter')
+    await composer(page, 'Answer desktop · Codex').fill('Yes, wait for it.')
+    await composer(page, 'Answer desktop · Codex').press('Enter')
     await expect(answer).toHaveText(/^Sending to/)
     await host.pass()
     await page.reload()
@@ -2334,6 +2379,7 @@ test('An origin line shows whichever parts a root has, as plain text, and cuts a
   await expect.soft(origin('No origin.')).toHaveText('Origin not recorded')
   await expect.soft(origin('Unknown harness.')).toHaveText('laptop · thread 0d6a71fb')
   await open(page, host, '#/global?tab=work&thread=origin-odd')
-  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('<svg onload=x> · thread 1234567😀')
-  await expect(page.locator('#thread-pane .thread-origin *')).toHaveCount(0)
+  const author = page.getByRole('list', { name: 'Thread root' }).locator('.author')
+  await expect(author).toHaveText('<svg onload=x> · thread 1234567😀')
+  await expect(author.locator('*')).toHaveCount(0)
 })

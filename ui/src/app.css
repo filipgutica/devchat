@@ -61,31 +61,34 @@ main:focus { outline: none; }
    has one, without the time. */
 @media (max-width: 800px) { .rows .row-meta:has(> .row-time-sep) > :is(.row-time-sep, time) { display: none; } }
 .view-foot { padding: 0 var(--space-6) var(--space-4); }
-/* A todo or work row's origin (its machine, harness, and thread): a muted second line under the
-   text, cut short with an ellipsis like the text, so a long machine name never widens the row. The
+/* A todo or work row: its text wraps to at most three lines (the catalogue's `.row-text.wrap`, at three
+   lines here, since one line cut most items to a fragment), then a muted origin line (its machine,
+   harness, and thread), cut short with an ellipsis so a long machine name never widens the row. The
    link stays the row's direct child, as the list row's focus ring and stretched target need; a grid
-   puts the origin under it, with the mark and the metadata centred across both lines. */
-/* Each line's track is its line height rounded up to a whole pixel (21px and 20px at the default
-   tokens), so a row is a whole number of pixels tall in every engine. A fractional row (47.98px)
-   made a long list's scroll extent fractional, which WebKit rounds, so its last row could not
-   scroll its final half pixel clear of a phone's pinned composer. The first declaration is the
-   fallback where round() is not supported. */
+   puts the origin under it. */
+/* Each line is a whole number of pixels tall (21px and 20px at the default tokens), so a row is too in
+   every engine: a fractional row made a long list's scroll extent fractional, which WebKit rounds, so
+   its last row could not scroll its final half pixel clear of a phone's pinned composer. The first
+   declaration of each pair is the fallback where round() is not supported. */
+.rows .row-text.wrap { -webkit-line-clamp: 3; line-clamp: 3; line-height: var(--leading); line-height: round(up, 1lh, 1px); }
 .rows > li:has(> .row-origin) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3);
-  grid-template-rows: 1lh auto;
-  grid-template-rows: round(up, 1lh, 1px) round(up, calc(var(--text-xs) * var(--leading)), 1px);
+  grid-template-rows: auto auto;
+  grid-template-rows: auto round(up, calc(var(--text-xs) * var(--leading)), 1px);
 }
 .rows > li:has(> .row-check):has(> .row-origin) { grid-template-columns: auto minmax(0, 1fr) auto; }
 .rows > li:has(> .row-origin) > .row-check { grid-column: 1; grid-row: 1 / span 2; }
-/* The link's box covers both lines, its text on the first, so it spans the row's content box
-   whatever height a browser gives each line; the origin paints over its lower half. */
-.rows > li:has(> .row-origin) > .row-text { grid-column: -3 / -2; grid-row: 1 / span 2; align-self: stretch; }
+.rows > li:has(> .row-origin) > .row-text { grid-column: -3 / -2; grid-row: 1; }
 .rows > li:has(> .row-origin) > .row-meta { grid-column: -2 / -1; grid-row: 1 / span 2; }
 .rows .row-origin { grid-column: -3 / -2; grid-row: 2; overflow: hidden; color: var(--color-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
-/* On a wide screen the mark and the metadata line up with the text's line; a phone centres them on the row. */
-@media (min-width: 801px) { .rows > li:has(> .row-origin) > :is(.row-check, .row-meta) { grid-row: 1; } }
-/* In the thread a long origin wraps: the pane is where the reader looks for the detail. */
-.thread-origin { overflow-wrap: anywhere; }
+/* On a wide screen the mark and the metadata sit on the text's first line; a phone centres them on the row. */
+@media (min-width: 801px) {
+  .rows > li:has(> .row-origin) > :is(.row-check, .row-meta) { grid-row: 1; align-self: start; }
+  .rows > li:has(> .row-origin) > .row-check { margin-block-start: calc((round(up, 1lh, 1px) - 16px) / 2); }
+  .rows > li:has(> .row-origin) > .row-meta { line-height: round(up, calc(var(--text-sm) * var(--leading)), 1px); }
+}
+/* The thread pane's note on Copy thread ID: one muted line above the thread. */
+.pane-note { margin: 0 var(--space-2) var(--space-3); color: var(--color-muted); font-size: var(--text-sm); }
 /* A message's delivery line (§12): muted like the rest of the links line, with the check once sent. */
 .msg-links .delivery { display: inline-flex; align-items: center; gap: var(--space-1); }
 /* Its Send again and Stop trying sit on the line's baseline, and start flush when the line wraps. */
@@ -98,8 +101,6 @@ main:focus { outline: none; }
 .push-setting > .field-error { flex-basis: 100%; }
 .push-setting > [data-slot="button"][data-variant="text"] { padding-inline: 0; }
 .alert-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
-.source-thread { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; }
-.source-thread > button { white-space: nowrap; }
 .composer-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); font-size: var(--text-sm); }
 .thread-pane { min-height: 0; max-width: 100%; }
 .thread-pane > .composer { padding-top: var(--space-2); }
@@ -142,10 +143,10 @@ main:focus { outline: none; }
   /* A row's link is one line centred in its touch-height row: focus scrolls the whole row clear of the
      footer, not just the link's line. */
   .rows .row-text { scroll-margin-block: calc((var(--control-touch) - 1lh) / 2); }
-  /* With the origin under it, the link's box covers both lines, so the row's padding is the whole margin. */
-  .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1); }
+  /* With the origin under it, focus scrolls the link and the row's padding clear of the footer. */
+  .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1) calc(var(--space-1) + round(up, calc(var(--text-xs) * var(--leading)), 1px)); }
   .tabbar {
-    position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1);
+    position: sticky; bottom: 0; z-index: 2; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-1);
     height: var(--tabbar-height); padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
     border-top: 1px solid var(--color-border-subtle); background: var(--color-bg);
   }

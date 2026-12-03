@@ -372,8 +372,9 @@ export async function startUiHost({
     submit,
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
-     * todos in #global and a project channel, among them the user's own, a resolved todo, every
-     * origin line a root shows, and a queued message whose question the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
+     * todos in #global and a project channel, among them the user's own, a long one, a resolved todo, every
+     * origin line a root shows, a root from before the machine map (no `env`) and one with no thread, each
+     * with a reply from before this release first ran, and a queued message whose question the user answered with 👍. Repos are under the `example` owner. With `t3`, the messages also
      * show each delivery line: one saved before the bridge was on (first enable leaves it unsent),
      * one whose coordinator thread is gone, one T3 took whose thread then went before the bridge
      * could confirm it, one T3 refuses (paused, with Stop trying), one the user stopped trying, one
@@ -386,17 +387,37 @@ export async function startUiHost({
      * which the app mirrored, one whose turn failed, and one with no answer after 24 hours.
      */
     async seed() {
+      // Two work items in #global with the user's reply from before this release first ran. One is from
+      // a T3 thread on desktop, written before the host had a machine map (release 1.4.0): its root has
+      // `machine` and `thread` but no `env`, made here by a machine name the map spells in another case.
+      // The bridge sends to it through the map now, but never sends that old reply ("Not sent: … Send it
+      // again."). The other names no thread, so its reply has nowhere to go ("Saved. No thread to
+      // deliver to.").
+      const oldThread = '6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61'
+      fake.addThread({ threadId: oldThread, title: 'Restore the board backup to the old drive', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })
+      await this.submit({ v: 1, by: 'desktop-claude', rid: 'seed-work-41', kind: 'work', channel: 'work', text: 'Restore last week\'s board backup to the old drive', machine: 'Desktop', harness: 'claude', thread: oldThread })
+      await this.submit({ v: 1, by: 'desktop-claude', rid: 'seed-ask-41', kind: 'ask', root: 'seed-work-41', text: 'Did the restore finish?' })
+      await this.submit({ v: 1, by: 'laptop-claude', rid: 'seed-work-42', kind: 'work', channel: 'work', text: 'Swap the backup drive', machine: 'laptop' })
+      await this.submit({ v: 1, by: 'laptop-claude', rid: 'seed-ask-42', kind: 'ask', root: 'seed-work-42', text: 'Which drive should I use until the new one arrives?' })
+      await pass()
+      const oldReplies = async () => {
+        await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000041', root: 'seed-work-41', re: 'seed-ask-41', text: 'Restored. Check the counts next.' })
+        await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000042', root: 'seed-work-42', re: 'seed-ask-42', text: 'Use the old drive for now.' })
+      }
       if (bridge) {
         // A message from before the bridge was on: first enable starts after every post on the board,
-        // so the bridge never sends it. The write and the reset run as one task in the pass queue, so
-        // no bridge run reads the channel between them.
+        // so the bridge never sends it. The writes and the reset run as one task in the pass queue, so
+        // no bridge run reads the channel between them; the new state's `since` is after the old replies.
         const early = passes.then(async () => {
           await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000004', text: 'Draft the release notes for 0.3.', repo: 'example/devchat' })
+          await oldReplies()
           await rm(bridgeStateFile, { force: true })
         })
         passes = early.catch(() => {})
         await early
         await pass()
+      } else {
+        await oldReplies()
       }
       const agent = { v: 1, by: 'laptop-claude' } as const
       if (bridge) {
@@ -418,6 +439,9 @@ export async function startUiHost({
         { ...agent, rid: 'seed-todo-1', kind: 'todo', channel: 'todos', text: 'Rotate the backup drive before Friday.' },
         { ...agent, rid: 'seed-todo-2', kind: 'todo', channel: 'todos', text: 'Write the release notes for 0.2.', repo: 'example/devchat', machine: 'laptop' },
         { ...agent, rid: 'seed-todo-4', kind: 'todo', channel: 'todos', text: 'Review the board backup checklist.', repo: 'example/devchat', machine: 'laptop', harness: 'claude' },
+        // A long todo, which its row cuts at three lines.
+        { ...agent, by: 'desktop-claude', rid: 'seed-todo-5', kind: 'todo', channel: 'todos', repo: 'example/devchat', machine: 'desktop', harness: 'claude',
+          text: 'Move the 7 old board exports off the laptop\'s data drive, with their checksums: ~/exports/2026-10/{board,sys}.tar.zst, ~/exports/2026-11/{board,sys}.tar.zst, ~/exports/archive/board-before-restore-20261012.tar.zst, ~/exports/push.json, ~/exports/out.jsonl, ~/exports/inbox.jsonl, ~/exports/sched.jsonl. Check that no nightly snapshot kept a copy of them, on the laptop or on the old drive, and move those too, keeping the folder layout and the file dates. Then update the export log.' },
         { ...agent, rid: 'seed-todo-3', kind: 'todo', channel: 'todos', text: 'Renew the tailnet certificate.' },
         { ...agent, rid: 'seed-done-3', kind: 'done', root: 'seed-todo-3', text: '' },
         { ...agent, by: 'desktop-claude', rid: 'seed-work-1', kind: 'work', channel: 'work', text: 'devchat: build the web UI', repo: 'example/devchat',
@@ -471,6 +495,8 @@ export async function startUiHost({
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000014', root: 'seed-work-4', re: 'seed-ask-5', text: 'Into a fresh board, please.' })
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000015', root: 'seed-work-6', re: 'seed-ask-6', text: 'Yes, keep it for a month.' })
       await writer.writeUser({ kind: 'react', rid: 'ui-00000000-0000-4000-8000-000000000003', root: message, re: 'seed-ask-4', react: 'up' })
+      // The user sends the old reply again: this one goes to the thread through the machine map.
+      await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000043', root: 'seed-work-41', text: 'Sending it again: check the counts next.' })
       if (bridge) {
         const order = 'ui-00000000-0000-4000-8000-000000000005'
         await writer.writeUser({ kind: 'msg', rid: order, repo: 'example/devchat',

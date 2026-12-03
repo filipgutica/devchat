@@ -28,7 +28,7 @@ export function dayLabel(iso: string) {
   return sameDay(date, new Date()) ? 'Today' : sameDay(date, yesterday()) ? 'Yesterday' : dayFormat.format(date)
 }
 
-/** The name a post shows: its profile, `by`, or "You" for the user's own. */
+/** The name an avatar's initials come from: the profile, `by`, or "You" for the user's own. */
 export const authorName = (by: string) => (by === 'user' ? 'You' : by)
 export const isAgent = (by: string) => by !== 'user'
 export const byOf = (message: Message) => message.labels.by ?? 'unknown'
@@ -74,6 +74,18 @@ export const threadName = ({ thread, title }: { thread: string; title?: string |
   title ?? `thread ${Array.from(thread).slice(0, 8).join('')}`
 
 /**
+ * The name a post shows: "You" for the user's own; an agent's `<machine>-<harness>` profile as its
+ * origin reads, "laptop · Claude Code", split at the last hyphen so a machine name may hold hyphens;
+ * any other profile, such as `coordinator`, as it is.
+ */
+export function readableName(by: string) {
+  if (by === 'user') return 'You'
+  const cut = by.lastIndexOf('-')
+  const harness = by.slice(cut + 1)
+  return cut > 0 && isHarness(harness) ? `${by.slice(0, cut)} · ${harnessNames[harness]}` : by
+}
+
+/**
  * Where a todo or work item came from, from its root's labels (contract 4): the machine, the
  * harness's name, and the T3 thread's name (`threadName`), each part only
  * when the root has it. A root with none of the parts reads "Origin not recorded". The user's own
@@ -90,5 +102,16 @@ export function originLine({ by, machine, harness, thread, title }: Record<strin
 
 /** Whether a root is a todo or a work item, the roots that show their origin. */
 export const showsOrigin = (message: Message) => message.channel === 'todos' || message.channel === 'work'
+
+/**
+ * Who a post reads as written by. A todo or work root reads as its origin (`originLine`), so its
+ * machine, harness, and thread name the author; a root from before origins were recorded, with no
+ * `machine`, reads as its profile instead. Any other post reads as `readableName`.
+ */
+export function postAuthor(message: Message) {
+  const by = message.labels.by ?? 'unknown'
+  const origin = message.re === null && showsOrigin(message) && (by === 'user' || message.labels.machine !== undefined)
+  return origin ? originLine(message.labels) : readableName(by)
+}
 
 export const replyCount = (count: number) => (count === 0 ? 'Open thread' : count === 1 ? '1 reply' : `${count} replies`)

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Message, ThreadSummary } from './api.ts'
 import { Delivery } from './delivery.tsx'
-import { authorName, byOf, channelName, originLine, replyCount, showsOrigin, title, when } from './format.ts'
+import { byOf, channelName, originLine, postAuthor, readableName, replyCount, showsOrigin, title, when } from './format.ts'
 import { MessageMarkdown } from './markdown.tsx'
 import { MessageRow, type RowStatus, type StreamItem } from './message.tsx'
 
@@ -43,16 +43,18 @@ export function threadItem({ summary, mode, repos, href, current, actions }: Thr
   const linkText = shown === root ? replyCount(replies) : title(root.text)
   return {
     key: root.id,
-    by: byOf(shown),
+    // Grouped by the name shown: two roots by one profile from different threads each keep their header.
+    by: postAuthor(shown),
     at: shown.createdAt,
     status,
     row: (cont) => (
-      <MessageRow key={root.id} by={byOf(shown)} at={shown.createdAt} cont={cont} current={current} status={status}>
+      <MessageRow key={root.id} by={byOf(shown)} name={postAuthor(shown)} at={shown.createdAt} cont={cont} current={current} status={status}>
         <MessageMarkdown text={shown.text} />
         <p className="msg-links">
           {!actions && <a href={href}>{linkText}</a>}
           {mode === 'messages' ? <Delivery message={root} /> : <span>{channelName(root.labels.repo, repos)}</span>}
-          {showsOrigin(root) && <span>{originLine(root.labels)}</span>}
+          {/* A root's origin is its author; a reply shown for its thread names the root's origin here. */}
+          {shown !== root && showsOrigin(root) && <span>{originLine(root.labels)}</span>}
           {root.labels.ask === 'answered' && !resolvedBy && <span>Waiting for the agent</span>}
           {resolvedBy && (
             <span>{resolvedBy.labels.kind === 'done' ? 'Resolved' : 'Dropped'} <time dateTime={resolvedBy.createdAt}>{when(resolvedBy.createdAt)}</time></span>
@@ -67,19 +69,19 @@ export function threadItem({ summary, mode, repos, href, current, actions }: Thr
 /** Oldest first, as a conversation reads. */
 export const byTime = (a: StreamItem, b: StreamItem) => a.at.localeCompare(b.at)
 
-/** A channel list item opens its thread; its full text stays in the link even when it truncates. */
+/** A channel list item opens its thread; its full text stays in the link even when it is cut at three lines. */
 export function ChannelRow({ summary, href, current }: Pick<ThreadItemOptions, 'summary' | 'href' | 'current'>) {
   const { message: root, last } = summary
   const status = rootStatus(summary)
   const resolvedBy = resolution(last)
   const at = resolvedBy?.createdAt ?? root.createdAt
   const label = status?.kind === 'blocked' ? 'Blocked on you'
-    : status ? `${status.kind === 'resolved' ? 'Resolved' : 'Dropped'}${status.by ? ` by ${authorName(status.by)}` : ''}`
+    : status ? `${status.kind === 'resolved' ? 'Resolved' : 'Dropped'}${status.by ? ` by ${readableName(status.by)}` : ''}`
     : root.labels.ask === 'answered' ? 'Waiting for the agent' : ''
   return (
     <li aria-current={current ? 'true' : undefined}>
       {root.channel === 'todos' && status?.kind !== 'resolved' && status?.kind !== 'dropped' && <span className="row-check" aria-hidden="true" />}
-      <a className="row-text" href={href}>{root.text}</a>
+      <a className="row-text wrap" href={href}>{root.text}</a>
       {/* A second, muted line under the text; the link's name stays the item's text alone. */}
       <span className="row-origin">{originLine(root.labels)}</span>
       <span className="row-meta">{label && <><span>{label}</span><span className="row-time-sep"> · </span></>}<time dateTime={at}>{when(at)}</time></span>
