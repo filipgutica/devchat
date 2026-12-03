@@ -1093,7 +1093,9 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   t.after(() => rm(dir, { recursive: true, force: true }))
   const settings = { allowlist: ['example'], machines: { laptop: 'env-laptop' }, t3: { origin: stub.origin, access: 'auto' as const } }
   const writer = createStateWriter({ settings, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
-  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => handle })
+  // How often the connection, its bridge and origin fill, opened the board.
+  let opened = 0
+  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => (opened += 1, handle) })
   assert.ok(connection)
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: connection, every: 60_000 })
   t.after(() => loop.stop())
@@ -1132,9 +1134,12 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   for (const rid of [ui(1), ui(2)]) assert.equal((await handle.posted(`app:${rid}`)).labels.fwd, undefined, `${rid} carries no fwd`)
   await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
   await assert.rejects(stat(join(dir, 'coordinator-state.json')), { code: 'ENOENT' })
-  // Send again and Stop trying are refused, and no delivery has a state.
+  // Send again and Stop trying are refused, and no delivery has a state or a resend, with no board read.
+  const before = opened
   assert.equal(await connection.bridge.resend(ui(1), ui(3)), 'refused')
   assert.equal(await connection.bridge.stop(ui(1), ui(4)), 'refused')
   assert.deepEqual(await connection.bridge.deliveries([ui(1), ui(2)]), {})
+  assert.deepEqual(await connection.bridge.resends(), {})
+  assert.equal(opened, before, 'the bridge opened no board')
   await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
 })

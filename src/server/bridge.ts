@@ -130,7 +130,7 @@ type BridgeOptions = {
    * The coordinator thread for a date, started when the day has none (§13, bridge step 2). S2.2
    * starts it with the brief; a failed start is a `T3Error`. Without it the bridge delivers nothing
    * (hub plan §3.6: the coordinator is off): a run checks the connection's state and stops, before
-   * it reads or writes its state file or the board, and Send again and Stop trying are refused, and no delivery has a state.
+   * it reads or writes its state file or the board, and Send again and Stop trying are refused, and no delivery has a state or a resend.
    */
   coordinatorThread?: (date: string) => Promise<string>
   /**
@@ -674,6 +674,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /** How many Send again requests the bridge has sent per delivery still held, under the current epoch. */
   async function resends() {
+    if (!coordinatorThread) return {}
     const state = await currentState(createBoardPort(openBoard()))
     return Object.fromEntries(Object.entries(state?.attempts ?? {}).filter(([, attempt]) => attempt.resends > 0).map(([id, attempt]) => [id, attempt.resends]))
   }
