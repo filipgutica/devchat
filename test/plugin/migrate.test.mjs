@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { migrationBundle } from '../../src/shared/layout.ts'
 import { migratedRid } from '../../plugin/skills/devchat/scripts/devchat-guide.mjs'
 import {
-  bundleProblem, itemsOf, planHash, planProblem, readFieldGuideStore, resolvePlan, sourceListDigest,
+  bundleProblem, fieldGuidePlugins, itemsOf, planHash, planProblem, readFieldGuideStore, receiptPartsOf, resolvePlan, sourceListDigest,
 } from '../../plugin/skills/devchat/scripts/devchat-migrate.mjs'
 import { storeCaptures, storeTriggers } from './field-guide/cases.mjs'
 import { guardReason } from '../../plugin/skills/devchat/scripts/devchat.mjs'
@@ -628,4 +628,35 @@ test('M3 round 1, Should 7: a store root that is a link, not a directory, or unr
   const partial = writeStore(join(root, 'fg-root-partial'), [shared('Keep memory.md beside the rest.')])
   rmSync(join(partial, 'memory.md'))
   assert.deepEqual(readFieldGuideStore(partial), { problem: `the Field Guide store ${partial} is incomplete: it holds ${existsSync(join(partial, 'memory.json')) ? 'memory.json' : 'annotations.json'} but no memory.md` })
+})
+
+test('M3 round 1, Must 3 (Neon M3): the harness check takes only entries of the harness\'s own shape, so it never passes on a guess, and names a project setting that turns Field Guide on', () => {
+  const entry = { id: 'field-guide@filip-stack', scope: 'user', enabled: false, projectEnabled: false }
+  assert.deepEqual(fieldGuidePlugins({ harness: 'claude', answer: [entry] }), { enabled: [], disabled: [{ id: 'field-guide@filip-stack', scope: 'user', installed: false, project: false }] })
+  // Any entry, Field Guide's or not, without a string id and a boolean enabled refuses the whole answer.
+  for (const bad of [{ ...entry, enabled: 'false' }, { ...entry, enabled: undefined }, { ...entry, id: 7 }, { ...entry, projectEnabled: 'yes' }, { scope: 'user', enabled: true }]) {
+    assert.equal(fieldGuidePlugins({ harness: 'claude', answer: [{ id: 'devchat@devchat', enabled: true }, bad] }), null, JSON.stringify(bad))
+  }
+  assert.equal(fieldGuidePlugins({ harness: 'codex', answer: { installed: [{ pluginId: 'field-guide@filip-stack', enabled: 'true' }] } }), null)
+  assert.equal(fieldGuidePlugins({ harness: 'codex', answer: { installed: [{ name: 'field-guide', enabled: false }] } }), null)
+  assert.equal(fieldGuidePlugins({ harness: 'codex', answer: { installed: [{ pluginId: 'field-guide@filip-stack', enabled: false, projectEnabled: 'x' }] } })?.disabled.length, 1, 'projectEnabled is Claude Code\'s')
+  // Off at its install scope, on in this project's settings: on, and the project scope is named.
+  assert.deepEqual(fieldGuidePlugins({ harness: 'claude', answer: [{ ...entry, projectEnabled: true }] }).enabled, [{ id: 'field-guide@filip-stack', scope: 'user', installed: false, project: true }])
+})
+
+test('M3 round 1 (Sol Must 2): receiptPartsOf rebuilds guide.json\'s example receipt from its parts, and refuses parts that do not rebuild its digests', () => {
+  const { example } = fixture('guide.json').migration.receipt.parts
+  const labels = { plan: 'a'.repeat(64), digest: example.digest, records: example.recordsDigest }
+  const by = (part, text, line) => ({ text, labels: { part, ...(line ? { line: String(line) } : {}) } })
+  const replies = [...example.records.map((text, index) => by('record', text, index + 1)).reverse(), ...example.sources.map((text) => by('source', text))]
+  const parts = receiptPartsOf({ labels, replies })
+  assert.deepEqual([...parts.sources], example.sources)
+  assert.deepEqual(parts.lines.map(({ channel, rid, state, sources }) => `${channel} ${rid} ${state} ${sources.join(' ')}`), example.records)
+  assert.equal(receiptPartsOf({ labels, replies: replies.slice(1) }).problem, 'is complete, but its parts do not rebuild its digests', 'a missing line')
+  assert.equal(receiptPartsOf({ labels, replies: replies.filter(({ labels: { part } }) => part === 'record') }).problem, 'is complete, but its parts do not rebuild its digests', 'missing sources')
+  assert.equal(receiptPartsOf({ labels, replies: [...replies, by('record', example.records[0], 1)] }).problem, 'holds parts that are not one source ID or one numbered records line each')
+  assert.equal(receiptPartsOf({ labels: { ...labels, records: undefined }, replies }).problem, 'is complete, but its parts do not rebuild its digests', 'a receipt without its records digest')
+  // A records file bound without its final newline rebuilds too.
+  const unterminated = sha256(example.records.join('\n'))
+  assert.equal(receiptPartsOf({ labels: { ...labels, records: unterminated }, replies }).problem, undefined)
 })

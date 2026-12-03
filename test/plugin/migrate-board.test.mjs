@@ -1325,6 +1325,14 @@ test('M3 rule 1: migrate local refuses while a field-guide plugin is on in Claud
   assert.match(failing.stderr, /claude plugin list --json exited 2/u)
   const shape = await migrateLocal(host, { guideRoot: store, harness: { claude: { plugins: [] } } })
   assert.match(shape.stderr, /claude plugin list --json printed JSON of another shape/u)
+  // An entry without a boolean enabled is another shape too: the check never takes it as off.
+  const loose = await migrateLocal(host, { guideRoot: store, harness: { claude: [{ id: 'field-guide@filip-stack', scope: 'user' }], codex: codexList(false) } })
+  assert.match(loose.stderr, /claude plugin list --json printed JSON of another shape/u)
+  // Off at its user scope, on in this project's settings: the line names the project scope.
+  const project = await migrateLocal(host, { guideRoot: store, harness: { claude: [{ id: 'field-guide@filip-stack', scope: 'user', enabled: false, projectEnabled: true }], codex: codexList(false) } })
+  assert.match(project.stderr, /^ {2}claude plugin disable field-guide@filip-stack --scope project {3}\(this project's settings turn it on, whatever its user scope says\)$/mu)
+  assert.doesNotMatch(project.stderr, /--scope user/u)
+  for (const result of [loose, project]) assert.equal(result.status, 1)
   for (const result of [noJson, failing, shape]) assert.equal(result.status, 1)
   assert.equal(flagOf(host), null, 'no refusal writes the flag')
   assert.equal(existsSync(stateFile(host, 'switch-store.json')), false)
@@ -1678,7 +1686,7 @@ test('M10a: a sync that stops after the local moves writes neither switch-store.
   assert.ok(existsSync(stateFile(host, 'switch-store.json')))
 })
 
-test('M11: a listed term in a held Field Guide record and in a lane todo queued before it was listed is absent from every request, line, bundle, and the real devchat-host export after the migration and a sync', async () => {
+test('M11: a listed term in a held Field Guide record, in an off-allowlist record\'s repo, and in a lane todo queued before it was listed is absent from every request, line, bundle, and the real devchat-host export after the migration and a sync', async () => {
   const outputs = []
   const keep = async (pending) => {
     const result = await pending
@@ -1710,7 +1718,9 @@ test('M11: a listed term in a held Field Guide record and in a lane todo queued 
   writeFileSync(work.terms, `zzotherterm\n${term}\n`, { mode: 0o600 })
   const listedAt = proxy.requests.length
 
-  const workStore = writeStore(join(work.home, 'fg'), [clean, held])
+  // A project record of a repo off the allowlist whose name holds the term: no read may name its channel.
+  const offList = tools(`Other-Owner/${term}-notes`, learning('m11 off the allowlist'))
+  const workStore = writeStore(join(work.home, 'fg'), [clean, held, offList])
   await keep(work.run(['migrate', 'collect', '--guide-root', workStore, '--index', join(host.migrateDir, 'bundle-host-m11.json')]))
   mkdirSync(join(host.migrateDir, 'bundles'), { recursive: true })
   for (const [who, name] of [[host, 'host-m11'], [work, 'work-m11']]) writeFileSync(join(host.migrateDir, 'bundles', `${name}.json`), readFileSync(join(who.migrateDir, `bundle-${name}.json`)))
@@ -1719,7 +1729,8 @@ test('M11: a listed term in a held Field Guide record and in a lane todo queued 
   const hash = /^plan ([0-9a-f]{64})$/mu.exec(await keep(host.run(['migrate', 'plan', '--from', join(host.home, 'plan.json')])))[1]
   await keep(apply(host, hash))
   const local = await keep(migrateLocal(work, { guideRoot: workStore }))
-  assert.match(local, /^moved 1 record\(s\) to local\/guide\/, 0 already there$/mu, 'the held record stays on the work machine, in local/guide/')
+  assert.match(local, /^moved 2 record\(s\) to local\/guide\/, 0 already there$/mu, 'the held record and the off-allowlist one stay on the work machine, in local/guide/')
+  assert.deepEqual(proxy.requests.filter(({ path }) => path.toLowerCase().includes(term)).map(({ path }) => path), [], 'no request URL names the off-allowlist channel')
   await keep(work.run(['sync']))
   assert.ok(readdirSync(join(work.home, 'state', 'devchat', 'local')).some((name) => name.startsWith('todo-')), 'the flush kept the lane todo on this machine')
 
