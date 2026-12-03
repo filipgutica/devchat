@@ -126,7 +126,7 @@ async function startStub(t: TestContext) {
         const selection = args.modelSelection as { instanceId: string; model: string }
         assert.ok(selection.instanceId && selection.model, 'modelSelection names an instance and a model')
         stub.launchArgs.push(args)
-        const launched = await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target })
+        const launched = await fake.port.launch({ title: String(args.title), projectId: String(args.projectId), model: `${selection.instanceId}/${selection.model}`, message: String(args.message), clientRequestId: String(args.clientRequestId), ...target, ...(args.runtimeMode === 'full-access' ? { runtimeMode: 'full-access' as const } : {}) })
         // T3's launch answer (P4): `runId` and `status` may be null.
         return { threadId: launched.threadId, link: 't3://thread', projectId: args.projectId, modelSelection: selection, runId: stub.launchRunNull ? null : launched.runId ?? null, status: stub.launchRunNull ? null : launched.status ?? null }
       }
@@ -422,7 +422,7 @@ test('environmentId goes to T3 on launch, send, and read, and only when given; a
   assert.deepEqual(stub.log.filter(({ tool }) => tool === t3Tools.projects).map(({ environmentId }) => environmentId), ['env-laptop', 'env-laptop', undefined])
 })
 
-test('A launch answers its thread, run, and status, null ones left out, and asks T3 for no workspace strategy, so the thread starts at the project\'s checkout', async (t) => {
+test('A launch answers its thread, run, and status, null ones left out, and asks T3 for no workspace strategy, so the thread starts at the project\'s checkout; a runtime mode goes only when asked for', async (t) => {
   const { stub, client } = await startClient(t)
   await client.connect('AUTO-FIRST0000001')
   const first = await client.launch({ title: 'Fix the test', projectId: 'p', model: 'codex/gpt-6.2-sol', message: 'm', clientRequestId: 'a' })
@@ -430,10 +430,15 @@ test('A launch answers its thread, run, and status, null ones left out, and asks
   stub.launchRunNull = true
   const second = await client.launch({ title: 'Again', projectId: 'p', model: 'claudeAgent/claude-opus-5-5', message: 'm', clientRequestId: 'b' })
   assert.deepEqual(second, { threadId: second.threadId })
+  // Only a launch that asks for a runtime mode, as the hub proof's on a sandboxed machine, sends one.
+  await client.launch({ title: 'Doctor', projectId: 'p', model: 'claudeAgent/claude-opus-5-5', message: 'm', clientRequestId: 'c', runtimeMode: 'full-access' })
   assert.deepEqual(stub.launchArgs.map((args) => Object.keys(args).sort()), [
     ['clientRequestId', 'message', 'modelSelection', 'projectId', 'title'], ['clientRequestId', 'message', 'modelSelection', 'projectId', 'title'],
+    ['clientRequestId', 'message', 'modelSelection', 'projectId', 'runtimeMode', 'title'],
   ])
   assert.deepEqual(stub.launchArgs[1]?.modelSelection, { instanceId: 'claudeAgent', model: 'claude-opus-5-5' })
+  assert.equal(stub.launchArgs[2]?.runtimeMode, 'full-access')
+  assert.deepEqual(stub.fake.launched.map(({ runtimeMode }) => runtimeMode), [undefined, undefined, 'full-access'])
 })
 
 test('A send answers its run and status, and a read each item\'s run and the newest runs up to runLimit; a peer that leaves them out still parses', async (t) => {
