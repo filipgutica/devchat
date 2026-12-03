@@ -2580,6 +2580,11 @@ test.describe('with T3 connected', () => {
         'desktop · Codex · Docs preview deploys for pull requests',
         // The client said T3 Code; T3 runs the thread under Claude, and T3 wins.
         'laptop · Claude Code · Restore the board from a backup',
+        // The items whose answers the bridge watches.
+        'desktop · Codex · Check how long a board restore takes',
+        'desktop · Codex · Upgrade the board to Board 0.57',
+        'desktop · Codex · Fix the flaky push test',
+        'desktop · Codex · Trim the export size',
       ])
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     }
@@ -2615,6 +2620,26 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await page.reload()
     await expect(answer('And label it.')).toHaveText('Sending to Rotate the nightly backup on server…')
     await expect(answer('Yes, keep it for a month.')).toHaveText('Waiting: server is offline')
+  })
+
+  test('Once delivered, an answer says what came of the thread\'s turn: waiting for it, answered with the mirrored final message, ended, or no answer yet', async ({ page, host }) => {
+    await host.seed()
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-21')
+      await expect(answer('Yes, both drives.')).toHaveText('Delivered · no answer yet')
+      await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-22')
+      await expect(answer('After the release.')).toHaveText('Delivered · waiting for the thread\'s turn')
+      await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-24')
+      await expect(answer('Keep them, but compress.')).toHaveText('Delivered · the thread\'s turn ended without an answer')
+      await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-23')
+      await expect(answer('Yes, wait for it.')).toHaveText('Answered')
+      await expect(answer('Yes, wait for it.').locator('.icon')).toHaveCount(1)
+      // The turn's final message, which the app wrote as the thread's note.
+      await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg').last()).toContainText('The push test now waits for the subscription write')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    }
   })
 })
 
