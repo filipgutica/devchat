@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, type DeliveryState } from '../shared/delivery.ts'
 import { boardMarker, channels, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
+import { guardReason } from './guard.ts'
 import { T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
 import { channelPages, findOwn, readWholeThread, setLabelsUnlessDeleted, withDigest } from './writer.ts'
 
@@ -142,21 +143,25 @@ const summaryEnvelope = (id: string, key: string) => [
 
 /**
  * The envelope for a delivery to the root's own thread (hub plan §3.2): line 1, the user's whole
- * text, the question it answers (the post its `re` names, else the root), cut at 2,000 characters,
- * how to answer with the CLI the plugin skill teaches, and last the attempt line. Only line 1 and the
- * last line are contract; the board text in it was guarded when it was written.
+ * text, the question it answers as context (the post its `re` names, else the root), cut at 2,000
+ * characters, how to answer with the CLI the plugin skill teaches, and last the attempt line. Only
+ * line 1 and the last line are contract. The user's text passed the server guard when the UI route
+ * wrote it; an agent's question never did, so the guard checks it here, whole and as quoted, and a
+ * refused one is left out for a fixed line.
  */
 export function originEnvelope({ id, key, message, root, replies }: { id: string; key: string; message: MessageView; root: MessageView; replies: MessageView[] }) {
   const re = message.labels.re
   const question = (re === undefined ? undefined : replies.find((reply) => reply.labels.rid === re)) ?? root
+  const quoted = question.text.length > quoteLimit ? `${question.text.slice(0, quoteLimit)}…` : question.text
+  const guarded = guardReason(question.text) !== null || guardReason(quoted) !== null
   const item = root.labels.rid ?? ''
   return [
     envelopeLine(id),
     'The user answered in devchat:',
     message.text,
     '',
-    'It answers:',
-    question.text.length > quoteLimit ? `${question.text.slice(0, quoteLimit)}…` : question.text,
+    'For context, the question it answers:',
+    guarded ? 'The question is held by devchat\'s guard; read it in devchat.' : quoted,
     '',
     `Answer with devchat work note ${item} --re ${id} "<text>", with --ask only for a new question. Close the item with devchat work done ${item} after that note.`,
     '',

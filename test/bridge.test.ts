@@ -1326,7 +1326,7 @@ for (const coordinator of [false, true]) {
       'Yes, ship it.',
       'With a test.',
       '',
-      'It answers:',
+      'For context, the question it answers:',
       'Question on work-1?',
       '',
       `Answer with devchat work note work-1 --re ${ui(1)} "<text>", with --ask only for a new question. Close the item with devchat work done work-1 after that note.`,
@@ -1351,12 +1351,39 @@ test('The origin envelope cuts the question at 2,000 characters and quotes the r
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
   await host.bridge().run()
   const lines = host.fake.messages('t-1')[0]?.text.split('\n') ?? []
-  assert.equal(lines[lines.indexOf('It answers:') + 1], `${'q'.repeat(2_000)}…`)
+  assert.equal(lines[lines.indexOf('For context, the question it answers:') + 1], `${'q'.repeat(2_000)}…`)
   // An accepted 👍 has no text of its own but its fixed line; a later answer names no open question.
   await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Also this.' })
   await host.bridge().run()
   const second = host.fake.messages('t-1')[1]?.text.split('\n') ?? []
-  assert.equal(second[second.indexOf('It answers:') + 1], 'The root.')
+  assert.equal(second[second.indexOf('For context, the question it answers:') + 1], 'The root.')
+})
+
+test('The origin envelope quotes no question the server guard refuses, whole or cut: a fixed line says to read it in devchat', async (t) => {
+  const host = await startOriginHost(t)
+  // An agent's text reaches the board unguarded; the cut of the second passes whole but not with its `…`.
+  const held = 'Read /home/example/notes.md first?'
+  const cutHeld = `${'q'.repeat(1_995)} a:b? more`
+  await host.submit(
+    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'The root.', repo: 'example/project', machine: 'laptop', thread: 't-1' },
+    { ...agent, rid: 'work-1-ask', kind: 'ask', root: 'work-1', text: held },
+  )
+  assert.equal((await host.posted('work-1-ask')).text, held)
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  await host.bridge().run()
+  await host.submit({ ...agent, rid: 'work-1-ask-2', kind: 'ask', root: 'work-1', text: cutHeld })
+  assert.equal((await host.posted('work-1-ask-2')).text, cutHeld)
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'work-1-ask-2', text: 'Also yes.' })
+  await host.bridge().run()
+  const sent = host.fake.messages('t-1').map(({ text }) => text)
+  assert.equal(sent.length, 2)
+  assert.ok(sent.every((text) => !text.includes('/home/') && !text.includes('a:b?')), 'no guarded text is sent')
+  const quoted = sent.map((text) => {
+    const lines = text.split('\n')
+    return lines[lines.indexOf('For context, the question it answers:') + 1]
+  })
+  const fixed = 'The question is held by devchat\'s guard; read it in devchat.'
+  assert.deepEqual(quoted, [fixed, fixed])
 })
 
 test('Without a coordinator, nothing is delivered for a root without env or thread: a message root, a work item with no thread, one on a machine off the map', async (t) => {
