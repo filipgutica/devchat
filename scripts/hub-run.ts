@@ -45,7 +45,9 @@ export const uiWriteRid = () => `ui-${randomUUID()}`
  * mode-700 directory of this run. Its session is labeled with a per-run tag (`clientName`), and
  * `close` revokes it by that tag alone (`createCleanup`), with the minting session and any unused
  * code, then wipes the directory. `close` is synchronous, runs once, and also runs on SIGINT and
- * SIGTERM, which then end the process with 130 or 143. Nothing here prints a code or a token.
+ * SIGTERM, which then end the process with 130 or 143. A signal while T3 is issuing the token waits
+ * until the issue settles (each request is bounded), so the session T3 makes is there to revoke.
+ * Nothing here prints a code or a token.
  */
 export async function openRunToken({ origin, version, run, stateHome = process.env.XDG_RUNTIME_DIR ?? join(homedir(), '.cache') }: {
   /** T3's loopback origin, `http://127.0.0.1:<port>`. */
@@ -66,10 +68,20 @@ export async function openRunToken({ origin, version, run, stateHome = process.e
   const minting = createCleanup(mintTag)
   const token = createCleanup(tokenTag)
   let closed: string[] | null = null
-  const onSignal = (signal: NodeJS.Signals) => {
-    for (const problem of close()) console.error(`devchat hub: ${problem}`)
-    console.error(`devchat hub: stopped by ${signal}; the run token is revoked`)
+  /**
+   * While T3 is issuing the token, a signal is only noted here; it stops the run once the issue settles.
+   * Held in an object: TS would narrow a `let` the handler assigns to its first value.
+   */
+  const issue: { issuing: boolean; signal: NodeJS.Signals | null } = { issuing: true, signal: null }
+  const stop = (signal: NodeJS.Signals): never => {
+    const problems = close()
+    for (const problem of problems) console.error(`devchat hub: ${problem}`)
+    console.error(`devchat hub: stopped by ${signal}; ${problems.length === 0 ? 'the run token is revoked' : 'the run token\'s cleanup did not finish'}`)
     process.exit(signal === 'SIGINT' ? 130 : 143)
+  }
+  const onSignal = (signal: NodeJS.Signals) => {
+    if (issue.issuing) issue.signal ??= signal
+    else stop(signal)
   }
   function close() {
     if (closed) return closed
@@ -90,10 +102,14 @@ export async function openRunToken({ origin, version, run, stateHome = process.e
     minting.consumed(code.id)
     token.sessionExpected()
   } catch (error) {
+    issue.issuing = false
+    if (issue.signal) stop(issue.signal)
     const problems = close()
     const said = error instanceof T3ConnectFailure ? error.message : 'T3 did not complete the run token\'s approval'
     throw new HubFailure([said, ...problems].join('\n'))
   }
+  issue.issuing = false
+  if (issue.signal) stop(issue.signal)
   const t3: HubT3 = { launch: client.launch, read: client.read, links: client.links, projects: client.projects, archive: client.archive }
   return { t3, dir, close }
 }
@@ -232,6 +248,20 @@ export async function search(serve: Serve, q: string) {
   return threadList.parse(await serve.read(`/api/ui/search?q=${encodeURIComponent(q)}`)).threads.map(({ message }) => message)
 }
 
+const sendWorkProjects = z.object({ projects: z.array(z.object({ projectId: z.string(), title: z.string(), repo: z.string() })) })
+const refusal = z.object({ error: z.string() }).loose()
+
+/**
+ * The projects Send work offers on a machine (`/api/ui/send-work/projects`): the app's own check, so
+ * each is a GitHub repo on the host's allowlist, as Send work offers. Or why none.
+ */
+export async function eligibleProjects(serve: Serve, machine: string) {
+  const { status, json } = await serve.get(`/api/ui/send-work/projects?machine=${encodeURIComponent(machine)}`)
+  if (status !== 200) return { reason: `Send work offers no project there: ${refusal.safeParse(json).data?.error ?? `HTTP ${status}`}` }
+  const { projects } = sendWorkProjects.parse(json)
+  return projects.length === 0 ? { reason: 'no T3 project with a repo devchat can show (P10)' } : { projects }
+}
+
 /** Marks a root done through the UI route, as the user: the write's HTTP status. */
 export async function markDone(serve: Serve, root: string) {
   return (await serve.write({ kind: 'done', rid: uiWriteRid(), root })).status
@@ -307,6 +337,22 @@ export function createLog({ file, quiet = false }: { file?: string; quiet?: bool
   }
 }
 export type Log = ReturnType<typeof createLog>
+
+/**
+ * What the run token's `close` answered, in the step log; exit 1 when its cleanup did not finish. The
+ * exit code is set first, and a line the step log cannot take goes to stderr, so neither hides a problem.
+ */
+export function reportClose(problems: readonly string[], log: Log) {
+  if (problems.length > 0) process.exitCode = 1
+  const lines = problems.length === 0 ? ['run token: revoked, and its directory wiped'] : ['run token: the cleanup did not finish:', ...problems.map((problem) => `  - ${problem}`)]
+  for (const line of lines) {
+    try {
+      log.step(line)
+    } catch {
+      console.error(`devchat hub: ${line}`)
+    }
+  }
+}
 
 function safeJson(text: string): unknown {
   try {

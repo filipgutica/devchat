@@ -84,7 +84,7 @@ export async function recordWrites(hub: Hub, plan: Omit<RecordPlan, 'url' | 'out
   const sentAt = new Date().toISOString()
   const answer = await hub.serve.write({ kind: 'answer', rid: uiWriteRid(), root: plan.reply.root, re: ask?.labels.rid ?? '', text: 'Use B.' })
   assert.equal(answer.status, 201)
-  const launch = await hub.serve.write({ kind: 'launch', rid: uiWriteRid(), machine: plan.launch.machine, project: 'p-devchat', model: launchModel, text: launchText })
+  const launch = await hub.serve.write({ kind: 'launch', rid: uiWriteRid(), machine: plan.launch.machine, project: plan.launch.projectId, model: launchModel, text: launchText })
   assert.equal(launch.status, 201)
   await hub.host.pass()
   const rid = (body: unknown) => (typeof body === 'object' && body !== null && 'rid' in body && typeof body.rid === 'string' ? body.rid : '')

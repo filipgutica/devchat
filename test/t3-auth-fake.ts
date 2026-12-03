@@ -27,8 +27,11 @@ export async function startT3(t: TestContext, { mcpSessions = false, mcp = 'hold
    * it (hub probe P1): the hub scripts revoke theirs by that label. Off, the app's connect makes none.
    */
   mcpSessions?: boolean
-  /** What `/mcp` does: holds each request open with no answer, as a T3 that stopped answering, or answers HTTP 500. */
-  mcp?: 'hold' | 'fail'
+  /**
+   * What `/mcp` does: holds each request open with no answer, as a T3 that stopped answering, answers
+   * HTTP 500, or (`tools`) answers as a T3 with no linked machine and no project, so a hub script runs to its end.
+   */
+  mcp?: 'hold' | 'fail' | 'tools'
 } = {}) {
   const pairings = new Map<string, Pairing>()
   /** Each session's `client`, as `t3 auth session list` gives it: T3 may give none, or one without a label. */
@@ -56,6 +59,8 @@ export async function startT3(t: TestContext, { mcpSessions = false, mcp = 'hold
     /** Each `/mcp` request held open; `mcpCalled` resolves on the first `/mcp` request. */
     held: [] as ServerResponse[],
     mcpCalled,
+    /** Runs before T3 handles each HTTP request, with its path: a test acts while the client waits on T3. */
+    onRequest: null as ((path: string) => Promise<void> | void) | null,
   }
   let n = 0
   /** Each registered MCP client's `client_name`, by its ID. */
@@ -100,6 +105,7 @@ export async function startT3(t: TestContext, { mcpSessions = false, mcp = 'hold
     fake.paths.push(path)
     if (path !== '/fake/cli') fake.events.push(path)
     const text = await body(incoming)
+    await fake.onRequest?.(path)
     if (path === '/fake/cli') return json(response, 200, cli(JSON.parse(text) as string[]))
     if (path === '/.well-known/t3/environment') return json(response, 200, { environmentId: 'env-host', label: 'host' })
     if (path === '/oauth/token') {
@@ -146,6 +152,7 @@ export async function startT3(t: TestContext, { mcpSessions = false, mcp = 'hold
     if (path === '/mcp') {
       markMcpCalled()
       if (mcp === 'fail') return json(response, 500, {})
+      if (mcp === 'tools') return mcpAnswer(response, JSON.parse(text) as { id?: number; method: string; params?: { name?: string } })
       return void fake.held.push(response)
     }
     json(response, 404, {})
@@ -153,6 +160,16 @@ export async function startT3(t: TestContext, { mcpSessions = false, mcp = 'hold
     if (!response.headersSent) response.writeHead(500)
     response.end(String(error))
   }))
+  /** `/mcp` as T3 with no linked machine and no project: `initialize`, its notification, and the two list tools. */
+  function mcpAnswer(response: ServerResponse, { id, method, params }: { id?: number; method: string; params?: { name?: string } }) {
+    if (id === undefined) return void response.writeHead(202).end()
+    if (method === 'initialize') return json(response, 200, { jsonrpc: '2.0', id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 't3', version: '0.1.14' } } }, { 'mcp-session-id': 'session-mcp' })
+    const structured = params?.name === 't3_environment_links' ? { environmentId: 'env-host', links: [] }
+      : params?.name === 't3_project_list' ? { projects: [], nextCursor: null } : null
+    if (structured === null) return json(response, 200, { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: 'unknown tool' }] } })
+    json(response, 200, { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured } })
+  }
+
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => new Promise((done) => {

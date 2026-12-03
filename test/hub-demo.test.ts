@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { launchModel, launchText, questionText, runDemo, todoText, workText, type DemoRecord } from '../scripts/hub-demo.ts'
-import { createLog, readThread } from '../scripts/hub-run.ts'
+import { demoFailed, launchModel, launchText, questionText, runDemo, todoText, workText, type DemoRecord } from '../scripts/hub-demo.ts'
+import { createLog, HubFailure, readThread, type Serve } from '../scripts/hub-run.ts'
 import { recordWrites, startHub } from './hub-fixture.ts'
 
 test('The demo seeds each machine it can, reports the others with the reason, records, marks every item done through the UI, and archives its threads', async (t) => {
@@ -14,7 +14,7 @@ test('The demo seeds each machine it can, reports the others with the reason, re
     async record(plan) {
       assert.deepEqual(plan.todos, [{ machine: 'desktop', repo: 'example/devchat', text: todoText('desktop') }])
       assert.deepEqual(plan.reply, { machine: 'desktop', repo: 'example/devchat', root: 'demo-work-1', text: questionText })
-      assert.deepEqual(plan.launch, { machine: 'desktop', repo: 'example/devchat', model: launchModel, text: launchText })
+      assert.deepEqual(plan.launch, { machine: 'desktop', repo: 'example/devchat', projectId: 'p-devchat', model: launchModel, text: launchText })
       return recordWrites(hub, plan)
     },
   })
@@ -50,6 +50,7 @@ test('The demo seeds each machine it can, reports the others with the reason, re
     { threadId: demo.launch?.threadId, environmentId: 'env-desktop' },
   ])
   assert.deepEqual(demo.cleanup?.problems, [])
+  assert.equal(demoFailed(demo), false)
 })
 
 test('A machine whose items never reach the board is not seeded once the wait runs out, which names what is missing; the run goes on', async (t) => {
@@ -82,4 +83,24 @@ test('A recording that fails, and a machine that made only its todo, still leave
   assert.deepEqual(demo.cleanup?.done, ['demo-todo-1'])
   assert.equal((await readThread(hub.serve, 'demo-todo-1')).root.labels.status, 'done')
   assert.deepEqual(hub.archived, [{ threadId: desktop?.thread?.threadId, environmentId: 'env-desktop' }])
+  // The failed recording fails the run: `pnpm demo:hub` exits 1.
+  assert.equal(demoFailed(demo), true)
+})
+
+test('A read that throws part way through seeding still marks done what the run made and archives the threads it started', async (t) => {
+  const hub = await startHub(t)
+  const log = createLog({ quiet: true })
+  // desktop is seeded first; then the app stops answering, at laptop's project list.
+  const serve: Serve = {
+    ...hub.serve,
+    get: (path) => (path.includes('machine=laptop') ? Promise.reject(new HubFailure('GET /api/ui/send-work/projects through the app did not answer')) : hub.serve.get(path)),
+  }
+  await assert.rejects(runDemo({ t3: hub.t3, serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: null, seedTimeoutMs: 10_000, pollMs: 50 }),
+    { message: 'GET /api/ui/send-work/projects through the app did not answer' })
+  const desktopThread = hub.fake.launched.find(({ title }) => title === 'hub demo desktop')?.threadId
+  assert.ok(desktopThread)
+  assert.deepEqual(hub.archived, [{ threadId: desktopThread, environmentId: 'env-desktop' }])
+  for (const rid of ['demo-todo-1', 'demo-work-1']) assert.equal((await readThread(hub.serve, rid)).root.labels.status, 'done', rid)
+  const saved = JSON.parse(await readFile(join(hub.out, 'hub-demo.json'), 'utf8')) as DemoRecord
+  assert.deepEqual(saved.cleanup, { done: ['demo-todo-1', 'demo-work-1'], archived: [desktopThread], problems: [] })
 })

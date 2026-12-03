@@ -116,12 +116,22 @@ test('A mint T3 refuses leaves no session, no code, and no directory, and says s
 })
 
 /**
- * A script run as the host user would, against the fake T3: its own `/devchat.json` stands in for the
- * app through `--url`, and `--machine` gives the map. `stateHome` is where the run's directory goes.
+ * A script run as the host user would, against the fake T3: a fake app stands in for devchat through
+ * `--url` (its `/devchat.json`, and empty UI reads), and `--machine` gives the map. `stateHome` is
+ * where the run's directory goes; `onSpawn` gets the child and the output directory.
  */
-async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake: Awaited<ReturnType<typeof startT3>>, onSpawn?: (child: ReturnType<typeof spawn>) => void) {
-  const app = createServer((_request, response) => void response.writeHead(200, { 'content-type': 'application/json' })
-    .end(JSON.stringify({ version: '1.22.0', contract: 4, mcp: 1, t3: { state: 'connected', origin: fake.origin } })))
+async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake: Awaited<ReturnType<typeof startT3>>, onSpawn?: (child: ReturnType<typeof spawn>, out: string) => void) {
+  const reads: Record<string, unknown> = {
+    '/devchat.json': { version: '1.22.0', contract: 4, mcp: 1, t3: { state: 'connected', origin: fake.origin } },
+    '/api/ui/send-work/projects': { projects: [] },
+    '/api/ui/threads': { threads: [] },
+    '/api/ui/search': { threads: [] },
+    '/api/ui/needs-you': { open: [] },
+  }
+  const app = createServer((request, response) => {
+    const read = reads[new URL(request.url ?? '/', 'http://app.invalid').pathname]
+    response.writeHead(read === undefined ? 404 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(read ?? {}))
+  })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   t.after(() => app.close())
@@ -129,17 +139,17 @@ async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake:
   const stateHome = await tempDir(t, 'devchat-hub-state-')
   const out = await tempDir(t, 'devchat-hub-out-')
   const url = `http://127.0.0.1:${(app.address() as AddressInfo).port}`
-  const child = spawn(process.execPath, [`scripts/${script}.ts`, '--url', url, '--machine', 'laptop=env-laptop', '--out', out, ...(script === 'hub-demo' ? ['--no-record'] : [])], {
+  const child = spawn(process.execPath, [`scripts/${script}.ts`, '--url', url, '--machine', 'laptop=env-laptop', '--out', out, ...(script === 'hub-demo' ? ['--no-record'] : ['--version', '1.22.0'])], {
     cwd: repoRoot, env: { PATH: `${bin}:${dirname(process.execPath)}`, FAKE_T3_URL: fake.origin, HOME: bin, XDG_RUNTIME_DIR: stateHome },
   })
   let stdout = ''
   let stderr = ''
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
-  onSpawn?.(child)
+  onSpawn?.(child, out)
   const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null]
   const written = await Promise.all((await readdir(out)).map(async (name) => `${name}:\n${await readFile(join(out, name), 'utf8')}`))
-  return { code, signal, stdout, stderr, files: written.join('\n'), stateHome }
+  return { code, signal, stdout, stderr, files: written.join('\n'), names: await readdir(out), stateHome }
 }
 
 test('A run that fails after the mint revokes its token and wipes its directory, and prints no credential', async (t) => {
@@ -166,6 +176,72 @@ test('Ctrl+C in the middle of a run revokes its token and wipes its directory be
   assert.deepEqual([...fake.pairings.keys()], [])
   assert.deepEqual(await readdir(result.stateHome), [])
   assertNoSecret(fake, { stdout: `${result.stdout}${result.files}`, stderr: result.stderr })
+})
+
+for (const script of ['hub-demo', 'hub-proof'] as const) {
+  test(`${script}: a step log that cannot be written once the token is minted still revokes the token and wipes its directory`, { skip: process.getuid?.() === 0 && 'root writes a read-only file' }, async (t) => {
+    const fake = await startT3(t, { mcpSessions: true })
+    fake.sessions.set('session-app', { label: 'devchat' })
+    let log = ''
+    // The token's approval is the last step of the mint: from here on, the step log refuses writes.
+    fake.onRequest = async (path) => {
+      if (path === '/oauth/mcp/token') await chmod(log, 0o444)
+    }
+    const result = await runScript(t, script, fake, (_child, out) => { log = join(out, script === 'hub-demo' ? 'steps.log' : 'proof-steps.log') })
+    assert.equal(result.code, 1, result.stderr)
+    assert.match(result.stderr, /EACCES/)
+    assert.deepEqual([...fake.sessions.keys()], ['session-app'])
+    assert.deepEqual([...fake.pairings.keys()], [])
+    assert.deepEqual(await readdir(result.stateHome), [])
+    assertNoSecret(fake, { stdout: `${result.stdout}${result.files}`, stderr: result.stderr })
+  })
+}
+
+test('Ctrl+C while T3 is still issuing the token waits for the issue to settle, then revokes the session T3 made', async (t) => {
+  const fake = await startT3(t, { mcpSessions: true })
+  fake.sessions.set('session-app', { label: 'devchat' })
+  let child: ReturnType<typeof spawn> | undefined
+  // The signal comes while T3 holds the token request; T3 then finishes issuing, as it would.
+  fake.onRequest = async (path) => {
+    if (path !== '/oauth/mcp/token') return
+    child?.kill('SIGINT')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  const result = await runScript(t, 'hub-proof', fake, (spawned) => { child = spawned })
+  assert.equal(result.code, 130, result.stderr)
+  assert.equal(result.stderr, 'devchat hub: stopped by SIGINT; the run token is revoked\n')
+  assert.deepEqual([...fake.sessions.keys()], ['session-app'])
+  assert.deepEqual([...fake.pairings.keys()], [])
+  assert.deepEqual(await readdir(result.stateHome), [])
+  assertNoSecret(fake, { stdout: `${result.stdout}${result.files}`, stderr: result.stderr })
+})
+
+test('Ctrl+C whose revoke T3 refuses says the cleanup did not finish, never that the token is revoked', async (t) => {
+  const fake = await startT3(t, { mcpSessions: true })
+  fake.sessions.set('session-app', { label: 'devchat' })
+  const result = await runScript(t, 'hub-proof', fake, (child) => void fake.mcpCalled.then(() => {
+    fake.failOnce.add('auth session revoke')
+    child.kill('SIGINT')
+  }))
+  assert.equal(result.code, 130, result.stderr)
+  assert.match(result.stderr, /^devchat hub: could not revoke the minting session labeled devchat-hub-proof-[0-9a-f]{16}; revoke it with t3 auth session revoke\ndevchat hub: stopped by SIGINT; the run token's cleanup did not finish\n$/)
+  assert.doesNotMatch(result.stderr, /is revoked/)
+  assertNoSecret(fake, { stdout: `${result.stdout}${result.files}`, stderr: result.stderr })
+})
+
+test('A completed demo and proof write hub-demo.json and hub-proof.md with no code or token in them', async (t) => {
+  const fake = await startT3(t, { mcpSessions: true, mcp: 'tools' })
+  fake.sessions.set('session-app', { label: 'devchat' })
+  const demo = await runScript(t, 'hub-demo', fake)
+  assert.equal(demo.code, 0, demo.stderr)
+  assert.ok(demo.names.includes('hub-demo.json'), demo.names.join(', '))
+  const proof = await runScript(t, 'hub-proof', fake)
+  // laptop is not linked and has no project: rows 2 and 3 fail, so the proof exits 1.
+  assert.equal(proof.code, 1, proof.stderr)
+  assert.ok(proof.names.includes('hub-proof.md'), proof.names.join(', '))
+  assert.match(proof.files, /\| 2 \| Links \|/)
+  assert.deepEqual([...fake.sessions.keys()], ['session-app'])
+  assertNoSecret(fake, { stdout: `${demo.stdout}${demo.files}${proof.stdout}${proof.files}`, stderr: `${demo.stderr}${proof.stderr}` })
 })
 
 test('The machine map comes from --machine flags, else app.json; an app.json the user cannot read says to pass the flags', async (t) => {

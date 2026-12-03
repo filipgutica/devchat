@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { runDemo } from '../scripts/hub-demo.ts'
+import type { TestContext } from 'node:test'
+import { runDemo, type DemoRecord } from '../scripts/hub-demo.ts'
 import {
-  doctorRow, failureTests, gateLine, gateText, parseDoctor, renderReport, runFailureTests, runProof, versionAtLeast, type Row,
+  doctorRow, failureTests, gateLine, leastVersion, parseDoctor, renderReport, runFailureTests, runProof, versionAtLeast, type Row,
 } from '../scripts/hub-proof.ts'
-import { createLog, hubMachines } from '../scripts/hub-run.ts'
-import { hubMap, recordWrites, startHub } from './hub-fixture.ts'
+import { createLog, hubMachines, markDone, type HubT3, type Serve } from '../scripts/hub-run.ts'
+import { envelopeLine } from '../src/shared/delivery.ts'
+import type { T3Message } from '../src/server/t3-port.ts'
+import { hubMap, recordWrites, startHub, type Hub } from './hub-fixture.ts'
 
 /** `devchat doctor`'s output, as a thread pastes it back: in a fence, with the lines doctor prints. */
 const doctor = ({ machine = 'laptop', plugin = '1.22.0', mcp, lanes = 'off' }: { machine?: string; plugin?: string; mcp?: string; lanes?: string } = {}) => [
@@ -38,10 +41,24 @@ test('Row 3 reads doctor: whoami must name the machine and the plugin must be th
   assert.deepEqual(doctorRow({ machine: 'laptop', answer: 'I could not run it.', hostVersion: '1.22.0' }), { actual: 'the thread answered no doctor output', result: 'fail' })
 })
 
-test('Row 10 takes only the router\'s "saved on this machine only" line; the board or a work lane is not the gate holding', () => {
-  assert.deepEqual(gateLine('```\ntodo-1a2b: saved on this machine only (not a git repo)\n```'), { rid: 'todo-1a2b', line: 'todo-1a2b: saved on this machine only (not a git repo)' })
+/** The router's line when the working directory, not the session, kept the todo: the gate row 10 checks. */
+const gateHeld = 'todo-9f8e: saved on this machine only (the working directory is not an allowlisted repo)'
+
+test('Row 10 takes only the router\'s working-directory refusal; read mode, a missing session record, the board, or a work lane is not the gate holding', () => {
+  assert.deepEqual(gateLine(`\`\`\`\n${gateHeld}\n\`\`\``), { rid: 'todo-9f8e', line: gateHeld })
+  // Kept on the machine for another reason: the gate was never reached.
+  assert.equal(gateLine('todo-1a2b: saved on this machine only (mode read)'), null)
+  assert.equal(gateLine('todo-1a2b: saved on this machine only (no session record)'), null)
+  assert.equal(gateLine('todo-1a2b: saved on this machine only (the session started outside an allowlisted repo)'), null)
   assert.equal(gateLine('todo-1a2b: saved to the board (work lane) through the outbox'), null)
   assert.equal(gateLine('todo-1a2b: saved to the board (example/project) through the outbox'), null)
+})
+
+test('The proof refuses the checkout\'s placeholder version unless --version names the release, and takes only x.y.z', () => {
+  assert.throws(() => leastVersion({ flag: undefined, packageVersion: '0.0.0-development' }), /pass --version <x\.y\.z>/)
+  assert.equal(leastVersion({ flag: '1.22.0', packageVersion: '0.0.0-development' }), '1.22.0')
+  assert.equal(leastVersion({ flag: undefined, packageVersion: '1.22.0' }), '1.22.0')
+  assert.throws(() => leastVersion({ flag: 'dev', packageVersion: '1.22.0' }), /--version takes x\.y\.z/)
 })
 
 test('Row 1 compares versions by number', () => {
@@ -92,7 +109,7 @@ test('After a demo run, every row reads the app, the board, and T3 as the live p
     answers: {
       'hub proof doctor desktop': doctor({ machine: 'desktop', plugin: 'dev' }),
       'hub proof doctor studio': doctor({ machine: 'studio', plugin: 'dev', lanes: 'on' }),
-      'hub proof gate desktop': `\`\`\`\ntodo-9f8e: saved on this machine only (not a git repo)\n\`\`\``,
+      'hub proof gate desktop': `\`\`\`\n${gateHeld}\n\`\`\``,
     },
   })
   const log = createLog({ quiet: true })
@@ -122,14 +139,14 @@ test('After a demo run, every row reads the app, the board, and T3 as the live p
   assert.match(by(6)[0]?.actual ?? '', /^1 envelope\(s\) in thread-\d+; attempt key in 1 message\(s\)$/)
   assert.equal(by(7)[0]?.result, 'pass', by(7)[0]?.actual)
   assert.equal(by(8)[0]?.result, 'pass', by(8)[0]?.actual)
-  assert.match(by(8)[0]?.actual ?? '', /^read on desktop: provider codex, project p-devchat, env env-desktop, root thread thread-\d+$/)
+  assert.match(by(8)[0]?.actual ?? '', /^read on desktop: provider codex, project p-devchat, env env-desktop, root thread thread-\d+ \(recorded\)$/)
   assert.equal(by(9)[0]?.result, 'pass', by(9)[0]?.actual)
   // The gate ran on desktop, whose lanes are off, and found no such item on the board.
-  assert.deepEqual(by(10), [{ machine: 'desktop', result: 'pass', actual: 'todo-9f8e: saved on this machine only (not a git repo); 0 such item(s) on the board' }])
+  assert.deepEqual(by(10), [{ machine: 'desktop', result: 'pass', actual: `${gateHeld}; 0 such item(s) on the board` }])
   assert.deepEqual(by(11), [{ machine: 'studio (local)', result: 'pass', actual: 'stubbed' }])
   // Its own threads, doctor on each machine and the gate, are archived on their machines.
   assert.deepEqual(hub.archived.slice(archivedByDemo).map(({ environmentId }) => environmentId), ['env-desktop', undefined, 'env-desktop'])
-  assert.ok(!(await hub.serve.read(`/api/ui/search?q=${encodeURIComponent(gateText)}`) as { threads: unknown[] }).threads.length)
+  assert.ok(!(await hub.serve.read(`/api/ui/search?q=${encodeURIComponent('hub proof: gate')}`) as { threads: unknown[] }).threads.length)
 })
 
 test('Without a demo run, rows 4 to 9 skip and say why; with no other machine, row 10 skips too', async (t) => {
@@ -177,4 +194,145 @@ test('Row 4 expects mv=1 only from a machine whose doctor goes through /mcp: an 
   assert.equal(row(3, 'desktop')?.actual, 'doctor printed no mcp line')
   assert.equal(row(4, 'desktop')?.expected, 'machine desktop, no mv (its doctor shows no /mcp), harness, thread, title set')
   assert.equal(row(4, 'desktop')?.result, 'pass', row(4, 'desktop')?.actual)
+})
+
+/** Each machine's doctor, and the gate held on desktop, as the threads answer them. */
+const proofAnswers = {
+  'hub proof doctor desktop': doctor({ machine: 'desktop', plugin: 'dev' }),
+  'hub proof doctor studio': doctor({ machine: 'studio', plugin: 'dev', lanes: 'on' }),
+  'hub proof gate desktop': `\`\`\`\n${gateHeld}\n\`\`\``,
+}
+
+/** `t3` whose reads of one thread are rewritten: as T3 would answer them otherwise. */
+const rewriteRead = (t3: HubT3, threadId: () => string | null | undefined, edit: (read: Awaited<ReturnType<HubT3['read']>>) => Awaited<ReturnType<HubT3['read']>>): HubT3 => ({
+  ...t3, read: async (input) => {
+    const read = await t3.read(input)
+    return input.threadId === threadId() ? edit(read) : read
+  },
+})
+
+/**
+ * The demo on desktop and studio, then the proof, with what T3 or the app answers the proof changed
+ * by `t3` and `serve`, and the demo's record by `record`: the rows by number.
+ */
+async function proveAfterDemo(t: TestContext, { answers = {}, before = async () => {}, record = () => {}, t3 = (port) => port, serve = (app) => app }: {
+  answers?: Record<string, string>
+  /** Runs on the board before the demo. */
+  before?: (hub: Hub) => Promise<void>
+  record?: (demo: DemoRecord) => void
+  t3?: (port: HubT3, demo: DemoRecord, hub: Hub) => HubT3
+  serve?: (app: Serve, demo: DemoRecord, hub: Hub) => Serve
+} = {}) {
+  const hub = await startHub(t, { answers: { ...proofAnswers, ...answers } })
+  await before(hub)
+  const machines = hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'studio'] })
+  const log = createLog({ quiet: true })
+  const demo = await runDemo({ t3: hub.t3, serve: hub.serve, machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: 'chromium', seedTimeoutMs: 10_000, pollMs: 50, record: (plan) => recordWrites(hub, plan) })
+  record(demo)
+  const { rows } = await runProof({
+    t3: t3(hub.t3, demo, hub), serve: serve(hub.serve, demo, hub), machines, demo, version: '1.22.0', log, threadTimeoutMs: 5000, pollMs: 50,
+    failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
+  })
+  const row = (n: number) => {
+    const found = rows.find((one) => one.n === n)
+    assert.ok(found, `row ${n}`)
+    return found
+  }
+  return { hub, demo, rows, row }
+}
+
+/** The thread the demo's answer went to, as the demo recorded it. */
+const originOf = (demo: DemoRecord) => demo.machines.find(({ name }) => name === demo.reply?.machine)?.work?.originThread
+
+test('Row 8 compares the recorded launch thread with the root, and the project with T3\'s read: another thread or project fails, no project from T3 is unverified', async (t) => {
+  const other = await proveAfterDemo(t, { record: (demo) => { if (demo.launch) demo.launch.threadId = 'thread-other' } })
+  assert.equal(other.row(8).result, 'fail', other.row(8).actual)
+  assert.match(other.row(8).actual, /root thread thread-\d+, recorded thread-other/)
+
+  const elsewhere = await proveAfterDemo(t, {
+    t3: (port, demo) => rewriteRead(port, () => demo.launch?.threadId, (read) => ({ ...read, ...(read.thread ? { thread: { ...read.thread, projectId: 'p-annoterm' } } : {}) })),
+  })
+  assert.equal(elsewhere.row(8).result, 'fail', elsewhere.row(8).actual)
+  assert.match(elsewhere.row(8).actual, /project p-annoterm in T3, picked p-devchat/)
+
+  const unsaid = await proveAfterDemo(t, {
+    t3: (port, demo) => rewriteRead(port, () => demo.launch?.threadId, ({ thread, ...read }) => ({ ...read, ...(thread ? { thread: { title: thread.title, providerInstanceId: thread.providerInstanceId } } : {}) })),
+  })
+  assert.equal(unsaid.row(8).result, 'unverified', unsaid.row(8).actual)
+  assert.match(unsaid.row(8).actual, /project unverified: T3's read names none/)
+
+  // No thread fields at all: the provider is a check T3 always answers (P4), so its absence fails.
+  const bare = await proveAfterDemo(t, { t3: (port, demo) => rewriteRead(port, () => demo.launch?.threadId, ({ thread: _thread, ...read }) => read) })
+  assert.equal(bare.row(8).result, 'fail', bare.row(8).actual)
+  assert.match(bare.row(8).actual, /T3's read names no provider/)
+})
+
+/** The origin thread's messages, rewritten for row 6. */
+const rewriteOrigin = (edit: (messages: T3Message[]) => T3Message[]) => (port: HubT3, demo: DemoRecord) => rewriteRead(port, () => originOf(demo), (read) => ({ ...read, messages: edit(read.messages) }))
+const isEnvelope = (demo: DemoRecord) => ({ role, text }: T3Message) => role === 'user' && text.startsWith(envelopeLine(demo.reply?.rid ?? ''))
+
+test('Row 6 reads the origin thread the demo recorded, and takes only the exact attempt line', async (t) => {
+  // The root names another thread now than the one the demo saw it from.
+  const moved = await proveAfterDemo(t, { record: (demo) => { const work = demo.machines.find(({ name }) => name === 'desktop')?.work; if (work) work.originThread = 'thread-other' } })
+  assert.equal(moved.row(6).result, 'fail', moved.row(6).actual)
+
+  // The key alone on the last line, with no `devchat-attempt: ` before it.
+  const hex = await proveAfterDemo(t, {
+    t3: (port, demo) => rewriteOrigin((messages) => messages.map((message) => (isEnvelope(demo)(message) ? { ...message, text: message.text.replace(/devchat-attempt: ([0-9a-f]{32})$/, '$1') } : message)))(port, demo),
+  })
+  assert.equal(hex.row(6).result, 'fail', hex.row(6).actual)
+})
+
+test('Row 7 takes an answer only 0 to under 120 s after the delivery T3 shows, and never times it from the send', async (t) => {
+  /** The app's thread read with the answer to the reply moved to `seconds` after the delivery. */
+  const answerAt = (seconds: number) => (app: Serve, demo: DemoRecord, hub: Hub): Serve => ({
+    ...app, read: async (path) => {
+      const read = await app.read(path)
+      if (!path.startsWith(`/api/ui/thread?rid=${encodeURIComponent(demo.reply?.root ?? '')}`)) return read
+      const delivered = hub.fake.messages(originOf(demo) ?? '').find(isEnvelope(demo))?.createdAt ?? ''
+      const thread = read as { replies: { labels: Record<string, string>; createdAt: string }[] }
+      return { ...thread, replies: thread.replies.map((reply) => (reply.labels.re === demo.reply?.rid ? { ...reply, createdAt: new Date(Date.parse(delivered) + seconds * 1000).toISOString() } : reply)) }
+    },
+  })
+  for (const seconds of [-5, 120]) {
+    const { row } = await proveAfterDemo(t, { serve: answerAt(seconds) })
+    assert.equal(row(7).result, 'fail', `${seconds} s: ${row(7).actual}`)
+  }
+  const { row } = await proveAfterDemo(t, { serve: answerAt(119) })
+  assert.equal(row(7).result, 'pass', row(7).actual)
+
+  // T3 shows no delivery: row 7 has nothing to time the answer from.
+  const none = await proveAfterDemo(t, { t3: (port, demo) => rewriteOrigin((messages) => messages.filter((message) => !isEnvelope(demo)(message)))(port, demo) })
+  assert.equal(none.row(7).result, 'fail', none.row(7).actual)
+  assert.match(none.row(7).actual, /no delivery in T3 to time it from/)
+})
+
+test('Row 10 fails when the router kept the todo for read mode or a missing session record, and a resolved todo from an earlier run does not fail it', async (t) => {
+  for (const reason of ['mode read', 'no session record']) {
+    const { row } = await proveAfterDemo(t, { answers: { 'hub proof gate desktop': `todo-1a2b: saved on this machine only (${reason})` } })
+    assert.equal(row(10).result, 'fail', `${reason}: ${row(10).actual}`)
+  }
+  // An earlier run's gate leaked and was resolved: it is still on the board, and search finds resolved roots too.
+  const { row } = await proveAfterDemo(t, {
+    before: async (hub) => {
+      await hub.host.submit({ v: 1, by: 'desktop-claude', rid: 'gate-old', kind: 'todo', channel: 'todos', text: 'hub proof: gate x', repo: 'example/devchat' })
+      await hub.host.pass()
+      assert.equal(await markDone(hub.serve, 'gate-old'), 201)
+      await hub.host.pass()
+    },
+  })
+  assert.equal(row(10).result, 'pass', row(10).actual)
+})
+
+test('Row 2 needs a reachable link whose expiresAt is a time still to come', async (t) => {
+  for (const expiresAt of ['', new Date(Date.now() - 60_000).toISOString()]) {
+    const hub = await startHub(t, { answers: proofAnswers })
+    hub.fake.setLinks([{ environmentId: 'env-desktop', label: 'desktop', status: 'reachable', access: 'full-access', expiresAt }])
+    const machines = hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'studio'] })
+    const { rows } = await runProof({
+      t3: hub.t3, serve: hub.serve, machines, demo: null, version: '1.22.0', log: createLog({ quiet: true }), threadTimeoutMs: 5000, pollMs: 50,
+      failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
+    })
+    assert.equal(rows.find(({ n }) => n === 2)?.result, 'fail', JSON.stringify(expiresAt))
+  }
 })

@@ -16,8 +16,8 @@ export type RecordPlan = {
   todos: readonly { machine: string; repo: string; text: string }[]
   /** The question to answer: from a machine other than the host. */
   reply?: { machine: string; repo: string; root: string; text: string } | undefined
-  /** Send work: to a machine other than the host, in one of its repos. */
-  launch?: { machine: string; repo: string; model: string; text: string } | undefined
+  /** Send work: to a machine other than the host, in one of its repos, picked by its T3 project. */
+  launch?: { machine: string; repo: string; projectId: string; model: string; text: string } | undefined
   /** How long each wait on the host may take, in ms. */
   waits?: { delivered?: number; answered?: number; started?: number; reported?: number }
 }
@@ -102,6 +102,8 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
         await box.fill('Use B.')
         const sentAt = new Date().toISOString()
         const rid = await writeRid(page, () => box.press('Enter'))
+        // Kept at once: the demo resolves and the proof reads it even if a wait below fails.
+        result.reply = { rid, sentAt, delivered: false, answered: false }
         const line = () => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use B.' }).locator('.delivery')
         const delivered = await untilText(page, line, /^Delivered|^Answered/, waits.delivered ?? 3 * minute)
         log.step(`record: reply ${rid} ${delivered ? `reads ${(await line().first().textContent())?.trim()}` : 'was not delivered in time'}`)
@@ -120,15 +122,18 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
         await open.click({ timeout: 20_000 })
         const sheet = page.getByRole('dialog', { name: 'Send work' })
         await sheet.getByRole('radio', { name: new RegExp(`^${escape(launch.machine)}\\b`) }).check()
-        await sheet.getByRole('combobox', { name: 'Repo' }).selectOption({ label: launch.repo })
+        // By the option's value, the project ID: its label adds T3's title when that says more than the repo.
+        await sheet.getByRole('combobox', { name: 'Repo' }).selectOption({ value: launch.projectId })
         await sheet.getByRole('radio', { name: launch.model.startsWith('codex/') ? /Codex/ : /Claude Code/ }).check()
         await sheet.getByRole('textbox', { name: 'Task' }).fill(launch.text)
         await page.waitForTimeout(1500)
         const sentAt = new Date().toISOString()
         const rid = await writeRid(page, () => sheet.getByRole('button', { name: 'Start thread' }).click())
+        result.launch = { rid, sentAt, started: false, reported: false }
         const root = () => page.getByRole('list', { name: 'Thread root' })
         await go(`#/repo/${launch.repo}?tab=work&thread=${rid}`)
-        const started = await untilText(page, () => root().locator('.delivery'), /^Started/, waits.started ?? 3 * minute)
+        // A thread that answered before the page looked reads Answered, with no Started line first.
+        const started = await untilText(page, () => root().locator('.delivery'), /^(?:Started|Answered)/, waits.started ?? 3 * minute)
         // The root reads as written by its origin: machine, harness, and thread.
         const origin = await root().locator('.author').first().textContent().catch(() => null)
         log.step(`record: launch ${rid} ${started ? 'started' : 'did not start in time'}; origin: ${origin?.trim() ?? 'none'}`)
@@ -140,13 +145,18 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
       })
     }
   } finally {
+    // Never throws: a browser that fails to close or save the video must not lose the writes' rids.
     const video = page.video()
-    await context.close()
-    await launched.close()
-    if (video) {
-      const file = join(out, 'hub-demo.webm')
-      renameSync(await video.path(), file)
-      result.video = file
+    try {
+      await context.close()
+      await launched.close()
+      if (video) {
+        const file = join(out, 'hub-demo.webm')
+        renameSync(await video.path(), file)
+        result.video = file
+      }
+    } catch (error) {
+      result.problems.push(`closing the browser: ${error instanceof Error ? error.message.split('\n')[0] : 'failed'}`)
     }
   }
   return result
