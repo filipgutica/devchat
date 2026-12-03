@@ -126,7 +126,7 @@ function launchText(root: Message, state: DeliveryState | undefined, t3: T3State
  * from before it was on never will. Otherwise a message in `msg` is saved, or waits while the
  * coordinator is not connected; an answer in a work thread with nothing else to show reads Saved to
  * the board, so it never shows no line. One the bridge reports has nowhere to go (`untargeted`)
- * says so, and one written before devchat could send it (`unsent`) says to send it again. An answer under a root with its own thread (`originTarget` of `root`, the
+ * says so, as does one whose root names no thread while T3 is off, and one written before devchat could send it (`unsent`) says to send it again. An answer under a root with its own thread (`originTarget` of `root`, the
  * message's root) names that thread and its machine instead of the coordinator: `fwd` equal to the
  * root's thread reads Delivered, and an older answer that went to the coordinator still reads so.
  * Once delivered there, the bridge's watch of its turn can say more: waiting for the thread's turn,
@@ -154,8 +154,9 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs
   if (origin && state) return late ? origin.late : origin.waiting
   if (late) return 'Not delivered to the coordinator'
-  // An answer in a work thread always says where it stands.
-  if (message.channel !== 'msg') return 'Saved to the board'
+  // An answer in a work thread always says where it stands. With T3 off nothing reads deliveries, and
+  // no answer under a root that names no thread can go anywhere.
+  if (message.channel !== 'msg') return t3 === 'off' && !target ? stateText.untargeted : 'Saved to the board'
   if (t3 === 'off' || t3 === 'connected') return 'Saved to the board'
   return 'Coordinator not connected'
 }

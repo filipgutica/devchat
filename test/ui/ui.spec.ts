@@ -2271,6 +2271,18 @@ test.describe('with T3 connected and no coordinator, as the hub runs', () => {
   })
 })
 
+test('With T3 off, a reply under a root with no thread reads Saved. No thread to deliver to.', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+  await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+  await host.pass()
+  await open(page, host, '#/global?tab=work&thread=work-1')
+  await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
+  await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
+  await page.reload()
+  await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved. No thread to deliver to.')
+})
+
 test.describe('with a coordinator set but T3 not connected', () => {
   test.use({ hostOptions: { t3: 'not-connected' } })
 
