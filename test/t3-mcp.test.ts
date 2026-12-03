@@ -125,7 +125,8 @@ async function startStub(t: TestContext) {
         const start = Number(args.cursor ?? 0)
         const page = all.slice(start, start + Number(args.limit ?? 100))
         return {
-          projects: page.map(({ projectId, title, repository }) => ({ id: projectId, title, workspaceRoot: `/work/${title}`, repositoryIdentity: repository ?? null, scripts: [] })),
+          projects: page.map(({ projectId, title, repository }) => ({ id: projectId, title, workspaceRoot: `/work/${title}`, // T3 may give a field it lacks as null.
+          repositoryIdentity: repository ? { displayName: null, ...repository } : null, scripts: [] })),
           nextCursor: start + page.length < all.length ? start + page.length : null,
         }
       }

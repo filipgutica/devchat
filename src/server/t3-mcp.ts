@@ -284,7 +284,7 @@ const projectPage = z.object({
   projects: z.array(z.object({
     id: z.string().min(1),
     title: z.string(),
-    repositoryIdentity: z.object({ canonicalKey: z.string(), owner: z.string().optional(), name: z.string().optional(), displayName: z.string().optional() }).nullish(),
+    repositoryIdentity: z.object({ canonicalKey: z.string(), owner: z.string().nullish(), name: z.string().nullish(), displayName: z.string().nullish() }).nullish(),
   })),
   nextCursor: z.number().int().nonnegative().nullable(),
 })
@@ -496,9 +496,9 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
         for (const { id, title, repositoryIdentity: identity } of answer.projects) {
           const repository = identity && {
             canonicalKey: identity.canonicalKey,
-            ...(identity.owner === undefined ? {} : { owner: identity.owner }),
-            ...(identity.name === undefined ? {} : { name: identity.name }),
-            ...(identity.displayName === undefined ? {} : { displayName: identity.displayName }),
+            ...(identity.owner == null ? {} : { owner: identity.owner }),
+            ...(identity.name == null ? {} : { name: identity.name }),
+            ...(identity.displayName == null ? {} : { displayName: identity.displayName }),
           }
           projects.push({ projectId: id, title, ...(repository ? { repository } : {}) })
         }
