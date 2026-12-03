@@ -2560,3 +2560,26 @@ test('Each todo and work row shows its origin on a muted second line, and the th
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
   await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · thread 4b9e2c17')
 })
+
+test('An origin line shows whichever parts a root has, as plain text, and cuts a thread at 8 characters, not code units', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'origin-odd', kind: 'work', channel: 'work', text: 'Odd labels.', machine: '<svg onload=x>', thread: '1234567😀suffix' })
+  await host.submit({ ...agent, rid: 'origin-partial', kind: 'work', channel: 'work', text: 'No machine.', harness: 'codex', thread: '0d6a71fb-more' })
+  await host.submit({ ...agent, rid: 'origin-none', kind: 'work', channel: 'work', text: 'No origin.' })
+  // A harness devchat does not know, as a later host might write it, shows no name.
+  await host.owner.post('work', { id: 'origin-unknown', text: 'Unknown harness.', labels: {
+    rid: 'origin-unknown', status: 'open', by: 'agent', machine: 'laptop', harness: '__proto__', thread: '0d6a71fb-more',
+  } })
+  await host.pass()
+  await page.setViewportSize({ width: 375, height: 800 })
+  await open(page, host, '#/global?tab=work')
+  // Soft, so one run reports every form that renders wrong.
+  const origin = (text: string) => rows(page, 'Open work items in #global').filter({ hasText: text }).locator('.row-origin')
+  await expect.soft(origin('Odd labels.')).toHaveText('<svg onload=x> · thread 1234567😀')
+  await expect(origin('Odd labels.').locator('*')).toHaveCount(0)
+  await expect.soft(origin('No machine.')).toHaveText('Codex · thread 0d6a71fb')
+  await expect.soft(origin('No origin.')).toHaveText('Origin not recorded')
+  await expect.soft(origin('Unknown harness.')).toHaveText('laptop · thread 0d6a71fb')
+  await open(page, host, '#/global?tab=work&thread=origin-odd')
+  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('<svg onload=x> · thread 1234567😀')
+  await expect(page.locator('#thread-pane .thread-origin *')).toHaveCount(0)
+})

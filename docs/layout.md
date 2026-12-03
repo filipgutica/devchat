@@ -40,9 +40,11 @@ In `msg` only the coordinator posts, with one exception: once a thread holds a q
 
 A `rid` uses letters, digits, and `.`, `_`, `:`, `-`, at most 196 characters (Board reads `|` in a label query as OR). Every field the app copies into a label (`by`, `repo`, `machine`, `thread`, `harness`, `issue`, `pr`) is 1 to 256 characters with no control characters and no lone surrogates, Board's label-value rule. `text` is at most 10,000 characters, not blank, with no NUL and no lone surrogates, Board's message-text rule.
 
-`re` names the post that the reply handles. For a new root, the router supplies any applicable provenance fields. The app derives `env` from `machine`.
+`re` names the post that the reply handles. For a new root, the router supplies any applicable provenance fields. The app derives `env` from `machine`. The schema refuses `env`, the reserved user profile, state fields such as `status`, and other fields outside the table. The app checks the target, the repo allowlist, and the pending-reply rule during ingest.
 
-Contract 4 adds a root's origin. `harness` names the harness of the session that wrote the root: `claude` (Claude Code), `codex` (Codex), or `t3` (T3 Code). A todo, like a work item, may carry `thread`, the T3 thread it comes from. The app copies both into root labels, as it copies `machine`. A client sends `harness`, and a todo's `thread`, only while `/devchat.json` reports `contract` 4 or more: an older app's schema refuses them as `invalid`. The schema refuses `env`, the reserved user profile, state fields such as `status`, and other fields outside the table. The app checks the target, the repo allowlist, and the pending-reply rule during ingest.
+Contract 4 adds a root's origin. `harness`, the new schema field, names the harness of the session that wrote a todo or work root: `claude` (Claude Code), `codex` (Codex), or `t3` (T3 Code). A todo may carry `thread`, the T3 thread it comes from, as a work item does; the schema took it before contract 4, but the client sends it on a todo only from contract 4, with `harness`. The app copies both into root labels, as it copies `machine`. A client sends `harness`, and a todo's `thread`, only while `/devchat.json` reports `contract` 4 or more, since an older app's schema refuses `harness` as `invalid`.
+
+To roll a host back below contract 4, pause new sends, let the contract-4 app apply every post in `inbox`, then install the older release. An older app refuses a contract-4 intent it finds in `inbox` as `invalid`, and the refusal stays after the newer release returns. A client holds a contract-4 root in its outbox while the host reports an older contract, and sends it once the host takes it again.
 
 The app writes user answers with `by=user` and `kind=answer`.
 

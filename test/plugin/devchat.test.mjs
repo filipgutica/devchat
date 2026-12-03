@@ -2903,6 +2903,53 @@ test('origin: todo add and work start send harness, and a todo its thread, as in
   assert.deepEqual(filesIn('outbox'), [])
 })
 
+test('origin: a malformed snapshot.json still lets todo add and work start queue their root, without the origin fields', async () => {
+  joinMsg()
+  msgProxy.app = { ...releaseApp, version: '1.17.0', contract: 4 }
+  await msgSync()
+  // An unreadable snapshot says nothing of the host's contract, so each root is queued as an older host takes it.
+  writeFileSync(join(stateDir(), 'snapshot.json'), '{')
+  const inThread = { ...boardSession, T3CODE_THREAD_ID: 'thread-1' }
+  const todo = await msgCli(['todo', 'add', 'Queue despite the broken cache.'], { sessionEnv: inThread })
+  assert.equal(todo.status, 0, todo.stderr)
+  const work = await msgCli(['work', 'start', 'Start despite the broken cache.'], { sessionEnv: inThread })
+  // As in 1.16.0, work start saves its root, then its context listing stops on the snapshot and says so.
+  assert.match(work.stdout, /^work-[a-z0-9-]+: saved to the board/mu, work.stderr)
+  assert.equal(work.status, 1)
+  assert.match(work.stderr, /snapshot\.json is not valid JSON/u)
+  const queued = filesIn('outbox').map((name) => readJson(join(stateDir(), 'outbox', name)))
+  assert.deepEqual(queued.map(({ contract, body }) => {
+    const { kind, harness, thread } = JSON.parse(JSON.parse(body).text)
+    return { kind, contract, harness, thread }
+  }), [{ kind: 'todo', contract: undefined, harness: undefined, thread: undefined }, { kind: 'work', contract: undefined, harness: undefined, thread: 'thread-1' }])
+  rmSync(join(stateDir(), 'snapshot.json'))
+  msgProxy.requests = []
+  await msgSync()
+  assert.deepEqual(msgSent().map(({ kind }) => kind), ['todo', 'work'])
+  assert.deepEqual(await msgWriterPass(), {}, 'the app refuses neither')
+  assert.deepEqual(filesIn('outbox'), [])
+})
+
+test('origin: a root queued under a contract-3 host is sent byte for byte after the host moves to contract 4', async () => {
+  joinMsg()
+  msgProxy.app = { ...releaseApp, version: '1.16.0', contract: 3 }
+  await msgSync()
+  msgProxy.fault = (request) => (request.method === 'POST' ? 503 : null)
+  const add = await msgCli(['todo', 'add', 'Queue under the old host.'], { sessionEnv: { ...boardSession, T3CODE_THREAD_ID: 'thread-1' } })
+  assert.equal(add.status, 0, add.stderr)
+  const [name] = filesIn('outbox')
+  const entry = readJson(join(stateDir(), 'outbox', name))
+  assert.equal(entry.contract, undefined)
+  msgProxy.fault = () => null
+  msgProxy.requests = []
+  msgProxy.app = { ...releaseApp, version: '1.17.0', contract: 4 }
+  await msgSync()
+  const [sent] = msgProxy.requests.filter(({ method }) => method === 'POST')
+  assert.equal(sent.body, entry.body)
+  assert.deepEqual(await msgWriterPass(), {})
+  assert.deepEqual(filesIn('outbox'), [])
+})
+
 test('msg routing: a message goes only to the board, from a coordinator in any allowlisted checkout', async () => {
   joinMsg({ mode: 'read' })
   await msgSync()

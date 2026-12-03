@@ -140,6 +140,16 @@ Until the app decides an intent, the lists show it as if applied: a work item ma
 
 A work item lives where `work start` saved it. A note or resolve on a board item needs a session whose writes reach the board, and otherwise saves nothing and says why. A note or resolve on an item kept on this machine stays on this machine.
 
+## Rolling the host back below contract 4
+
+From contract 4 (devchat 1.17.0) a new todo or work item carries its origin, `harness`, and a todo its T3 `thread`. An older app refuses such an intent as `invalid` if it is still in `inbox` when the older app starts, and that refusal stays after the newer release returns. So roll the host back in this order:
+
+1. Pause new sends: run `devchat setup` again with `--mode read` on each machine. Writes made meanwhile stay on that machine.
+2. Let the contract-4 app drain `inbox`: after the last send, wait for its next pass (every 15 s), until the app marker's `applied` label names the newest `inbox` post.
+3. Install the older release on the host, then set each machine back to `--mode readwrite`.
+
+A root a client queued but did not send waits in its outbox while the host reports an older contract, and goes once the host takes contract 4 again.
+
 ## Work lanes
 
 A work session is a Claude Code session in mode `readwrite` whose record is clean, and whose starting repository or working directory is off the allowlist. Its writes stay on this machine, except two that a work lane may send once the user turns the lanes on for this machine: a todo (`todo add`) and a global capture (`guide capture` without `--scope project`). Every other write from a work session stays here: a work item, a note, a resolve, a project capture, a lifecycle step. A session with no key, no record, a conflicting record, or a Codex key never reaches a lane, and its term list is not read.

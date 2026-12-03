@@ -83,12 +83,12 @@
     {
       "command": "todo add \"<text>\"",
       "intent": "todo",
-      "notes": "repo and machine from the router. harness comes from the session's harness (CLAUDE_CODE_SESSION_ID: claude, CODEX_THREAD_ID: codex); thread from T3CODE_THREAD_ID. The client sends harness, and a todo's thread, only while the host's /devchat.json reports contract 4 or more; under an older host it sends neither. A work-lane todo carries none of them."
+      "notes": "repo and machine from the router. harness comes from the session's harness (CLAUDE_CODE_SESSION_ID: claude, CODEX_THREAD_ID: codex); thread from T3CODE_THREAD_ID. The client sends harness and thread only while the host's /devchat.json reports contract 4 or more; under an older host the todo carries neither. A work-lane todo carries none of them."
     },
     {
       "command": "work start \"<goal>\" [--issue <ref>]",
       "intent": "work",
-      "notes": "repo and machine from the router; thread from T3CODE_THREAD_ID under any contract. harness comes from the session's harness (CLAUDE_CODE_SESSION_ID: claude, CODEX_THREAD_ID: codex); thread from T3CODE_THREAD_ID. The client sends harness only while the host's /devchat.json reports contract 4 or more; under an older host it sends neither."
+      "notes": "repo and machine from the router; thread from T3CODE_THREAD_ID under any contract. harness comes from the session's harness (CLAUDE_CODE_SESSION_ID: claude, CODEX_THREAD_ID: codex), and the client sends it only while the host's /devchat.json reports contract 4 or more; under an older host the work item keeps its thread but carries no harness."
     },
     {
       "command": "msg post \"<text>\" [--summary] --profile coordinator",

@@ -1938,14 +1938,26 @@ const originWrites = {
   brief: 'a root with its origin waits for a host that takes it; run devchat sync for details',
 }
 
+// The app the last sync read beside the configured board, or null when this machine has no readable
+// snapshot of it. A write that only adds optional fields reads an unreadable snapshot as an app of
+// unknown contract, so the write is still saved; the sync after it reports the snapshot.
+const lastApp = ({ config, env }) => {
+  try {
+    return currentSnapshot({ config, env })?.app ?? null
+  } catch {
+    return null
+  }
+}
+
 /**
  * A new root's origin fields (contract 4): the harness this command runs in, from its session key,
  * and on a todo the T3 thread (`T3CODE_THREAD_ID`). Both only when the last sync read an app at
- * contract 4 or more, so an older host never gets a field its schema refuses. Returns the fields
- * and the contract their outbox entry records, none when it carries no new field.
+ * contract 4 or more, so an older host, or one this machine cannot tell, never gets a field its
+ * schema refuses. Returns the fields and the contract their outbox entry records, none when it
+ * carries no new field.
  */
 const originOf = ({ kind, config, env }) => {
-  if (contractProblem(currentSnapshot({ config, env })?.app, originWrites)) return { fields: {}, contract: undefined }
+  if (contractProblem(lastApp({ config, env }), originWrites)) return { fields: {}, contract: undefined }
   const thread = kind === 'todo' && env.T3CODE_THREAD_ID ? requireLabel({ value: env.T3CODE_THREAD_ID, name: 'T3CODE_THREAD_ID' }) : undefined
   const fields = { harness: sessionKeyOf(env).key?.harness, ...(thread ? { thread } : {}) }
   return { fields, contract: carriesOrigin({ kind, ...fields }) ? originContract : undefined }

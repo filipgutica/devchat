@@ -68,14 +68,15 @@ const isHarness = (value: string): value is Harness => Object.hasOwn(harnessName
 
 /**
  * Where a todo or work item came from, from its root's labels (contract 4): the machine, the
- * harness's name, and the T3 thread's first 8 characters, each part only when the root has it.
- * The user's own item reads "You · devchat", and a root with no machine "Origin not recorded".
+ * harness's name, and the T3 thread's first 8 characters (code points, so a character is never cut
+ * in half), each part only when the root has it. The user's own item reads "You · devchat", and a
+ * root with none of the parts "Origin not recorded".
  */
 export function originLine({ by, machine, harness, thread }: Record<string, string | undefined>) {
   if (by === 'user') return 'You · devchat'
-  if (!machine) return 'Origin not recorded'
   const name = harness && isHarness(harness) ? harnessNames[harness] : undefined
-  return [machine, name, thread && `thread ${thread.slice(0, 8)}`].filter(Boolean).join(' · ')
+  const parts = [machine, name, thread && `thread ${Array.from(thread).slice(0, 8).join('')}`].filter(Boolean)
+  return parts.length > 0 ? parts.join(' · ') : 'Origin not recorded'
 }
 
 /** Whether a root is a todo or a work item, the roots that show their origin. */
