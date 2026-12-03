@@ -45,9 +45,9 @@ export type T3Run = { runId: string; status: string }
 
 /**
  * What a read says about the thread itself: its title and the provider instance it runs on, such as
- * `claudeAgent` or `codex` (P4, P7). Missing when the peer does not say.
+ * `claudeAgent` or `codex` (P4, P7), and its project when T3 names one. Missing when the peer does not say.
  */
-export type T3Thread = { title: string; providerInstanceId: string }
+export type T3Thread = { title: string; providerInstanceId: string; projectId?: string }
 
 /**
  * One machine the host's T3 links to (P2): its environment ID, T3's label for it, whether it answered
@@ -80,9 +80,11 @@ export type T3Port = {
   /**
    * Starts a thread in a project, where the project's own default puts it, with its first message; T3 answers
    * its ID and, when it says, the run (turn) the message starts and that run's status (P4).
-   * `clientRequestId` dedupes a retry only within one token session, as for `send`.
+   * `clientRequestId` dedupes a retry only within one token session, as for `send`. `runtimeMode`
+   * `full-access` runs the thread's tools outside the harness sandbox; left out, the thread runs as
+   * T3's settings say. The app's own launches leave it out; only the hub proof sets it.
    */
-  launch(input: { title: string; projectId: string; model: string; message: string; clientRequestId: string; environmentId?: string }): Promise<{ threadId: string; runId?: string; status?: string }>
+  launch(input: { title: string; projectId: string; model: string; message: string; clientRequestId: string; environmentId?: string; runtimeMode?: 'full-access' }): Promise<{ threadId: string; runId?: string; status?: string }>
   /**
    * Sends a message to a thread. `clientRequestId` dedupes a retry only within one token session
    * (P4 Q4), so the bridge never relies on it across a reconnect.

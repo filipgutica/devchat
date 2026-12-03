@@ -306,10 +306,10 @@ const readPage = z.object({
   recentRuns: z.array(z.object({ runId: z.string().min(1), status: z.string() })).optional(),
   /** Null when nothing is older than the page; missing from peers that only read forward. */
   earlierPosition: z.number().int().nullable().optional(),
-  /** The thread's own fields (P4: 36 of them); only its title and provider are read, and only when both are there. */
+  /** The thread's own fields (P4: 36 of them); only its title and provider are read, and only when both are there, and its project when it names one. */
   thread: z.unknown().optional(),
 })
-const threadFields = z.object({ title: z.string(), providerInstanceId: z.string() })
+const threadFields = z.object({ title: z.string(), providerInstanceId: z.string(), projectId: z.string().min(1).optional().catch(undefined) })
 const linkList = z.object({
   environmentId: z.string().min(1),
   links: z.array(z.object({
@@ -341,6 +341,11 @@ type T3McpOptions = {
   now?: () => Date
   /** Milliseconds each request may take, start to end. */
   timeout?: number
+  /**
+   * The `client_name` the approval registers, which T3 labels the token's session with: `devchat` for
+   * the app. The hub proof scripts pass a per-run tag, so they can revoke their own session by it.
+   */
+  clientName?: string
 }
 
 /**
@@ -350,7 +355,7 @@ type T3McpOptions = {
  * again when T3 answers 404 or 400 for it, as after a T3 restart. A 401 is `not-connected`; a send
  * to a thread above the token's level is `mode-denied`. No error or log holds the token or a code.
  */
-export function createT3Mcp({ origin: configured, access, tokenFile, version, post: send = postDirect, now = () => new Date(), timeout = 20_000 }: T3McpOptions) {
+export function createT3Mcp({ origin: configured, access, tokenFile, version, post: send = postDirect, now = () => new Date(), timeout = 20_000, clientName = 'devchat' }: T3McpOptions) {
   // In canonical form, as T3 writes it: on port 80, `http://127.0.0.1`, so `iss` and `resource` match T3's.
   const origin = new URL(t3Origin.parse(configured)).origin
   const endpoint = `${origin}/mcp`
@@ -495,14 +500,14 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
   const on = (environmentId: string | undefined) => (environmentId === undefined ? {} : { environmentId })
 
   const port: T3Port = {
-    async launch({ title, projectId, model, message, clientRequestId, environmentId }) {
+    async launch({ title, projectId, model, message, clientRequestId, environmentId, runtimeMode }) {
       // The settings hold `<provider instance>/<model>`; T3 takes them apart.
       const at = model.indexOf('/')
       const modelSelection = { instanceId: model.slice(0, at), model: model.slice(at + 1) }
       // No `workspaceStrategy`: a worktree we name needs a `baseRef` (P8), and `t3_project_list` names no
       // default branch. Without one, T3 applies the project's own default (T3 0.1.14 `launch`): a new
       // worktree when the project's thread mode is worktree, else the project's checkout.
-      const { threadId, runId, status } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId) }, launched)
+      const { threadId, runId, status } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId), ...(runtimeMode ? { runtimeMode } : {}) }, launched)
       return { threadId, ...(runId ? { runId } : {}), ...(status ? { status } : {}) }
     },
     async send({ threadId, message, clientRequestId, environmentId }) {
@@ -526,7 +531,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       return {
         messages: messages.sort((a, b) => a.position - b.position),
         ...(earlierPosition === undefined ? {} : { earlierPosition }),
-        ...(fields.success ? { thread: { title: fields.data.title, providerInstanceId: fields.data.providerInstanceId } } : {}),
+        ...(fields.success ? { thread: { title: fields.data.title, providerInstanceId: fields.data.providerInstanceId, ...(fields.data.projectId ? { projectId: fields.data.projectId } : {}) } } : {}),
         ...(recentRuns ? { runs: recentRuns.map(({ runId, status }) => ({ runId, status })) } : {}),
       }
     },
@@ -629,7 +634,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     const verifier = randomBytes(32).toString('base64url')
     const state = randomBytes(16).toString('hex')
     const client = z.object({ client_id: z.string().min(1).max(4096) })
-      .safeParse(await oauth('/oauth/mcp/register', JSON.stringify({ client_name: 'devchat', redirect_uris: [redirectUri] }), 'application/json'))
+      .safeParse(await oauth('/oauth/mcp/register', JSON.stringify({ client_name: clientName, redirect_uris: [redirectUri] }), 'application/json'))
     if (!client.success) throw new T3ConnectError('t3')
     const authorization = {
       response_type: 'code', client_id: client.data.client_id, redirect_uri: redirectUri,
@@ -662,6 +667,13 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
   return {
     ...port,
     connect,
+    /**
+     * Archives a thread with `t3_thread_organize`. Not part of `T3Port`, and the app never calls it:
+     * only the hub proof scripts (`scripts/hub-run.ts`) do, to archive the threads a run started.
+     */
+    async archive({ threadId, environmentId }: { threadId: string; environmentId?: string }) {
+      await tool('t3_thread_organize', { action: 'archive', threadId, ...on(environmentId) }, z.unknown())
+    },
     /** The level a code must be for, so the UI can say which to make. */
     access,
     /** The reconnect reminder's key, `reconnect@<expiresAt>`, from 3 days before the saved token expires; null before, or with no token. */

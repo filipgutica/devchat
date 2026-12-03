@@ -29,8 +29,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
   let links: T3Link[] = []
   const projectLists = new Map<string, T3Project[]>()
   const accepted = { launch: 0, send: 0 }
-  /** Each launch T3 performed, as it was asked for: the project, the title, the first message, the model, and the machine named. */
-  const launched: { threadId: string; projectId: string; title: string; message: string; model: string; environmentId: string | undefined }[] = []
+  /** Each launch T3 performed, as it was asked for: the project, the title, the first message, the model, the machine named, and the runtime mode when one was asked for. */
+  const launched: { threadId: string; projectId: string; title: string; message: string; model: string; environmentId: string | undefined; runtimeMode?: 'full-access' }[] = []
   /** Each thread's project, title, and provider instance, as `t3_thread_list` and a read show them. */
   const meta = new Map<string, { projectId: string; title: string; providerInstanceId: string }>()
   let namespace = 1
@@ -101,7 +101,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
   }
 
   const port: T3Port = {
-    async launch({ title, projectId, model, message, clientRequestId, environmentId }) {
+    async launch({ title, projectId, model, message, clientRequestId, environmentId, runtimeMode }) {
       calls.launch += 1
       targets.push({ call: 'launch', environmentId })
       const failed = failure()
@@ -114,7 +114,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
         homes.set(id, machine(environmentId))
         meta.set(id, { projectId, title, providerInstanceId: model.split('/', 1)[0] ?? model })
         addTurn(id, message)
-        launched.push({ threadId: id, projectId, title, message, model, environmentId })
+        launched.push({ threadId: id, projectId, title, message, model, environmentId, ...(runtimeMode ? { runtimeMode } : {}) })
         return id
       })
       if (failed) throw thrown(failed)
@@ -148,7 +148,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
       const shown = meta.get(threadId)
       return {
         messages: messages.map((message) => ({ ...message })), earlierPosition: messages.length === list.length ? null : messages[0]?.position ?? null,
-        ...(shown ? { thread: { title: shown.title, providerInstanceId: shown.providerInstanceId } } : {}),
+        ...(shown ? { thread: { title: shown.title, providerInstanceId: shown.providerInstanceId, projectId: shown.projectId } } : {}),
         runs: (runs.get(threadId) ?? []).slice(-runLimit).reverse().map((run) => ({ ...run })),
       }
     },

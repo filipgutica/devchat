@@ -131,7 +131,7 @@ function tailnet(login: string | undefined) {
 }
 
 /** T3 Code answers on its origin: its environment descriptor, which it serves without auth, names an environment. */
-async function checkT3(origin: string) {
+export async function checkT3(origin: string) {
   const { status, json } = await call('GET', `${origin}/.well-known/t3/environment`, { accept: 'application/json' }, '',
     `T3 does not answer at ${origin}: start T3 Code, then run t3-connect again`)
   const environment = z.object({ environmentId: z.string() }).safeParse(json)
@@ -145,7 +145,7 @@ const listedSessions = z.array(z.object({ sessionId: z.string().min(1), client: 
  * tag, which must match exactly one session, and the bootstrap credential and the code by their IDs,
  * unless T3 consumed them. The IDs are revoked directly: `t3 auth pairing list` may not list a code.
  */
-function createCleanup(tag: string) {
+export function createCleanup(tag: string) {
   const pairings = new Set<string>()
   let session: 'none' | 'expected' | 'revoked' = 'none'
   /** Why the minting session is not revoked yet, from the last try only: a retry that works clears it. */
@@ -206,10 +206,12 @@ const safeJson = (text: string): unknown => {
   }
 }
 
-/** Steps 2 and 3: mint the code and hand it to the app. Answers the token's expiry. */
-async function mintAndHandOff({ level, origin, appPort, authority, login, cleanup, tag }: {
-  level: string; origin: string; appPort: number; authority: string; login: string; cleanup: ReturnType<typeof createCleanup>; tag: string
-}) {
+/**
+ * Step 2: a one-use approval code for `level`, minted under the per-run `tag`. The minting session is
+ * revoked before this returns, whatever happened; the code's ID is in `cleanup` until T3 consumes it.
+ * The hub proof scripts (`scripts/hub-run.ts`) mint their run token this way too.
+ */
+export async function mintCode({ level, origin, cleanup, tag }: { level: string; origin: string; cleanup: ReturnType<typeof createCleanup>; tag: string }) {
   const created = t3(['auth', 'pairing', 'create', ...scopesFor(level).flatMap((scope) => ['--scope', scope]), '--ttl', '5m', '--label', tag, '--json'])
   const bootstrap = z.object({ id: z.string().min(1), credential: z.string().min(1) }).safeParse(created === null ? null : safeJson(created))
   if (!bootstrap.success) throw new T3ConnectFailure('t3 auth pairing create gave no credential')
@@ -247,15 +249,22 @@ async function mintAndHandOff({ level, origin, appPort, authority, login, cleanu
   if (minted.status !== 200 && minted.status !== 201) throw new T3ConnectFailure('T3 refused to make an approval code')
   if (!code.success) throw new T3ConnectFailure('T3 made no approval code devchat can read')
   cleanup.made(code.data.id)
+  return code.data
+}
 
+/** Steps 2 and 3: mint the code and hand it to the app. Answers the token's expiry. */
+async function mintAndHandOff({ level, origin, appPort, authority, login, cleanup, tag }: {
+  level: string; origin: string; appPort: number; authority: string; login: string; cleanup: ReturnType<typeof createCleanup>; tag: string
+}) {
+  const code = await mintCode({ level, origin, cleanup, tag })
   // As `tailscale serve` forwards the browser's request, and as the page's own fetch is: the
   // checks of the UI route's `guardWrite`, after its Host and login checks.
   const handed = await call('POST', `http://127.0.0.1:${appPort}/api/ui/t3/connect`, {
     host: authority, 'tailscale-user-login': login, 'sec-fetch-site': 'same-origin', origin: `https://${authority}`, 'content-type': 'application/json',
-  }, JSON.stringify({ code: code.data.credential }), 'the devchat app did not answer the connect request')
+  }, JSON.stringify({ code: code.credential }), 'the devchat app did not answer the connect request')
   const connected = z.object({ state: z.literal('connected'), expiresAt: z.iso.datetime() }).safeParse(handed.json)
   // The app's exchange took the code: T3 consumed it.
-  if (handed.status === 200) cleanup.consumed(code.data.id)
+  if (handed.status === 200) cleanup.consumed(code.id)
   if (handed.status === 400) throw new T3ConnectFailure('devchat refused the approval code: check that the level matches, then run t3-connect again')
   if (handed.status !== 200 || !connected.success) throw new T3ConnectFailure('devchat could not complete the approval with T3; run t3-connect again')
   return connected.data.expiresAt
