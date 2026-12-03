@@ -29,8 +29,11 @@ const tailnet: Record<string, WhoisAnswer> = {
   // MagicDNS names are lowercase; the map spells this one otherwise.
   '100.64.0.4': { name: 'studio', self: false },
   '100.64.0.9': { name: 'phone', self: false },
+  // Another node whose MagicDNS name is the host's OS host name: Tailscale keeps it apart from the
+  // host's tailnet name only.
+  '100.64.0.10': { name: 'build-host', self: false },
 }
-const peers = { laptop: '100.64.0.1', desktop: '100.64.0.2', host: '100.64.0.3', studio: '100.64.0.4', phone: '100.64.0.9' }
+const peers = { laptop: '100.64.0.1', desktop: '100.64.0.2', host: '100.64.0.3', studio: '100.64.0.4', phone: '100.64.0.9', hostAlike: '100.64.0.10' }
 /** What `tailscale serve` sends with a client's request: its `Host`, the login, and the peer it took the connection from. */
 const served = (peer: string) => ({ Host: 'devchat.example.test:8443', 'Tailscale-User-Login': 'user@example.com', 'X-Forwarded-For': peer, 'Content-Type': 'application/json' })
 
@@ -205,6 +208,8 @@ test('The machine check refuses with its step: no peer, whois that fails or time
   assert.deepEqual(await refusal({ ...noPeer, 'X-Forwarded-For': 'laptop' }), [403, { error: machineRefusals['no-peer'][1], refused: 'no-peer' }])
   assert.deepEqual(await refusal(served(peers.phone)), [403, { error: machineRefusals.machine[1], refused: 'machine' }])
   assert.deepEqual(await refusal(served('100.64.0.200')), [403, { error: machineRefusals.machine[1], refused: 'machine' }])
+  // The host's own entry is the host node's alone, whatever another node is named.
+  assert.deepEqual(await refusal(served(peers.hostAlike)), [403, { error: machineRefusals.machine[1], refused: 'machine' }])
   fail = 'throw'
   assert.deepEqual(await refusal(served(peers.laptop)), [503, { error: machineRefusals.whois[1], refused: 'whois' }])
   fail = 'hang'

@@ -105,6 +105,9 @@ export function createMcpRoute({ settings, whois, hostname, writer, version, con
     }
     if (answer === 'unknown') return { refused: 'machine' }
     const name = (answer.self ? hostname : answer.name).toLowerCase()
+    // The host's own entry belongs to the host's node alone: Tailscale keeps MagicDNS names unique,
+    // but not apart from the host's OS host name, so a peer named like it is not the host.
+    if (!answer.self && name === hostname.toLowerCase()) return { refused: 'machine' }
     const machine = Object.keys(settings.machines).find((key) => key.toLowerCase() === name)
     return machine === undefined ? { refused: 'machine' } : { machine }
   }
