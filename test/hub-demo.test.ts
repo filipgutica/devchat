@@ -104,3 +104,41 @@ test('A read that throws part way through seeding still marks done what the run 
   const saved = JSON.parse(await readFile(join(hub.out, 'hub-demo.json'), 'utf8')) as DemoRecord
   assert.deepEqual(saved.cleanup, { done: ['demo-todo-1', 'demo-work-1'], archived: [desktopThread], problems: [] })
 })
+
+test('A step log that fails right after the recording keeps the launch rid: the launch root is done and its thread archived', async (t) => {
+  const hub = await startHub(t)
+  const log = createLog({ quiet: true })
+  const write = log.step
+  // The disk fills as the recording's problem is logged.
+  log.step = (text) => {
+    if (text.startsWith('record: 4.')) throw new Error('ENOSPC: no space left on device, write')
+    write(text)
+  }
+  let launchRid = ''
+  await assert.rejects(runDemo({
+    t3: hub.t3, serve: hub.serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: 'chromium', seedTimeoutMs: 10_000, pollMs: 50,
+    async record(plan) {
+      const recorded = await recordWrites(hub, plan)
+      launchRid = recorded.launch?.rid ?? ''
+      return { ...recorded, problems: ['4. Send work to desktop: the thread did not report back in time'] }
+    },
+  }), /ENOSPC/)
+  assert.match(launchRid, /^ui-/)
+  const launched = await readThread(hub.serve, launchRid)
+  assert.equal(launched.root.labels.status, 'done')
+  assert.ok(hub.archived.some(({ threadId }) => threadId === launched.root.labels.thread), JSON.stringify(hub.archived))
+})
+
+test('A cleanup search that fails is a problem that fails the run, and the roots the run kept are still done', async (t) => {
+  const hub = await startHub(t)
+  const log = createLog({ quiet: true })
+  const serve: Serve = {
+    ...hub.serve,
+    read: (path) => (path.startsWith('/api/ui/search') ? Promise.reject(new HubFailure('GET /api/ui/search answered HTTP 502')) : hub.serve.read(path)),
+  }
+  const demo = await runDemo({ t3: hub.t3, serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: null, seedTimeoutMs: 10_000, pollMs: 50 })
+  assert.deepEqual(demo.cleanup?.done, ['demo-todo-1', 'demo-work-1'])
+  assert.deepEqual(demo.cleanup?.problems, ['could not search the board for items that came late; resolve any "hub demo:" item left open in the UI'])
+  // `pnpm demo:hub` exits 1 on it.
+  assert.equal(demoFailed(demo), true)
+})

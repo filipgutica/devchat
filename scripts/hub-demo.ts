@@ -126,12 +126,11 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
         })
         entry.thread = { threadId, launchedAt: new Date().toISOString() }
         entry.seeded = true
-        log.step(`seed: ${machine.name}: started ${threadId} in ${project.repo}`)
       } catch (error) {
         entry.reason = `T3 did not start the thread: ${error instanceof T3Error ? error.message : 'failed'}`
-        log.step(`seed: ${machine.name} not seeded: ${entry.reason}`)
       }
       save()
+      log.step(`seed: ${machine.name}${entry.thread ? `: started ${entry.thread.threadId} in ${project.repo}` : ` not seeded: ${entry.reason}`}`)
     }
     save()
 
@@ -180,8 +179,8 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
         reply: replyTo?.work && { machine: replyTo.name, repo: replyTo.work.repo, root: replyTo.work.rid, text: questionText },
         launch: launchTo && launchProject && { machine: launchTo.name, repo: launchProject.repo, projectId: launchProject.projectId, model: launchModel, text: launchText },
       }).catch((error: unknown): RecordResult => ({ video: null, problems: [`the recording failed: ${error instanceof Error ? error.message.split('\n')[0] : 'failed'}`] }))
+      // The writes' IDs are kept, and saved, before any log line: a step log that throws must not lose them.
       demo.recording = { video: recorded.video, problems: recorded.problems }
-      for (const problem of recorded.problems) log.step(`record: ${problem}`)
       if (recorded.reply && replyTo?.work) demo.reply = { machine: replyTo.name, root: replyTo.work.rid, ...recorded.reply }
       if (recorded.launch && launchTo && launchProject) {
         const root = await readThread(serve, recorded.launch.rid).then(({ root: view }) => view, () => null)
@@ -191,6 +190,7 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
         }
       }
       save()
+      for (const problem of recorded.problems) log.step(`record: ${problem}`)
     }
   } finally {
     await cleanUp()
@@ -202,13 +202,16 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
    * of a machine that was not seeded too, and any that reached the board after the wait.
    */
   async function cleanUp() {
+    const cleanup = { done: [] as string[], archived: [] as string[], problems: [] as string[] }
     const ours = new Set(demo.machines.flatMap(({ name }) => [todoText(name), workText(name)]))
-    const late = (await search(serve, 'hub demo:').catch(() => []))
-      .filter(({ text, labels, createdAt }) => ours.has(text) && fresh(createdAt) && labels.status !== 'done' && labels.status !== 'dropped')
+    // A search that fails is a problem, so the run fails; the roots the run kept are still done below.
+    const late = (await search(serve, 'hub demo:').catch(() => {
+      cleanup.problems.push('could not search the board for items that came late; resolve any "hub demo:" item left open in the UI')
+      return []
+    })).filter(({ text, labels, createdAt }) => ours.has(text) && fresh(createdAt) && labels.status !== 'done' && labels.status !== 'dropped')
     const roots = [...new Set([
       ...demo.machines.flatMap(({ todo, work }) => [todo?.rid, work?.rid]), ...late.map(({ labels }) => labels.rid), demo.launch?.rid,
     ].filter((rid): rid is string => rid !== undefined))]
-    const cleanup = { done: [] as string[], archived: [] as string[], problems: [] as string[] }
     for (const root of roots) {
       const status = await markDone(serve, root).catch(() => 0)
       if (status === 200 || status === 201) cleanup.done.push(root)
@@ -221,11 +224,11 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
     const { archived, problems } = await archiveThreads(t3, threads)
     cleanup.archived = archived
     cleanup.problems.push(...problems)
-    log.step(`cleanup: ${cleanup.done.length} item(s) marked done through the UI, ${archived.length} thread(s) archived${cleanup.problems.length ? `; ${cleanup.problems.length} problem(s)` : ''}`)
-    for (const problem of cleanup.problems) log.step(`  - ${problem}`)
     demo.cleanup = cleanup
     demo.finishedAt = new Date().toISOString()
     save()
+    log.step(`cleanup: ${cleanup.done.length} item(s) marked done through the UI, ${archived.length} thread(s) archived${cleanup.problems.length ? `; ${cleanup.problems.length} problem(s)` : ''}`)
+    for (const problem of cleanup.problems) log.step(`  - ${problem}`)
   }
 }
 

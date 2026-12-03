@@ -144,6 +144,9 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
         if (!reported) throw new Error(started ? 'the thread did not report back in time' : 'the thread did not start in time')
       })
     }
+  } catch (error) {
+    // A step log that stops taking lines, even in a step's own catch, must not lose the rids kept so far.
+    result.problems.push(`the recording stopped: ${error instanceof Error ? error.message.split('\n')[0] : 'failed'}`)
   } finally {
     // Never throws: a browser that fails to close or save the video must not lose the writes' rids.
     const video = page.video()

@@ -15,9 +15,8 @@ const task = 'Reply with the HEAD commit of this repo, for the recording spec.'
 const devchat = { projectId: 'p-devchat', repository: { canonicalKey: 'github.com/example/devchat', owner: 'example', name: 'devchat' } }
 
 /** Records only Send work to desktop's example/devchat; each wait on the host takes at most `waitMs`. */
-async function recordLaunch(host: UiHost, waitMs: number) {
+async function recordLaunch(host: UiHost, waitMs: number, log = createLog({ quiet: true })) {
   const out = await mkdtemp(join(tmpdir(), 'devchat-hub-record-'))
-  const log = createLog({ quiet: true })
   const recording = recordDemo({
     url: host.url.replace(/\/$/, ''), out, browser: 'chromium', log, todos: [],
     launch: { machine: 'desktop', repo: 'example/devchat', projectId: 'p-devchat', model: 'codex/gpt-6.2-sol', text: task },
@@ -61,4 +60,23 @@ test('The recording picks the repo by its project, when T3\'s title for it diffe
   expect(result.problems, log.lines.join('\n')).toEqual([])
   expect(result.launch).toMatchObject({ rid, started: true, reported: true })
   expect(host.t3?.launched.slice(before)).toEqual([expect.objectContaining({ projectId: 'p-devchat', environmentId: 'env-desktop' })])
+})
+
+test('A step log that stops taking lines after the launch still hands back the launch rid', async ({ host }) => {
+  test.setTimeout(120_000)
+  await host.seed()
+  const log = createLog({ quiet: true })
+  const write = log.step
+  // The disk fills as the launch is logged: every line from there on throws, the step's own catch included.
+  let full = false
+  log.step = (text) => {
+    full ||= text.startsWith('record: launch ')
+    if (full) throw new Error('ENOSPC: no space left on device, write')
+    write(text)
+  }
+  const { recording } = await recordLaunch(host, 5_000, log)
+  const rid = await launchRoot(host)
+  const result = await recording
+  expect(result.launch?.rid).toBe(rid)
+  expect(result.problems).toContainEqual(expect.stringMatching(/^the recording stopped: ENOSPC/))
 })
