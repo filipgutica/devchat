@@ -128,9 +128,11 @@ type BridgeOptions = {
   stateFile: string
   /**
    * The coordinator thread for a date, started when the day has none (§13, bridge step 2). S2.2
-   * starts it with the brief; a failed start is a `T3Error`.
+   * starts it with the brief; a failed start is a `T3Error`. Without it the bridge delivers nothing
+   * (hub plan §3.6: the coordinator is off): a run checks the connection's state and stops, before
+   * it reads or writes its state file or the board, and Send again and Stop trying are refused, and no delivery has a state.
    */
-  coordinatorThread: (date: string) => Promise<string>
+  coordinatorThread?: (date: string) => Promise<string>
   /**
    * The morning summary: `time`, the host's local `HH:MM` from which each day's summary is due
    * (`coordinator.summaryTime`), and `state`, the board state its record carries for a date (the
@@ -167,6 +169,14 @@ const standingLimit = 100
  */
 export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500 }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
+  /**
+   * The day's coordinator thread, the `to` of every record. Only a run that delivers reaches it, and
+   * without `coordinatorThread` no run delivers (`run`), so this throws only if that rule breaks.
+   */
+  const dayThread = (date: string) => {
+    if (!coordinatorThread) throw new Error('the bridge has no coordinator thread to deliver to')
+    return coordinatorThread(date)
+  }
   /** The summary records the bridge said it cannot use, so each is logged once, not on every run that day. */
   const unusableSummaries = new Set<string>()
 
@@ -227,7 +237,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return usable ? { id: existing.id, to, undeliverable: existing.labels.undeliverable !== undefined } : null
     }
     const date = localDate(now())
-    const to = await coordinatorThread(date)
+    const to = await dayThread(date)
     const { repo, machine, env, thread, dest } = root.labels
     const { channel, ...record } = deliveryRecord({
       id,
@@ -521,7 +531,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       }
       record = { id: existing.id, to }
     } else {
-      const to = await coordinatorThread(date)
+      const to = await dayThread(date)
       const { channel, ...input } = deliveryRecord({ id, kind: 'summary', date, to, nonce: randomBytes(16).toString('hex'), state: await summary.state(date) })
       record = { id: (await port.post(channel, withDigest(input))).id, to }
     }
@@ -538,6 +548,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * order; other threads go on. A connection failure stops the run and keeps the cursor before the message.
    */
   async function run() {
+    if (!coordinatorThread) return checkStatus()
     const port = createBoardPort(openBoard())
     const state = await loadState(port)
     try {
@@ -549,9 +560,26 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       await runChannels(port, state, blocked)
       await runSummary(port, state)
     } catch (error) {
-      if (!(error instanceof T3Error)) throw error
-      if (error.state) status = { state: error.state, ...(error.reason === 'unanswered' ? { reason: 'unanswered' as const } : {}) }
-      console.error(`devchat: bridge: T3 ${error.kind === 'definite' ? 'refused' : 'did not answer'} a call; retrying next run: ${error.message}`)
+      stopped(error)
+    }
+  }
+
+  /** A run that a T3 failure stopped: what it says about the connection, and one fixed log line. */
+  function stopped(error: unknown) {
+    if (!(error instanceof T3Error)) throw error
+    if (error.state) status = { state: error.state, ...(error.reason === 'unanswered' ? { reason: 'unanswered' as const } : {}) }
+    console.error(`devchat: bridge: T3 ${error.kind === 'definite' ? 'refused' : 'did not answer'} a call; retrying next run: ${error.message}`)
+  }
+
+  /**
+   * A run that delivers nothing, while no coordinator is set: the token's state, for `/devchat.json`
+   * and the UI, and nothing more. No state file, no board read, no record, no send.
+   */
+  async function checkStatus() {
+    try {
+      status = await t3.status()
+    } catch (error) {
+      stopped(error)
     }
   }
 
@@ -574,6 +602,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * - `refused`: the delivery is not held, or the state file is from another epoch.
    */
   async function resend(delivery: string, request: string): Promise<'resend' | 'queued' | 'used' | 'sent' | 'conflict' | 'refused'> {
+    if (!coordinatorThread) return 'refused'
     const port = createBoardPort(openBoard())
     const state = await currentState(port)
     if (state && (boundElsewhere(state, request, delivery) || request in state.stops)) return 'conflict'
@@ -624,6 +653,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * - `refused`: the delivery is not refused, uncertain, or checking, or the state file is from another epoch.
    */
   async function stop(delivery: string, request: string): Promise<'stopped' | 'replay' | 'sent' | 'conflict' | 'refused'> {
+    if (!coordinatorThread) return 'refused'
     const port = createBoardPort(openBoard())
     const state = await currentState(port)
     if (state && stopConflicts(state, request, delivery)) return 'conflict'
@@ -750,6 +780,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /** Where each delivery stands, for the UI: see `DeliveryState`. A message the bridge never took up is left out. */
   async function deliveries(rids: string[]) {
+    if (!coordinatorThread) return {}
     const port = createBoardPort(openBoard())
     const state = await currentState(port)
     if (!state) return {}

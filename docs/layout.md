@@ -242,7 +242,7 @@ The T3 connection (§13) has two. `GET /api/ui/t3`, a read, answers `{state, exp
 
 ### Bridge
 
-The app's bridge forwards the user's messages to the coordinator. It runs after each state writer pass, and the next pass waits for it, once the host's settings hold both `t3` and `coordinator`; until then the app makes no T3 call, starts no coordinator thread, and `/devchat.json` says `t3.state: off`. It reads `work` and `msg` in log order from its own cursor, kept in the app's state directory beside the writer's.
+The app's bridge forwards the user's messages to the coordinator. It runs after each state writer pass, and the next pass waits for it, once the host's settings hold `t3`; until then the app makes no T3 call, and `/devchat.json` says `t3.state: off`. With `t3` and no `coordinator`, as the hub runs, each run only checks the token for `t3.state`: the bridge reads and writes no state file and no board post, sends nothing, starts no coordinator thread, and refuses Send again and Stop trying. The rest of this section applies once `coordinator` is set too. It reads `work` and `msg` in log order from its own cursor, kept in the app's state directory beside the writer's.
 
 | Post in `work` or `msg` | Forwarded | Record `kind` |
 | --- | --- | --- |

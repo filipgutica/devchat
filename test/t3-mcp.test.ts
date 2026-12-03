@@ -1056,7 +1056,7 @@ test('The UI route refuses a malformed code or one for another level without quo
   await assert.rejects(stat(join(app.dir, 't3.json')), { code: 'ENOENT' })
 })
 
-test('With t3 or coordinator unset there is no T3 connection: no client, no coordinator, no call', async (t) => {
+test('Without t3 there is no T3 connection; with t3, coordinator or not, building it calls nothing', async (t) => {
   const stub = await startStub(t)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-off-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -1067,10 +1067,11 @@ test('With t3 or coordinator unset there is no T3 connection: no client, no coor
     posts.push(url)
     throw new Error('no request is expected')
   }
-  for (const settings of [{ allowlist: [], machines: {} }, { allowlist: [], machines: {}, t3 }, { allowlist: [], machines: {}, coordinator }]) {
+  for (const settings of [{ allowlist: [], machines: {} }, { allowlist: [], machines: {}, coordinator }]) {
     assert.equal(createT3Connection({ settings, stateDir: dir, version: '0', post }), null, JSON.stringify(settings))
   }
-  // Both set: building it calls nothing either; the loop's first run does.
+  // With t3, alone or beside the coordinator: building it calls nothing either; the loop's first run does.
+  assert.ok(createT3Connection({ settings: { allowlist: [], machines: {}, t3 }, stateDir: dir, version: '0', post }))
   assert.ok(createT3Connection({ settings: { allowlist: [], machines: {}, t3, coordinator }, stateDir: dir, version: '0', post }))
   assert.deepEqual({ posts, stub: stub.log }, { posts: [], stub: [] })
   // Without a connection, /devchat.json says off and the route answers T3 is off.
@@ -1082,4 +1083,48 @@ test('With t3 or coordinator unset there is no T3 connection: no client, no coor
   t.after(() => app.close())
   const info = await (await globalThis.fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json() as { t3: unknown }
   assert.deepEqual(info.t3, { state: 'off' })
+})
+
+test('With t3 and no coordinator, /devchat.json says connected, and the bridge delivers nothing: no record, send, launch, fwd, or state file', async (t) => {
+  const stub = await startStub(t)
+  const { handle, close } = createMemoryBoard()
+  t.after(close)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-hub-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const settings = { allowlist: ['example'], machines: { laptop: 'env-laptop' }, t3: { origin: stub.origin, access: 'auto' as const } }
+  const writer = createStateWriter({ settings, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
+  const connection = createT3Connection({ settings, stateDir: dir, version: '0.0.0', openBoard: () => handle })
+  assert.ok(connection)
+  const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, bridge: connection.bridge, every: 60_000 })
+  t.after(() => loop.stop())
+  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3Status: connection.bridge.status })
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  t.after(() => app.close())
+  const t3 = async () => (await (await globalThis.fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)).json() as { t3: unknown }).t3
+
+  await connection.client.connect('AUTO-FIRST0000001')
+  // The user's message root, and the user's answer to an agent's question in a work item with a thread.
+  assert.ok(!('refused' in await writer.writeUser({ kind: 'msg', rid: ui(1), text: 'A message.' })))
+  const agent = { v: 1, by: 'laptop-claude' } as const
+  for (const intent of [
+    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the draft.', repo: 'example/project', machine: 'laptop', thread: 't3-thread-1' },
+    { ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Ship it now?' },
+  ]) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+  await writer.pass()
+  assert.ok(!('refused' in await writer.writeUser({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'Yes.' })))
+  for (let run = 0; run < 3; run += 1) await loop.wake()
+
+  assert.equal((await t3() as { state: string }).state, 'connected')
+  assert.deepEqual({ ...stub.fake.calls, status: 0 }, { launch: 0, send: 0, read: 0, status: 0, links: 0, projects: 0 })
+  assert.deepEqual(stub.tools(), ['initialize', 'notifications/initialized', 'ping'], 'the runs only checked the token')
+  assert.deepEqual((await handle.channel('out').messages()).messages, [], 'no delivery record')
+  for (const rid of [ui(1), ui(2)]) assert.equal((await handle.posted(`app:${rid}`)).labels.fwd, undefined, `${rid} carries no fwd`)
+  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(dir, 'coordinator-state.json')), { code: 'ENOENT' })
+  // Send again and Stop trying are refused, and no delivery has a state.
+  assert.equal(await connection.bridge.resend(ui(1), ui(3)), 'refused')
+  assert.equal(await connection.bridge.stop(ui(1), ui(4)), 'refused')
+  assert.deepEqual(await connection.bridge.deliveries([ui(1), ui(2)]), {})
+  await assert.rejects(stat(join(dir, 'bridge-state.json')), { code: 'ENOENT' })
 })

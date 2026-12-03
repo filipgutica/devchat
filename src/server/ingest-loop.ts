@@ -5,7 +5,7 @@ type IngestLoopOptions = {
   /** One state writer pass; it rejects when the pass failed. */
   pass: () => Promise<unknown>
   push: Pick<Push, 'run'>
-  /** The bridge, when T3 and the coordinator are configured (§13): one run after each pass that finished. */
+  /** The bridge, when T3 is configured (§13): one run after each pass that finished. */
   bridge?: Pick<Bridge, 'run'> | undefined
   /** Milliseconds from the end of one pass to the next. */
   every?: number
