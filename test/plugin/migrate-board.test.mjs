@@ -1508,8 +1508,15 @@ test('M10a, M13: migrate local refuses with no receipt, a reply that carries one
     await refusal(new RegExp(`none of the 1 record\\(s\\) this machine bundled is in a finished plan[^\\n]*\\n {2}${idOf(record)}`, 'u'))
 
     // On the host, a complete receipt must carry the digest of its frozen plan's own source list.
+    // A file whose hash is not its name, or whose list is not a list, is no frozen plan of this machine.
     const bundleSha = sha256(readFileSync(join(laptop.migrateDir, 'bundle-laptop.json')))
     mkdirSync(join(laptop.migrateDir, 'plans'), { recursive: true })
+    const frozenPlan = { schema: 1, kind: 'plan', hash: unrelated, bundles: [{ machine: 'laptop', sha256: bundleSha }], outputs: [], records: [], list: [idOf(record)] }
+    writeFileSync(join(laptop.migrateDir, 'plans', `${'b'.repeat(64)}.json`), JSON.stringify(frozenPlan))
+    await refusal(/none of the 1 record\(s\) this machine bundled is in a finished plan/u)
+    rmSync(join(laptop.migrateDir, 'plans', `${'b'.repeat(64)}.json`))
+    writeFileSync(join(laptop.migrateDir, 'plans', `${unrelated}.json`), JSON.stringify({ ...frozenPlan, list: idOf(record) }))
+    await refusal(/none of the 1 record\(s\) this machine bundled is in a finished plan/u)
     writeFileSync(join(laptop.migrateDir, 'plans', `${unrelated}.json`), JSON.stringify({ schema: 1, kind: 'plan', hash: unrelated, bundles: [{ machine: 'laptop', sha256: bundleSha }], outputs: [], records: [], list: [idOf(record)] }))
     await refusal(new RegExp(`the board's receipt for plan ${unrelated} carries another source list digest than this machine's frozen plan`, 'u'))
     rmSync(join(laptop.migrateDir, 'plans'), { recursive: true })
@@ -1720,6 +1727,79 @@ test('M3 round 1, Should 5: export reads the waiting guidance writes before its 
   writeFileSync(join(outbox, retire), JSON.stringify({ ...readJson(join(outbox, retire)), epoch: '0' }))
   assert.doesNotMatch(await ok(exportRollback(host)), new RegExp(`^retire ${keptRid} `, 'mu'), 'a retire queued at another epoch is not replayed')
   rmSync(join(outbox, retire))
+})
+
+test('M3 round 1, Should 4: admin.md\'s loops split lines by their command, skip comments and empty lines, run each retire once per Field Guide ID, and make Field Guide\'s paths absolute before they change directory', async () => {
+  const laptop = machine({ name: 'laptop-loops', config: { mode: 'off' } })
+  mkdirSync(join(laptop.home, 'state', 'devchat'), { recursive: true })
+  writeFileSync(stateFile(laptop, 'switch.json'), JSON.stringify({ schema: 1, guidance: 'devchat', at: '2026-12-02T00:00:00Z', plan: '' }))
+  const dir = join(laptop.home, 'state', 'devchat', 'local', 'guide')
+  mkdirSync(dir, { recursive: true })
+  const source = fid(15001)
+  const local = ({ text, state, mig }) => {
+    const rid = localRidOf({ repo: null, subject: 'testing', text })
+    const labels = { ...recordLabels({ rid, subject: 'testing', state, origin: 'explicit', created: '2026-12-02' }), ...(state === 'active' ? {} : { act: '2' }), ...(mig ? { 'mig.1': mig } : {}) }
+    writeFileSync(join(dir, `${rid}.json`), JSON.stringify({ schema: 1, rid, repo: null, text, labels, observations: [] }))
+  }
+  // Two retired copies of one Field Guide source under two rids, and a capture whose text holds U+2028 and U+202E.
+  local({ text: 'Retire the loop source once.', state: 'withdrawn', mig: source })
+  local({ text: 'Retire the loop source once, again.', state: 'withdrawn', mig: source })
+  const unusual = 'Keep the line\u2028whole and \u202eordered.'
+  local({ text: unusual, state: 'active' })
+  const output = await ok(exportRollback(laptop))
+  const guideLines = output.split('\n').filter((line) => /^(?:create|retire) g-/u.test(line))
+  assert.equal(guideLines.length, 3)
+  const create = guideLines.find((line) => line.startsWith('create '))
+  assert.ok(!/[\u2028\u202e]/u.test(create) && create.includes('\\u2028') && create.includes('\\u202e'), 'the create line escapes U+2028 and U+202E in its JSON')
+
+  const listDir = join(root, 'loop-lists')
+  mkdirSync(join(listDir, 'shared'), { recursive: true })
+  await git(['init', '-q', join(listDir, 'shared')])
+  // A todo whose text holds Field Guide's variable is still a todo line; a comment that does is no line.
+  const todo = `create ${'t'}-${'0'.repeat(26)} local printf '%s\\n' 'Ship $\{FIELD_GUIDE_CLI:? docs' >> todo.log`
+  writeFileSync(join(listDir, 'rollback-laptop.txt'), [`# node "$\{FIELD_GUIDE_CLI:?x}" submit`, '', todo, ...guideLines, ''].join('\n'))
+  writeFileSync(join(listDir, 'rollback-other.txt'), [...guideLines, ''].join('\n'))
+  const log = join(root, 'loop-field-guide.log')
+  writeFileSync(join(listDir, 'fake-field-guide.mjs'), `import { appendFileSync, readFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd(), stdin: args.at(-1) === '/dev/stdin' ? readFileSync(0, 'utf8') : null }) + '\\n')
+`)
+  const doc = readFileSync(join(pluginRoot, 'skills/devchat/references/admin.md'), 'utf8')
+  const [todoLoop, guideLoop] = [...doc.matchAll(/^ {2}```sh\n([\s\S]*?)^ {2}```$/gmu)].map(([, body]) => body.replace(/^ {2}/gmu, ''))
+  // Both paths relative to the list folder: the loop must make them absolute before it changes directory.
+  const env = { PATH: `${dirname(process.execPath)}:${toolsDir}:/usr/bin:/bin`, FIELD_GUIDE_CLI: 'fake-field-guide.mjs', FIELD_GUIDE_ROOT: 'fg-copy', SHARED: join(listDir, 'shared'), CHECKOUTS: join(listDir, 'checkouts') }
+  const todoRun = spawnSync('/bin/sh', ['-c', todoLoop], { cwd: listDir, env, encoding: 'utf8' })
+  assert.equal(todoRun.status, 0, todoRun.stderr)
+  assert.equal(readFileSync(join(listDir, 'todo.log'), 'utf8'), 'Ship ${FIELD_GUIDE_CLI:? docs\n', 'the todo loop runs the todo line, once')
+  assert.equal(existsSync(log), false, 'the todo loop runs no guidance line')
+  const guideRun = spawnSync('/bin/sh', ['-c', guideLoop], { cwd: listDir, env, encoding: 'utf8' })
+  assert.equal(guideRun.status, 0, guideRun.stderr)
+  assert.equal(readFileSync(join(listDir, 'todo.log'), 'utf8').split('\n').length, 2, 'the guidance loop runs no todo line')
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.deepEqual(calls.map(({ args }) => args[0]), ['transition', 'submit'], 'one retire for the one source, and the create once across both lists')
+  assert.equal(JSON.parse(calls[0].stdin).targetId, source)
+  assert.equal(JSON.parse(calls[1].args.at(-1)).learning, unusual, 'the escaped JSON reads back as the record\'s text')
+  assert.ok(calls.every(({ args, cwd }) => realpathSync(cwd) === realpathSync(join(listDir, 'shared')) && args[args.indexOf('--guide-root') + 1] === join(listDir, 'fg-copy')))
+})
+
+test('M3 round 1, nits: migrate local refuses a manifest whose replay list collect did not write, and a store gone since collect, before it reads the board', async () => {
+  const laptop = machine({ name: 'laptop-nits', config: { mode: 'off' } })
+  const store = writeStore(join(laptop.home, 'fg'), [shared(learning('nits kept'))])
+  await ok(laptop.run(['migrate', 'collect', '--guide-root', store]))
+  const manifestFile = join(laptop.migrateDir, 'collected.json')
+  const manifest = readJson(manifestFile)
+  for (const replay of [[{ id: 'not an id', from: 'active', to: null }], [{ id: fid(15101), from: 'active', to: 7 }], [{ id: fid(15101), from: 'active', to: 'line\nbreak' }]]) {
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, replay }))
+    const refused = await migrateLocal(laptop, { guideRoot: store })
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /^devchat: migrate\/collected\.json is not a manifest collect wrote\. Nothing was written\./u, JSON.stringify(replay))
+  }
+  writeFileSync(manifestFile, JSON.stringify(manifest))
+  const gone = join(laptop.home, 'fg-moved')
+  const moved = await migrateLocal(laptop, { guideRoot: gone })
+  assert.equal(moved.status, 1)
+  assert.match(moved.stderr, new RegExp(`^devchat: this machine collected a Field Guide store, and ${gone} holds none now: pass the store collect read with --guide-root\\. Nothing was written\\.`, 'u'))
+  assert.equal(flagOf(laptop), null)
 })
 
 test('M10a: a sync that stops after the local moves writes neither switch-store.json nor the flag, and a rerun finishes', async () => {

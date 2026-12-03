@@ -3357,8 +3357,10 @@ const fieldGuideSubmission = ({ where, subject, text, state }) => ({
   ...(state === 'active' ? { explicitPreference: true } : {}), evidence: rollbackEvidence,
 })
 const fieldGuideWithdrawal = (id) => ({ schemaVersion: 1, action: 'withdraw', targetId: id, reason: 'Retired in devchat, replayed by its rollback list.', source: 'devchat-rollback' })
+// lineSafe escapes, inside the JSON's strings, the characters JSON.stringify leaves as they are
+// that would break or reorder the line in a terminal or a file reader (U+2028, bidi controls).
 const guideCreateLine = ({ rid, where, subject, text, state }) => ({
-  op: 'create', rid, line: `create ${rid} ${where} ${fieldGuideCommand('submit')} --input-json ${shellQuote(JSON.stringify(fieldGuideSubmission({ where, subject, text, state })))}`,
+  op: 'create', rid, line: `create ${rid} ${where} ${fieldGuideCommand('submit')} --input-json ${shellQuote(lineSafe(JSON.stringify(fieldGuideSubmission({ where, subject, text, state }))))}`,
 })
 const guideRetireLine = ({ rid, where, id }) => ({
   op: 'retire', rid, line: `retire ${rid} ${where} printf '%s' ${shellQuote(JSON.stringify(fieldGuideWithdrawal(id)))} | ${fieldGuideCommand('transition')} --input /dev/stdin`,

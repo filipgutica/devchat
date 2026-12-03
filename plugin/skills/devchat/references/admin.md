@@ -66,17 +66,18 @@ devchat msg ack <delivery id> <nonce> --profile coordinator
 - Export compares the repo `gh` resolves to now with the one import claimed on this machine, and stops when they differ. Every command names the repo with `-R`.
 - A record whose rid is not a devchat rid, which only a hand-edited or corrupt file holds, gets no line, and the header counts it as `N records skipped: malformed rid`.
 - To roll back, run every line from every machine's list, in order. Every list must name the same repo.
-- To replay, save each machine's list as `rollback-<machine>.txt` in one folder, then run this from that folder. It skips `#` lines and guidance lines (see Moving guidance from Field Guide), runs each command (everything after the third space) with `sh`, names each line that failed, and exits non-zero if any did. GitHub's issue list can take a few seconds to show a new issue, so the loop runs each `create` rid once, even when several lists hold it. Rerun it after fixing the cause, a minute or more after the last run, so GitHub's list can show the issues that run created.
+- To replay, save each machine's list as `rollback-<machine>.txt` in one folder, then run this from that folder. It skips `#` lines, empty lines, and guidance lines (a `retire`, or a `create` whose command starts with `node "${FIELD_GUIDE_CLI:?`; see Moving guidance from Field Guide), runs each command (everything after the third space) with `sh`, names each line that failed, and exits non-zero if any did. GitHub's issue list can take a few seconds to show a new issue, so the loop runs each `create` rid once, even when several lists hold it. Rerun it after fixing the cause, a minute or more after the last run, so GitHub's list can show the issues that run created.
 
   ```sh
   (
     failed=0 created=' '
     for list in rollback-*.txt; do
       while IFS= read -r line; do
-        case $line in '#'* | '' | *'${FIELD_GUIDE_CLI:?'*) continue ;; esac
+        case $line in '#'* | '') continue ;; esac
         op=${line%% *}; rid=${line#* }; rid=${rid%% *}
-        case "$op$created" in "create"*" $rid "*) continue ;; esac
         cmd=${line#* }; cmd=${cmd#* }; cmd=${cmd#* }
+        case $op:$cmd in retire:* | 'create:node "${FIELD_GUIDE_CLI:?'*) continue ;; esac
+        case "$op$created" in "create"*" $rid "*) continue ;; esac
         if sh -c "$cmd" </dev/null; then
           if [ "$op" = create ]; then created="$created$rid "; fi
         else
@@ -242,43 +243,55 @@ devchat migrate local [--guide-root <path>]
 2. Run `devchat migrate local`.
 3. Restart open sessions. Until one restarts it keeps Field Guide's hook, and a capture there lands in Field Guide's store.
 
-`migrate local` turns nothing off itself. It runs `claude plugin list --json` and `codex plugin list --json` when they are on PATH, and refuses while either lists a `field-guide@*` plugin as enabled, printing the commands of step 1. A command that is not on PATH is skipped, and the output says which. A command that fails or prints something else refuses: the check never passes on a guess. Then, reading the board with GETs only:
+`migrate local` turns nothing off itself. It runs `claude plugin list --json` and `codex plugin list --json` when they are on PATH, and refuses while either lists a `field-guide@*` plugin as enabled, printing the commands of step 1; a Claude Code plugin that this project's settings turn on (`projectEnabled`) gets its own `--scope project` line. A command that is not on PATH is skipped, and the output says which. A command that fails, or prints any entry without a string ID and a boolean `enabled` (and, from Claude Code, a `projectEnabled` that is absent or boolean), refuses: the check never passes on a guess. Then, reading the board with GETs only:
 
-- With no `memory.md` in `~/.field-guide` (or `--guide-root`), a fresh machine, it writes the flag at once.
+- With no `memory.md` in `~/.field-guide` (or `--guide-root`), a fresh machine, it writes the flag at once; but not when this machine already collected a store, or when the store's directory holds Field Guide's other files without `memory.md`. A store root that is a symbolic link, not a directory, or unreadable refuses: pass the real directory with `--guide-root`.
 - It refuses without this machine's manifest (`collect` first), and when the store's digest differs from the manifest's, naming each changed ID as `new`, `changed`, or `gone`: run `collect --late` here, `plan --late` and `apply` on the host, then `migrate local` again.
-- It refuses while a plan holds the board (`migrating`), and unless a receipt in `sys` is complete (`listed=1`, `done=1`, and a digest). Only a root counts, never a reply with the same labels. On the host, the receipt of the frozen plan that holds this machine's bundle must carry that plan's own source list digest.
-- Every record this machine bundled must be on the board: a `mig.<n>` label maps its ID, the source list holds it, or a record with the rid of its learning stands. A record of this machine's late bundle may be missing once that bundle's plan finished: its apply left it at a cap or over 400. Any other missing record refuses, by ID.
-- Each active or candidate record the board does not hold moves to `local/guide/`, under the rid a local capture gets, with `mig.1=<its ID>` and no observations. A file that already holds its rid stays. A record `local/guide/` cannot hold (not a github.com repo, over 400, or text the guard refuses) stays in Field Guide's files, and the output names it by ID and class.
+- It refuses while a plan holds the board (`migrating`), and unless a receipt in `sys` is complete (`listed=1`, `done=1`). Only a root by the board marker's own author counts, never a reply with the same labels. Each complete receipt's parts, the replies `devchat-host migrate sources` posts under it (`docs/layout.md`, Receipt parts), must rebuild both its digests, or it refuses: a receipt from a `devchat-host` older than `migrate 3` has none. On the host, the receipt of the frozen plan that holds this machine's bundle must carry that plan's own source list digest.
+- What the board covers is what the complete receipts' parts say, nothing else: a source a plan retired, or a source a plan's records line maps to a channel this machine pulls (`guide/global`, or a project channel its allowlist names) where a record with that rid stands, in any state. A `mig.<n>` label on some record, a row of the shared source list (which an abandoned plan also wrote), and a record that happens to say the same learning never count. It reads only `guide/global`, its allowlisted channels, and the channels those lines name that it pulls: no record it holds names a channel to read.
+- It refuses when this machine bundled records and no finished plan names any of them, normal or late: its bundle was never planned. Copy it to the host first.
+- Each active or candidate record the board does not cover moves to `local/guide/`, under the rid a local capture gets, with `mig.1=<its ID>` and no observations: a record no plan took, one a plan mapped to a channel outside this machine's allowlist, and one a late apply left at a cap. A file that already holds its rid stays. A record `local/guide/` cannot hold (not a github.com repo, over 400, or text the guard refuses) stays in Field Guide's files, and the output names it by ID and class.
 - It syncs, pulling the snapshot with guidance, and refuses when that sync stops.
-- It writes `switch-store.json` (the store's path, digest, and each record's ID and state), then the flag, last, with one rename: `{schema: 1, guidance: "devchat", at, plan}`. On the host `plan` is the plan that holds its bundle, else this machine's late plan, else the newest complete receipt's.
-- It prints what it moved and kept, `devchat guide retire <rid>` for each record that was retired in Field Guide after `collect` (run it), the confirmations to give again with `confirm fg:<rid>`, and the restart line.
+- Then it reads the store, the board marker, and the receipts again, and refuses when any changed since it read them first (`the Field Guide store changed while migrate local ran`, or `the board changed while migrate local ran (<what>)`): nothing more is written, and a rerun once things settle starts over.
+- It retires each `local/guide/` record whose every `mig.<n>` source is now retired or gone in Field Guide's store, and prints `retired <rid> in local/guide/`.
+- It writes `switch-store.json` (the store's path, digest, and each record's ID and state), then the flag, last, with one rename: `{schema: 1, guidance: "devchat", at, plan}`. On the host `plan` is the plan that holds its bundle, else the newest finished plan that names one of its records, else this machine's late plan, else the newest finished plan.
+- It prints what it moved and kept, and for each record retired in Field Guide after `collect`: `devchat guide retire <rid>` for the board record a finished plan maps it to (run it), when every source that record merges is now retired; a `review:` line instead when another of its sources is still live in Field Guide, since retiring the merged record would retire that learning too; else a note. Then the confirmations to give again with `confirm fg:<rid>`, and the restart line.
+
+`migrate local` does not lock the board against another machine's apply. It needs no lock: the claim it reads is the host's, and a plan that claims the board after this machine's flag is written posts its own records under its own receipt, and changes nothing this machine moved, kept, or switched; the next `migrate local` on a machine whose store changed reads that plan too. What it must not do is decide on a board that changes under it, which the reread right before the switch rules out.
 
 A refusal before the switch leaves no guidance hook on, so it also prints how to turn Field Guide back on meanwhile: `claude plugin enable …`, and `enabled = true` in Codex's config. A rerun after the switch refreshes `switch-store.json` and leaves the flag as it is.
 
-After the switch, `devchat doctor` compares Field Guide's store with `switch-store.json`, and fails with `Field Guide store changed since the switch: N records` when a session that was open before it captured or retired there. Run `devchat migrate collect --late`, `plan --late` and `apply` on the host, then `devchat migrate local` here again.
+After the switch, `devchat doctor` compares Field Guide's store with `switch-store.json`, and fails with `Field Guide store changed since the switch: N records` when a session that was open before it captured or retired there. Run `devchat migrate collect --late`, `plan --late` and `apply` on the host, then `devchat migrate local` here again. It also fails when `switch.json` is there without `switch-store.json`, when `switch-store.json` is not the file `migrate local` wrote, and when the store cannot be read.
 
 **Rolling guidance back.** After the switch, `admin export --rollback` adds guidance lines, in the same `<op> <rid> <where> <command>` form, where `<where>` is `shared` or `<owner>/<repo>`:
 
 - `create`, for an active or candidate record that maps no Field Guide ID (no `mig.<n>` label), on the board, in `local/guide/`, or as a capture waiting in `outbox/guide/`: Field Guide's `submit`, an active record as an explicit preference.
-- `retire`, for each source of a migrated record that is now withdrawn, superseded, or archived, or has a retire waiting: Field Guide's `transition` with a `withdraw`, its input on stdin.
+- `retire`, for each source of a migrated record that is now withdrawn, superseded, or archived, or has a retire waiting for this board at its current epoch: Field Guide's `transition` with a `withdraw`, its input on stdin. Export reads the waiting writes before it pulls the board, so a write a sync sends meanwhile is listed once or twice, never left out.
 - Not replayed: triggers, pins, observations, promotions, and the undo of a retire.
 - Every machine's list holds the board's lines, so the loop below runs each line once, however many lists hold it. A retire whose source Field Guide already withdrew, in a later run of the loop, fails harmlessly.
 - With the work lanes on, a local or waiting record whose text the lane refuses gets no line; the header counts it. A waiting write in `outbox/guide/` that cannot be read gets no line either; the header counts it too.
 
-Each command runs `node "$FIELD_GUIDE_CLI"` with `--repo-root .`, and `--guide-root "$FIELD_GUIDE_ROOT"` when that is set. Save each machine's list as `rollback-<machine>.txt` in one folder, and run this from that folder. Set `FIELD_GUIDE_CLI` to Field Guide's `field-guide.mjs`, `SHARED` to any git checkout (for shared lines), and `CHECKOUTS` to a folder with a checkout of each `<owner>/<repo>` at `CHECKOUTS/<owner>/<repo>`. It runs only guidance lines, each once and from its checkout, names each line that failed, and exits non-zero if any did.
+Each command runs `node "$FIELD_GUIDE_CLI"` with `--repo-root .`, and `--guide-root "$FIELD_GUIDE_ROOT"` when that is set. Save each machine's list as `rollback-<machine>.txt` in one folder, and run this from that folder. Set `FIELD_GUIDE_CLI` to Field Guide's `field-guide.mjs`, `SHARED` to any git checkout (for shared lines), and `CHECKOUTS` to a folder with a checkout of each `<owner>/<repo>` at `CHECKOUTS/<owner>/<repo>`; the loop makes `FIELD_GUIDE_CLI` and `FIELD_GUIDE_ROOT` absolute before it changes directory. It runs only guidance lines (a `retire`, or a `create` whose command starts with `node "${FIELD_GUIDE_CLI:?`), skipping `#` and empty lines: each `create` line once, and each `retire` once per Field Guide ID, however many lists or records hold it, each from its checkout. It names each line that failed, and exits non-zero if any did. Field Guide refuses a `withdraw` whose target the store does not hold, or holds as no longer candidate or active, as when an earlier run or a consolidation in Field Guide already retired it: the loop names that line as failed, and it needs nothing more.
 
   ```sh
   (
     : "${FIELD_GUIDE_CLI:?}" "${SHARED:?}" "${CHECKOUTS:?}"
+    case $FIELD_GUIDE_CLI in /*) ;; *) FIELD_GUIDE_CLI=$PWD/$FIELD_GUIDE_CLI ;; esac
+    case ${FIELD_GUIDE_ROOT:-/} in /*) ;; *) FIELD_GUIDE_ROOT=$PWD/$FIELD_GUIDE_ROOT ;; esac
+    export FIELD_GUIDE_CLI FIELD_GUIDE_ROOT
     nl=$(printf '\n.'); nl=${nl%.}
     failed=0 seen=$nl
     for list in rollback-*.txt; do
       while IFS= read -r line; do
-        case $line in *'${FIELD_GUIDE_CLI:?'*) ;; *) continue ;; esac
-        case $seen in *"$nl$line$nl"*) continue ;; esac
-        seen=$seen$line$nl
+        case $line in '#'* | '') continue ;; esac
+        op=${line%% *}
         where=${line#* }; where=${where#* }; where=${where%% *}
         cmd=${line#* }; cmd=${cmd#* }; cmd=${cmd#* }
+        case $op:$cmd in retire:* | 'create:node "${FIELD_GUIDE_CLI:?'*) ;; *) continue ;; esac
+        key=$line
+        if [ "$op" = retire ]; then key=${line#*'"targetId":"'}; key=retire:${key%%'"'*}; fi
+        case $seen in *"$nl$key$nl"*) continue ;; esac
+        seen=$seen$key$nl
         if [ "$where" = shared ]; then dir=$SHARED; else dir=$CHECKOUTS/$where; fi
         if ! (cd "$dir" && sh -c "$cmd" </dev/null); then
           printf 'FAILED %s: %s\n' "$list" "$line" >&2; failed=1
