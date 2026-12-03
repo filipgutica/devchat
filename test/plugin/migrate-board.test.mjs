@@ -1029,7 +1029,14 @@ exec '${stub}' "$@"
   resetProxy()
   const result = await host.run(['migrate', 'apply', '--plan', hash, '--host-bin', old])
   assert.equal(result.status, 1)
-  assert.equal(result.stderr, `devchat: ${old} does not take this plugin's migrate steps (it needs migrate 2, from devchat-host migrate capabilities): update devchat-host first, then run devchat-host install. Nothing was applied.\n`)
+  assert.equal(result.stderr, `devchat: ${old} does not take this plugin's migrate steps (it needs migrate 3, from devchat-host migrate capabilities): update devchat-host first, then run devchat-host install. Nothing was applied.\n`)
+  // A devchat-host that answers migrate 2 binds records but publishes no receipt parts, which migrate local reads.
+  const two = join(host.home, 'two-devchat-host')
+  writeFileSync(two, `#!/bin/sh\nif [ "$2" = capabilities ]; then echo 'migrate 2'; exit 0; fi\nexec '${stub}' "$@"\n`)
+  chmodSync(two, 0o755)
+  const older = await host.run(['migrate', 'apply', '--plan', hash, '--host-bin', two])
+  assert.equal(older.status, 1)
+  assert.match(older.stderr, /two-devchat-host does not take this plugin's migrate steps \(it needs migrate 3/u)
   assert.equal(stubCalls().length, calls, 'no devchat-host step ran')
   assert.equal((await markerLabels()).migrating, undefined, 'the board is not claimed')
   assert.deepEqual(posts(), [])
@@ -1162,7 +1169,7 @@ test('R3-2: a sources step whose stdin is cut short writes nothing, and the reru
   resetProxy()
   const cut = await apply(host, hash)
   assert.equal(cut.status, 1, 'a cut stdin never certifies the list')
-  assert.match(cut.stderr, /the source IDs on stdin have digest [0-9a-f]{64}, not [0-9a-f]{64}, the list devchat-host read: nothing was written/u)
+  assert.match(cut.stderr, /the stdin is not the JSON devchat-host passed \(a stdin cut short\): nothing was written/u)
   assert.match(cut.stderr, new RegExp(`devchat-host migrate sources exited 1\\. This plan may still hold the board: run apply again to resume, or let go of it with devchat-host migrate abandon --plan ${hash}\\.`, 'u'))
   assert.deepEqual(await receiptOf(hash), [], 'no receipt')
   assert.ok(!(await sourceList()).includes(record.id), 'nothing listed')
@@ -1430,8 +1437,20 @@ const otherBoard = async (name) => {
   return { other, otherProxy, otherMarker, stop: async () => { otherProxy.close(); await other.stop() } }
 }
 const receiptOn = ({ on, plan, labels }) => postAsHost({ on, channel: 'sys', id: `migration-receipt:${plan}`, text: 'devchat migration receipt', labels: { kind: 'migration-receipt', plan, ...labels } })
+// A plan as devchat-host writes it on board `on`, as the service account: claim, then sources with
+// its list and records file, then release, or abandon (`finish: false`).
+const hostPlanOn = ({ on, plan, list, records = '', finish = true }) => hostRun({ on, script: `
+  const { abandonMigration, claimMigration, postSources, releaseMigration } = await import(${JSON.stringify(join(repoRoot, 'src/host/migrate.ts'))})
+  const handle = board()
+  const log = () => {}
+  await claimMigration(handle, ${JSON.stringify(plan)}, log)
+  await postSources(handle, ${JSON.stringify(plan)}, ${JSON.stringify(list)}, ${JSON.stringify(records)}, log)
+  if (${finish}) await releaseMigration(handle, ${JSON.stringify(plan)}, ${JSON.stringify(records)}, log)
+  else await abandonMigration(handle, ${JSON.stringify(plan)}, log)
+  process.stdout.write('{}')` })
 
-test('M10a, M13: migrate local refuses with no receipt, a reply that carries one, a receipt without listed or done, another digest, migrating set, or no board, and writes no flag; a fresh machine switches at once', async () => {
+
+test('M10a, M13: migrate local refuses with no receipt, a reply that carries one, a receipt without listed or done, migrating set, a complete receipt without its parts, a bundle no finished plan took, another digest, or no board, and writes no flag; a fresh machine switches at once', async () => {
   const { other, otherProxy, otherMarker, stop } = await otherBoard('receipt-board')
   try {
     const laptop = machine({ name: 'laptop', config: { mode: 'read', boardUrl: otherProxy.url } })
@@ -1459,24 +1478,27 @@ test('M10a, M13: migrate local refuses with no receipt, a reply that carries one
     await ownerRequest({ on: other, path: `/messages/${otherMarker.id}/labels`, method: 'POST', body: { set: { migrating: plan } } })
     await refusal(new RegExp(`plan ${plan} holds the board: let its apply finish on the host`, 'u'))
     await ownerRequest({ on: other, path: `/messages/${otherMarker.id}/labels`, method: 'POST', body: { unset: ['migrating'] } })
-    // The receipt is complete now, but the record is not on this board.
-    await refusal(new RegExp(`1 record\\(s\\) this machine bundled are not on the board[^\\n]*\\n {2}${idOf(record)}`, 'u'))
+    // The receipt is complete now, but it has no parts: devchat-host publishes them (migrate 3).
+    await refusal(new RegExp(`the board's receipt for plan ${plan} is complete, but its parts do not rebuild its digests: update devchat-host on the host`, 'u'))
+    await ownerRequest({ on: other, path: `/messages/${receipt.id}/labels`, method: 'POST', body: { unset: ['done'] } })
+    // A finished plan that names none of this machine's records did not take its bundle.
+    const unrelated = 'c'.repeat(64)
+    hostPlanOn({ on: other, plan: unrelated, list: [fid(9100)] })
+    await refusal(new RegExp(`none of the 1 record\\(s\\) this machine bundled is in a finished plan[^\\n]*\\n {2}${idOf(record)}`, 'u'))
 
     // On the host, a complete receipt must carry the digest of its frozen plan's own source list.
     const bundleSha = sha256(readFileSync(join(laptop.migrateDir, 'bundle-laptop.json')))
     mkdirSync(join(laptop.migrateDir, 'plans'), { recursive: true })
-    writeFileSync(join(laptop.migrateDir, 'plans', `${plan}.json`), JSON.stringify({ schema: 1, kind: 'plan', hash: plan, bundles: [{ machine: 'laptop', sha256: bundleSha }], outputs: [], records: [], list: [idOf(record)] }))
-    await refusal(new RegExp(`the board's receipt for plan ${plan} carries another source list digest than this machine's frozen plan`, 'u'))
+    writeFileSync(join(laptop.migrateDir, 'plans', `${unrelated}.json`), JSON.stringify({ schema: 1, kind: 'plan', hash: unrelated, bundles: [{ machine: 'laptop', sha256: bundleSha }], outputs: [], records: [], list: [idOf(record)] }))
+    await refusal(new RegExp(`the board's receipt for plan ${unrelated} carries another source list digest than this machine's frozen plan`, 'u'))
     rmSync(join(laptop.migrateDir, 'plans'), { recursive: true })
 
-    // The source list read across two pages: the record is listed only on the second.
-    const list = postAsHost({ on: other, channel: 'sys', id: 'migration-sources', text: 'devchat migration source list', labels: { kind: 'migration-sources' } })
-    hostRun({ on: other, script: `const handle = board()
-      for (let n = 0; n < 500; n += 1) await handle.reply(${JSON.stringify(list.id)}, { text: 'guidance:v1:' + String(n).padStart(64, '0') })
-      await handle.reply(${JSON.stringify(list.id)}, { text: ${JSON.stringify(idOf(record))} })
-      process.stdout.write('{}')` })
+    // A plan whose parts run past one page of replies: the record is listed only on the second.
+    const finished = 'e'.repeat(64)
+    hostPlanOn({ on: other, plan: finished, list: [...Array.from({ length: 500 }, (_, n) => fid(9200 + n)), idOf(record)] })
     const output = await ok(migrateLocal(laptop, { guideRoot: store }))
-    assert.match(output, new RegExp(`^switched: guidance on this machine now lives in devchat \\(plan ${plan}\\)$`, 'mu'))
+    assert.match(output, new RegExp(`^switched: guidance on this machine now lives in devchat \\(plan ${finished}\\)$`, 'mu'))
+    assert.match(output, /^moved 0 record\(s\) to local\/guide\/, 0 already there$/mu)
     assert.ok(otherProxy.requests.every(({ method }) => method === 'GET'))
 
     // No board to read: the flag is not written.
@@ -1715,4 +1737,126 @@ test('M11: a listed term in a held Field Guide record and in a lane todo queued 
   ]
   for (const [where, text] of places) assert.ok(!text.toLowerCase().includes(term), `the term leaked into ${where}`)
   assert.ok(readFileSync(exported.file, 'utf8').includes(clean.text), 'the export holds the migrated record')
+})
+
+// M3 round 1 (Sol 6.2 and Neon reviews of 5c882a0). Sol's four repros as regression tests, plus the
+// merged-record half of Sol's Must 4. Each fails on 5c882a0; see m3-evidence/r1/README.md.
+
+test('M3 round 1, Sol Must 2 (R1): migrate local covers a source only by a complete receipt whose parts rebuild its digests, never by a mig label or an abandoned plan\'s row; anything else is imported here', async () => {
+  const { other, otherProxy, stop } = await otherBoard('r1-board')
+  try {
+    const laptop = machine({ name: 'laptop', config: { mode: 'read', boardUrl: otherProxy.url } })
+    const missing = shared(learning('r1 missing record'))
+    const retired = shared(learning('r1 retired record'), { status: 'withdrawn' })
+    const store = writeStore(join(laptop.home, 'fg'), [missing, retired])
+    await ok(laptop.run(['migrate', 'collect', '--guide-root', store]))
+    // An unrelated valid root that maps both sources, and a complete receipt with no parts under it.
+    const unrelatedText = learning('r1 unrelated learning')
+    const unrelated = migratedRid({ scope: 'shared', subject: 'pr-review', text: unrelatedText })
+    postAsHost({ on: other, channel: 'guide/global', id: unrelated.rid, text: unrelatedText, labels: { rid: unrelated.rid, state: 'active', act: '1', subject: 'pr-review', origin: 'inferred', created: '2026-11-01', 'mig.1': idOf(missing), 'mig.2': idOf(retired) } })
+    const bare = receiptOn({ on: other, plan: 'd'.repeat(64), labels: { listed: '1', done: '1', digest: 'b'.repeat(64) } })
+    const refused = await migrateLocal(laptop, { guideRoot: store })
+    assert.equal(refused.status, 1, refused.stdout)
+    assert.match(refused.stderr, /the board's receipt for plan d{64} is complete, but its parts do not rebuild its digests/u)
+    assert.equal(flagOf(laptop), null)
+    assert.equal(existsSync(stateFile(laptop, 'local/guide')), false)
+    // The bare receipt is no longer complete. An abandoned plan lists the missing source in the
+    // shared source list; a finished plan lists only the retired one.
+    await ownerRequest({ on: other, path: `/messages/${bare.id}/labels`, method: 'POST', body: { unset: ['done'] } })
+    hostPlanOn({ on: other, plan: 'f'.repeat(64), list: [idOf(missing)], finish: false })
+    hostPlanOn({ on: other, plan: 'e'.repeat(64), list: [idOf(retired)] })
+    const output = await ok(migrateLocal(laptop, { guideRoot: store }))
+    assert.match(output, /^moved 1 record\(s\) to local\/guide\/, 0 already there$/mu)
+    assert.equal(flagOf(laptop).plan, 'e'.repeat(64))
+    const dir = stateFile(laptop, 'local/guide')
+    assert.deepEqual(readdirSync(dir).map((name) => readJson(join(dir, name)).labels['mig.1']), [idOf(missing)])
+  } finally {
+    await stop()
+  }
+})
+
+test('M3 round 1, Sol Must 1 (R2): a capture in the store, or a claim on the board, once the sync begins stops migrate local before switch-store.json and the flag; a rerun once it settles switches', async () => {
+  const kept = shared(learning('r2 kept'))
+  const { host, store } = await migratedHost({ name: 'r2-race', records: [kept] })
+  // The change lands while the proxy holds the sync's first todos read, so it is in place before the sync goes on.
+  const during = (change) => {
+    let done = false
+    proxy.fault = (req) => {
+      if (done || !req.url.includes('channel=todos')) return null
+      done = true
+      return { until: change() }
+    }
+  }
+  during(async () => writeStore(store, [kept, shared(learning('r2 capture during sync'))]))
+  const captured = await migrateLocal(host, { guideRoot: store })
+  assert.equal(captured.status, 1, captured.stdout)
+  assert.match(captured.stderr, /the Field Guide store changed while migrate local ran/u)
+  assert.equal(flagOf(host), null)
+  assert.equal(existsSync(stateFile(host, 'switch-store.json')), false)
+  writeStore(store, [kept])
+  during(() => setMarker({ set: { migrating: 'e'.repeat(64) } }))
+  const claimed = await migrateLocal(host, { guideRoot: store })
+  assert.equal(claimed.status, 1, claimed.stdout)
+  assert.match(claimed.stderr, /the board changed while migrate local ran \(migrating\)/u)
+  assert.equal(flagOf(host), null)
+  assert.equal(existsSync(stateFile(host, 'switch-store.json')), false)
+  await setMarker({ unset: ['migrating'] })
+  resetProxy()
+  assert.match(await ok(migrateLocal(host, { guideRoot: store })), /^switched: /mu)
+})
+
+test('M3 round 1, Sol Must 4 (R3): a record retired in Field Guide after migrate local imported it is retired in local/guide/ too, before switch-store.json takes the new state', async () => {
+  const kept = shared(learning('r3 kept'))
+  const local = tools('Other-Owner/Review', learning('r3 local import'))
+  const { host, store } = await migratedHost({ name: 'r3-local-retire', records: [kept, local] })
+  await ok(migrateLocal(host, { guideRoot: store }))
+  const dir = stateFile(host, 'local/guide')
+  const [file] = readdirSync(dir)
+  const { rid } = readJson(join(dir, file))
+  assert.equal(readJson(join(dir, file)).labels.state, 'active')
+  writeStore(store, [kept, { ...local, status: 'withdrawn' }])
+  await ok(host.run(['migrate', 'collect', '--late', '--guide-root', store]))
+  const output = await ok(migrateLocal(host, { guideRoot: store }))
+  assert.match(output, new RegExp(`^retired ${rid} in local/guide/: its Field Guide source ${idOf(local)} is retired there$`, 'mu'))
+  assert.equal(readJson(join(dir, file)).labels.state, 'withdrawn')
+  assert.equal(readJson(stateFile(host, 'switch-store.json')).records.find(({ id }) => id === idOf(local)).state, 'withdrawn')
+  assert.doesNotMatch(await ok(migrateLocal(host, { guideRoot: store })), /^retired /mu, 'a rerun retires nothing more')
+})
+
+test('M3 round 1, Sol Must 4: a retire in Field Guide after collect retires a merged board record only once every source it merges is retired; until then migrate local prints it for review', async () => {
+  const host = await hostOf('r1-merge')
+  const [a, b] = [shared(learning('merge source a')), shared(learning('merge source b'))]
+  const store = writeStore(join(host.home, 'fg'), [a, b])
+  await ok(host.run(['migrate', 'collect', '--guide-root', store]))
+  mkdirSync(join(host.migrateDir, 'bundles'), { recursive: true })
+  writeFileSync(join(host.migrateDir, 'bundles', 'r1-merge.json'), readFileSync(join(host.migrateDir, 'bundle-r1-merge.json'), 'utf8'))
+  await ok(host.run(['migrate', 'plan', '--items', '--machines', 'r1-merge']))
+  writeFileSync(join(host.home, 'plan.json'), JSON.stringify({ schema: 1, outputs: [{ action: 'merge', sources: [idOf(a), idOf(b)], subject: 'pr-review', text: learning('merged') }] }))
+  const hash = /^plan ([0-9a-f]{64})$/mu.exec(await ok(host.run(['migrate', 'plan', '--from', join(host.home, 'plan.json')])))[1]
+  resetProxy()
+  await ok(apply(host, hash))
+  const [{ rid }] = frozenOf(host, hash).records
+  writeStore(store, [{ ...a, status: 'withdrawn' }, b])
+  await ok(host.run(['migrate', 'collect', '--late', '--guide-root', store]))
+  const one = await ok(migrateLocal(host, { guideRoot: store }))
+  assert.match(one, new RegExp(`^review: ${rid} in guide/global merges ${idOf(a)} with 1 other source still live in Field Guide: retire it with devchat guide retire ${rid} only if none of its learning still holds$`, 'mu'))
+  assert.doesNotMatch(one, /^devchat guide retire/mu)
+  writeStore(store, [{ ...a, status: 'withdrawn' }, { ...b, status: 'withdrawn' }])
+  await ok(host.run(['migrate', 'collect', '--late', '--guide-root', store]))
+  const both = await ok(migrateLocal(host, { guideRoot: store }))
+  assert.deepEqual(both.split('\n').filter((line) => line.startsWith('devchat guide retire') || line.startsWith('review:')), [`devchat guide retire ${rid}`])
+})
+
+test('M3 round 1, Sol Must 3 (R4): a record a finished plan mapped to a channel outside this machine\'s allowlist is imported to local/guide/, and no request names that channel', async () => {
+  const project = tools('Other-Owner/Review', learning('r4 project guidance'))
+  await migratedHost({ name: 'r4-host', records: [project], config: { allowlist: ['other-owner'] } })
+  const laptop = machine({ name: 'r4-laptop', config: { mode: 'read' } })
+  const store = writeStore(join(laptop.home, 'fg'), [project])
+  await ok(laptop.run(['migrate', 'collect', '--guide-root', store]))
+  resetProxy()
+  const output = await ok(migrateLocal(laptop, { guideRoot: store }))
+  assert.match(output, /^moved 1 record\(s\) to local\/guide\/, 0 already there$/mu)
+  const dir = stateFile(laptop, 'local/guide')
+  assert.deepEqual(readdirSync(dir).map((name) => readJson(join(dir, name))).map(({ repo, text, labels }) => [repo, text, labels['mig.1']]), [['other-owner/review', project.text, idOf(project)]])
+  assert.deepEqual(proxy.requests.filter(({ path }) => path.toLowerCase().includes('other-owner')).map(({ path }) => path), [], 'no request names the channel outside the allowlist')
 })

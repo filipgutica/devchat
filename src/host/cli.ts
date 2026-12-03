@@ -198,6 +198,13 @@ async function status(appPort: number, waitSeconds: number) {
 /** What `migrate sources` passes the service account on stdin: the two files' text, as read. */
 const sourcesInput = z.object({ sources: z.string(), records: z.string() }).strict()
 type SourcesInput = z.infer<typeof sourcesInput>
+const readSourcesInput = (text: string) => {
+  try {
+    return sourcesInput.parse(JSON.parse(text))
+  } catch {
+    throw new Error('the stdin is not the JSON devchat-host passed (a stdin cut short): nothing was written. Run devchat migrate apply again')
+  }
+}
 
 /** `devchat-host migrate <action>`: checks its input as the user, then runs the write with one sudo prompt. */
 function migrate(args: string[]) {
@@ -246,7 +253,7 @@ async function migrateBoard(args: string[]) {
   const plan = planHash.parse(values.plan)
   // Parsed before the board is opened, so a bad file writes nothing.
   const input = action === 'sources' || action === 'release' ? readFileSync(0, 'utf8') : ''
-  const { sources: sourcesText, records } = action === 'sources' ? sourcesInput.parse(JSON.parse(input)) : { sources: '', records: input }
+  const { sources: sourcesText, records } = action === 'sources' ? readSourcesInput(input) : { sources: '', records: input }
   const sources = action === 'sources' ? parseSourceIds(sourcesText) : []
   if (action === 'sources') {
     const hex = (flag: string) => z.string().regex(/^[0-9a-f]{64}$/, `${flag} is a SHA-256 in lowercase hex`)

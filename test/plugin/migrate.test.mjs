@@ -601,10 +601,31 @@ test('the store reader follows no symbolic link: a memory.md or an annotations.j
   const linked = join(root, 'fg-linked')
   mkdirSync(linked)
   symlinkSync(join(real, 'memory.md'), join(linked, 'memory.md'))
-  assert.deepEqual(readFieldGuideStore(linked), { problem: 'memory.md is a symbolic link or not a regular file, and this command reads only a regular one' })
+  assert.deepEqual(readFieldGuideStore(linked), { problem: 'memory.md is a symbolic link, and this command reads only a regular file' })
   const annotated = writeStore(join(root, 'fg-linked-annotations'), [shared('Keep the annotations a regular file.')])
   renameSync(join(annotated, 'annotations.json'), join(annotated, 'annotations.real.json'))
   symlinkSync(join(annotated, 'annotations.real.json'), join(annotated, 'annotations.json'))
   assert.deepEqual(readFieldGuideStore(annotated), { problem: "annotations.json is not Field Guide's annotations" })
   assert.equal(readFieldGuideStore(real).records.length, 1, 'the regular store still reads')
+})
+
+test('M3 round 1, Should 7: a store root that is a link, not a directory, or unreadable, and a store without memory.md beside its other files, are problems, not a crash or an absent store', () => {
+  const real = writeStore(join(root, 'fg-root-target'), [shared('Keep the store root a directory.')])
+  assert.equal(readFieldGuideStore(join(root, 'fg-root-missing')), null, 'no directory: no store')
+  const link = join(root, 'fg-root-link')
+  symlinkSync(real, link)
+  assert.deepEqual(readFieldGuideStore(link), { problem: `the Field Guide store ${link} is a symbolic link: pass the directory it points to with --guide-root` })
+  const file = join(real, 'memory.md')
+  assert.deepEqual(readFieldGuideStore(file), { problem: `the Field Guide store ${file} is not a directory` })
+  assert.deepEqual(readFieldGuideStore(join(file, 'below')), { problem: `the Field Guide store ${join(file, 'below')} cannot be read (ENOTDIR)` })
+  const closed = writeStore(join(root, 'fg-root-closed'), [shared('Keep the store readable.')])
+  chmodSync(closed, 0o000)
+  try {
+    assert.deepEqual(readFieldGuideStore(closed), { problem: 'memory.md is not readable (EACCES), and this command reads only a regular file' })
+  } finally {
+    chmodSync(closed, 0o755)
+  }
+  const partial = writeStore(join(root, 'fg-root-partial'), [shared('Keep memory.md beside the rest.')])
+  rmSync(join(partial, 'memory.md'))
+  assert.deepEqual(readFieldGuideStore(partial), { problem: `the Field Guide store ${partial} is incomplete: it holds ${existsSync(join(partial, 'memory.json')) ? 'memory.json' : 'annotations.json'} but no memory.md` })
 })

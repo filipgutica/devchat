@@ -227,7 +227,7 @@ test('migrate against vb serve: claim, sources, and release as the service accou
     // is no longer JSON or holds fewer IDs or records.
     const cut = run(['sources', '--plan', planG, ...bound], stdin(`${source(7)}\n`).slice(0, 40))
     assert.equal(cut.status, 1)
-    assert.match(cut.stderr, /JSON/)
+    assert.match(cut.stderr, /error: the stdin is not the JSON devchat-host passed \(a stdin cut short\): nothing was written/)
     const fewer = run(['sources', '--plan', planG, ...bound], stdin(''))
     assert.equal(fewer.status, 1)
     assert.match(fewer.stderr, new RegExp(`the source IDs on stdin have digest ${digestOf([])}, not ${digestOf([source(7)])}, the list devchat-host read: nothing was written`))
@@ -690,8 +690,7 @@ test('sources publishes the plan\'s own source IDs and records lines under its r
   }
 
   await claimMigration(owner, planA, silent)
-  // A records file must end in a newline, and each line must fit in one post: refused before any write.
-  await assert.rejects(postSources(owner, planA, example.sources, recordsFile.slice(0, -1), silent), /must end with a newline/)
+  // Each records line must fit in one post: refused before any write.
   const long = `guide/global g-${'7'.repeat(32)} active ${Array.from({ length: 140 }, (_, n) => source(n + 1)).join(' ')}\n`
   await assert.rejects(postSources(owner, planA, example.sources, long, silent), /line 1 of the record file is longer than a board post \(10000 characters\): nothing was written/)
   assert.deepEqual((await sysThreads(owner)).filter(({ labels }) => labels.kind !== undefined), [], 'a refused file writes nothing')

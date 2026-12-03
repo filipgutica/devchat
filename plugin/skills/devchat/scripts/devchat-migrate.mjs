@@ -5,7 +5,7 @@
 // devchat-lanes.mjs only, so the client imports it without a cycle. The guard comes in as an
 // argument, as in devchat-lanes.mjs.
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   captureTextRefusal, globalChannel, guideRepoRefusal, isDay, isGithubRepo, isGuideChannel, isGuideRecordLabels, isLabelValue, isSubject, localRidOf, maxGuideText, migratedRid,
@@ -113,21 +113,39 @@ const notAStore = { problem: 'memory.md holds no Field Guide store this command 
 
 // One store file, read through one descriptor that refuses a symbolic link: the store is untrusted
 // input, and a link would send the read elsewhere. Null when the file is missing, `{ problem }`
-// when it is a link or not a regular file, else `{ text }`.
+// when it is a link, not a regular file, or cannot be read (its error code), else `{ text }`.
 const readStoreFile = (path) => {
   let descriptor
   try {
     descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch (error) {
     if (error.code === 'ENOENT') return null
-    if (error.code === 'ELOOP') return { problem: true }
-    throw error
+    return { problem: error.code === 'ELOOP' ? 'a symbolic link' : `not readable (${error.code ?? 'an error'})` }
   }
   try {
-    return fstatSync(descriptor).isFile() ? { text: readFileSync(descriptor, 'utf8') } : { problem: true }
+    return fstatSync(descriptor).isFile() ? { text: readFileSync(descriptor, 'utf8') } : { problem: 'not a regular file' }
+  } catch (error) {
+    return { problem: `not readable (${error.code ?? 'an error'})` }
   } finally {
     closeSync(descriptor)
   }
+}
+
+// The store's other files: with any of them there and no memory.md, the store is incomplete, not absent.
+const storeSideFiles = ['memory.json', 'annotations.json']
+
+// The store directory itself: null when it is missing, else a problem unless it is a directory
+// (a symbolic link to one included: the read never follows a link).
+const storeRootProblem = (guideRoot) => {
+  let stat
+  try {
+    stat = lstatSync(guideRoot)
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    return `the Field Guide store ${guideRoot} cannot be read (${error.code ?? 'an error'})`
+  }
+  if (stat.isSymbolicLink()) return `the Field Guide store ${guideRoot} is a symbolic link: pass the directory it points to with --guide-root`
+  return stat.isDirectory() ? null : `the Field Guide store ${guideRoot} is not a directory`
 }
 
 const memoryBlockOf = (content) => {
@@ -193,9 +211,14 @@ const storeRecordOf = ({ guidance, annotation }) => ({
  * the files are not Field Guide's shape, else `{ records }`. A problem quotes nothing from the files.
  */
 export const readFieldGuideStore = (guideRoot) => {
+  const rootProblem = storeRootProblem(guideRoot)
+  if (rootProblem) return { problem: rootProblem }
   const memoryFile = readStoreFile(join(guideRoot, 'memory.md'))
-  if (memoryFile === null) return null
-  if (memoryFile.problem) return { problem: 'memory.md is a symbolic link or not a regular file, and this command reads only a regular one' }
+  if (memoryFile === null) {
+    const side = storeSideFiles.find((name) => { try { lstatSync(join(guideRoot, name)); return true } catch { return false } })
+    return side ? { problem: `the Field Guide store ${guideRoot} is incomplete: it holds ${side} but no memory.md` } : null
+  }
+  if (memoryFile.problem) return { problem: `memory.md is ${memoryFile.problem}, and this command reads only a regular file` }
   const memory = memoryBlockOf(memoryFile.text)
   const valid = isPlainObject(memory) && Array.isArray(memory.guidance) && memory.guidance.every(isStoreRecord)
     && unique(memory.guidance.map(({ id }) => id)).length === memory.guidance.length
@@ -785,8 +808,9 @@ export const resolveLate = ({ bundle, board, caps, guardReason }) => {
 }
 
 // Migrate local (R3.4c). Each machine checks that the board holds its store's records, keeps the
-// rest in `local/guide/`, and switches its guidance to devchat. The board is read live, as `board`
-// above.
+// rest in `local/guide/`, and switches its guidance to devchat. What the board holds is what the
+// complete receipts in `sys` say, checked by their digests; guide labels and the shared source list
+// never count (guide.json `migration.receipt.parts`).
 
 // The lowercase `<owner>/<repo>` of a project record's github.com identity, or null.
 const storeRepoOf = (record) => {
@@ -794,30 +818,52 @@ const storeRepoOf = (record) => {
   return isGithubRepo(repo) ? repo : null
 }
 
-// The channel and rid a store record's learning has on the board, or null when Board cannot name it.
-const boardPlaceOf = (record) => {
-  const repo = record.scope === 'shared' ? undefined : storeRepoOf(record)
-  if (repo === null) return null
-  const planned = migratedRid({ scope: record.scope, repo, subject: record.subject, text: record.text })
-  return planned.refused === undefined ? planned : null
-}
-
-/** The channels the store records' learnings have on the board, so a read covers them whether or not the board lists them. */
-export const boardChannelsOf = (records) => unique(records.map(boardPlaceOf).filter(Boolean).map(({ channel }) => channel))
+const isRecordRid = (value) => /^g-[0-9a-f]{32}$/u.test(value)
 
 /**
- * The store records the board does not cover (plan §1 `migrate local`, step 5). A record is
- * covered when a `mig.<n>` label maps its ID, the source list holds it, or the rid of its learning
- * stands in its channel.
+ * A complete receipt's parts, checked against its labels: `{ plan, sources, lines }`, where
+ * `sources` holds the plan's own source IDs (each one it retired or rejected) and `lines` its
+ * records lines as `{ channel, rid, state, sources }`, or `{ problem }`, a fixed reason. `replies`
+ * are the receipt's replies by its own author, not deleted.
  */
-export const uncoveredRecords = ({ records, board }) => {
-  const index = boardIndexOf(board)
-  return records.filter((record) => {
-    if (index.mapped.has(record.id) || index.listed.has(record.id)) return false
-    const place = boardPlaceOf(record)
-    return place === null || !index.standing.has(`${place.channel} ${place.rid}`)
+export const receiptPartsOf = ({ labels, replies }) => {
+  const sources = replies.filter((reply) => reply.labels?.part === 'source').map(({ text }) => text)
+  const records = replies.filter((reply) => reply.labels?.part === 'record')
+  const byLine = new Map(records.map((reply) => [reply.labels.line, reply.text]))
+  const lines = Array.from({ length: byLine.size }, (_, index) => byLine.get(String(index + 1)))
+  if (byLine.size !== records.length || lines.some((line) => typeof line !== 'string') || !sources.every((id) => matches(fieldGuideIdPattern, id))) {
+    return { problem: 'holds parts that are not one source ID or one numbered records line each' }
+  }
+  // The records file the lines rebuild: joined by newlines, with a final one or without (a file bound by hand may lack it).
+  const joined = lines.join('\n')
+  if (sourceListDigest(sources) !== labels.digest || ![`${joined}${lines.length > 0 ? '\n' : ''}`, joined].some((text) => hex(text) === labels.records)) {
+    return { problem: 'is complete, but its parts do not rebuild its digests' }
+  }
+  const parsed = lines.map((line) => {
+    const [channel, rid, state, ...mapped] = line.split(' ')
+    const valid = isGuideChannel(channel) && isRecordRid(rid) && ['active', 'candidate'].includes(state) && mapped.length > 0 && mapped.every((id) => matches(fieldGuideIdPattern, id))
+    return valid ? { channel, rid, state, sources: mapped } : null
   })
+  if (parsed.includes(null)) return { problem: 'holds a records line that is not <channel> <rid> <state> <source>...' }
+  return { plan: labels.plan, sources: new Set(sources), lines: parsed }
 }
+
+/**
+ * Whether the board covers a store record's ID (plan §1 `migrate local`, step 5), from the complete
+ * plans' parts: a plan retired it, or maps it in a records line whose channel this machine pulls
+ * (`pulledHere`) and whose rid stands there (`records`, the board's records, any state). Anything
+ * else is this machine's to keep.
+ */
+export const coverageOf = ({ plans, records, pulledHere }) => {
+  const retired = new Set(plans.flatMap(({ sources }) => [...sources]))
+  const standing = new Set(records.map(({ channel, rid }) => `${channel} ${rid}`))
+  const mapped = new Set(plans.flatMap(({ lines }) => lines)
+    .filter(({ channel, rid }) => pulledHere(channel) && standing.has(`${channel} ${rid}`)).flatMap(({ sources }) => sources))
+  return (id) => retired.has(id) || mapped.has(id)
+}
+
+/** The channels the complete plans' records lines name that this machine pulls: the only guidance channels `migrate local` reads. */
+export const receiptChannels = ({ plans, pulledHere }) => unique(plans.flatMap(({ lines }) => lines.map(({ channel }) => channel))).filter(pulledHere)
 
 /**
  * Where an active or candidate record the board does not cover goes on this machine:
@@ -851,29 +897,55 @@ export const isSwitchStore = (value) => hasExactly(value, ['schema', 'at', 'guid
 
 /**
  * The lines `migrate local` prints for the manifest's `replay` list, a change `collect --late`
- * found in a record after the first collect: a record that is now retired or gone retires the
- * active or candidate board record that maps it; any other change only gets a note.
+ * found in a record after the first collect. A record now retired or gone retires the board record
+ * a complete plan's line maps it to, when that record is active or candidate here, only once every
+ * source of the line is retired or gone in the store (`records`); a merged record with a source
+ * still live is printed for review instead. Local copies are reconciled apart (`reconciled`, the
+ * IDs whose local copy was retired). Any other change only gets a note. Each line is printed once.
  */
-export const replayLines = ({ replay, board }) => replay.map(({ id, from, to }) => {
-  const holder = board.records.find(({ labels }) => ['active', 'candidate'].includes(labels.state) && Object.entries(labels).some(([key, value]) => key.startsWith('mig.') && value === id))
-  if ((to === null || isRetired(to)) && holder) return `devchat guide retire ${holder.rid}`
-  return `note: ${id} went from ${from} to ${to ?? 'gone'} in Field Guide after collect; no devchat command replays it`
-})
+export const replayLines = ({ replay, plans, boardRecords, records, reconciled }) => {
+  const live = new Map(records.map((record) => [record.id, record.state]))
+  const isDead = (id) => !live.has(id) || isRetired(live.get(id))
+  const standing = new Map(boardRecords.filter(({ labels }) => ['active', 'candidate'].includes(labels.state)).map(({ channel, rid }) => [`${channel} ${rid}`, rid]))
+  return unique(replay.flatMap(({ id, from, to }) => {
+    const holders = plans.flatMap(({ lines }) => lines).filter(({ channel, rid, sources }) => sources.includes(id) && standing.has(`${channel} ${rid}`))
+    if ((to === null || isRetired(to)) && holders.length > 0) {
+      return holders.map(({ channel, rid, sources }) => {
+        const others = sources.filter((source) => source !== id && !isDead(source)).length
+        return others === 0 ? `devchat guide retire ${rid}`
+          : `review: ${rid} in ${channel} merges ${id} with ${others} other source${others === 1 ? '' : 's'} still live in Field Guide: retire it with devchat guide retire ${rid} only if none of its learning still holds`
+      })
+    }
+    if (reconciled.has(id)) return []
+    return [`note: ${id} went from ${from} to ${to ?? 'gone'} in Field Guide after collect; no devchat command replays it`]
+  }))
+}
 
 const pluginIdPattern = /^field-guide@[A-Za-z0-9._-]{1,128}$/u
 const claudeScopes = ['user', 'project', 'local']
 
 /**
  * The Field Guide plugins one harness's `plugin list --json` answer holds (`harness` is `claude`
- * or `codex`), as `{ enabled, disabled }`: lists of `{ id, scope? }`, where `id` is null for a name
- * that is not a plain plugin ID, so no output prints it. Null when the answer is not that
- * harness's shape.
+ * or `codex`), as `{ enabled, disabled }`: lists of `{ id, scope?, installed, project }`, where
+ * `id` is null for a name that is not a plain plugin ID, so no output prints it, `installed` is
+ * whether its install scope turns it on, and `project` whether Claude Code's project settings turn
+ * it on here, whatever the install scope says. Null when any entry
+ * is not that harness's shape: a string `id` (claude) or `pluginId` (codex), a boolean `enabled`,
+ * and for claude a `projectEnabled` that is absent or boolean. The check never passes on a guess.
  */
 export const fieldGuidePlugins = ({ harness, answer }) => {
   const entries = harness === 'claude' ? answer : answer?.installed
-  if (!Array.isArray(entries) || !entries.every(isPlainObject)) return null
-  const found = entries.map((entry) => ({ entry, id: harness === 'claude' ? entry.id : entry.pluginId })).filter(({ id }) => typeof id === 'string' && id.startsWith('field-guide@'))
-  const isOn = ({ entry }) => entry.enabled === true || (harness === 'claude' && entry.projectEnabled === true)
-  const plugin = ({ entry, id }) => ({ id: pluginIdPattern.test(id) ? id : null, ...(harness === 'claude' && claudeScopes.includes(entry.scope) ? { scope: entry.scope } : {}) })
-  return { enabled: found.filter(isOn).map(plugin), disabled: found.filter((each) => !isOn(each)).map(plugin) }
+  const idOf = (entry) => (harness === 'claude' ? entry.id : entry.pluginId)
+  const isEntry = (entry) => isPlainObject(entry) && typeof idOf(entry) === 'string' && typeof entry.enabled === 'boolean'
+    && (harness !== 'claude' || entry.projectEnabled === undefined || typeof entry.projectEnabled === 'boolean')
+  if (!Array.isArray(entries) || !entries.every(isEntry)) return null
+  const found = entries.filter((entry) => idOf(entry).startsWith('field-guide@'))
+  const isOn = (entry) => entry.enabled || entry.projectEnabled === true
+  const plugin = (entry) => ({
+    id: pluginIdPattern.test(idOf(entry)) ? idOf(entry) : null,
+    ...(harness === 'claude' && claudeScopes.includes(entry.scope) ? { scope: entry.scope } : {}),
+    installed: entry.enabled,
+    project: entry.projectEnabled === true,
+  })
+  return { enabled: found.filter(isOn).map(plugin), disabled: found.filter((entry) => !isOn(entry)).map(plugin) }
 }

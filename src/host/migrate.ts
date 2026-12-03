@@ -133,8 +133,9 @@ export const recordsDigest = (text: string) => createHash('sha256').update(text)
  * source IDs (`part=source`, the reply's text is the ID), and each line of its records file
  * (`part=record`, `line=<n>` from 1, the text is the line without its newline). The source list is
  * shared by every plan, an abandoned one too; these say what this plan alone covers. A client
- * rebuilds the records file as the lines in `line` order, each followed by a newline, and checks it
- * against the receipt's `records` digest, and the IDs against its `digest`.
+ * rebuilds the records file as the lines in `line` order joined by newlines, with a final newline
+ * or without one (a file bound by hand may lack it), and checks it against the receipt's `records`
+ * digest, and the IDs against its `digest`.
  */
 export const receiptParts = { source: 'source', record: 'record' } as const
 
@@ -261,7 +262,6 @@ export async function claimMigration(handle: Board, plan: string, log: Log) {
 export async function postSources(handle: Board, plan: string, sources: readonly string[], recordsText: string, log: Log) {
   const lines = recordLines(recordsText)
   parsePlannedRecords(recordsText)
-  if (recordsText !== '' && !recordsText.endsWith('\n')) throw new Error('the records file must end with a newline, so its lines rebuild it byte for byte')
   const long = lines.findIndex((line) => line.length > recordLineMax)
   if (long !== -1) throw new Error(`line ${long + 1} of the record file is longer than a board post (${recordLineMax} characters): nothing was written`)
   const { migrating } = (await readMarker(handle)).labels
