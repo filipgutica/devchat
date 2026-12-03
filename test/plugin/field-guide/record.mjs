@@ -5,7 +5,7 @@
 // <checkout> is a clean filip-stack checkout at a11347b2, the commit the checked-in recordings
 // name; its plugins/field-guide is the oracle. The recorder runs the cases in cases.mjs through
 // Field Guide's real CLI and hook, as filip-stack's tests did (tests/devchat at a11347b2), and
-// writes guide.json, hook.json, and migrate.json to <dir>, by default this folder. Each file names
+// writes guide.json, hook.json, migrate.json, and rollback.json to <dir>, by default this folder. Each file names
 // the commit it came from and keeps the inputs it was made from. Scratch paths in recorded output
 // are replaced by placeholders. It runs no devchat code.
 //
@@ -18,14 +18,14 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import {
-  corpusCases, mixedCaseSteps, owner, promotionCases, rankingCaptures, rankingQueries, recordedPaths, selectionCaptures, selectionSteps,
-  storeCaptures, storeTriggers,
+  corpusCases, drillRepo, drillStore, drillSubmissions, drillWithdrawal, mixedCaseSteps, owner, promotionCases, rankingCaptures, rankingQueries, recordedPaths,
+  selectionCaptures, selectionSteps, storeCaptures, storeTriggers,
 } from './cases.mjs'
 
 const { values } = parseArgs({ options: { 'filip-stack': { type: 'string' }, out: { type: 'string' } } })
@@ -252,7 +252,50 @@ const recordMigrate = () => {
   write('migrate.json', { store: { captures: storeCaptures, triggers: storeTriggers, ids, files } })
 }
 
+// rollback.json: the rollback drill. Field Guide captures the old store; then every line devchat's
+// rollback list prints for the drill runs in the list's own command form, with sh from a checkout
+// of its <where>, against a copy of that store. The recording keeps the store it leaves.
+const recordRollback = () => {
+  const root = mkdtempSync(join(scratch, 'rollback-'))
+  const checkouts = { shared: gitRepo(join(root, 'tools'), `git@github.com:${owner}/tools.git`), [drillRepo]: gitRepo(join(root, 'thing'), `git@github.com:${drillRepo}.git`) }
+  const old = join(root, 'fg-old')
+  const copy = join(root, 'fg-copy')
+  const runFieldGuide = ({ args, repo }) => {
+    const result = spawnSync(process.execPath, [fieldGuideCli, ...args, '--repo-root', repo, '--guide-root', old], { encoding: 'utf8', env: { ...process.env, T3CODE_THREAD_ID: '' } })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  for (const repo of Object.values(checkouts)) runFieldGuide({ args: ['init'], repo })
+  const ids = drillStore.map((capture, index) => runFieldGuide({
+    repo: checkouts.shared,
+    args: ['submit', '--input-json', JSON.stringify({
+      schemaVersion: 1, decision: 'capture', confidence: 'high', subjectKey: 'testing', ...capture,
+      evidence: { summary: 'The user said it.', pointers: [{ kind: 'conversation', client: 'codex', threadId: 'thread-1', turnId: `turn-${index}` }] },
+    })],
+  }).result.targetId)
+  cpSync(old, copy, { recursive: true })
+  // The command forms of devchat's rollback list, as admin.md's loop runs them with sh.
+  const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`
+  const fieldGuide = (subcommand) => `node "\${FIELD_GUIDE_CLI:?set FIELD_GUIDE_CLI to the path of field-guide.mjs}" ${subcommand} --repo-root . \${FIELD_GUIDE_ROOT:+--guide-root "$FIELD_GUIDE_ROOT"}`
+  const run = ({ command, where }) => {
+    const result = spawnSync('/bin/sh', ['-c', command], { cwd: checkouts[where], encoding: 'utf8', env: { ...process.env, T3CODE_THREAD_ID: '', FIELD_GUIDE_CLI: fieldGuideCli, FIELD_GUIDE_ROOT: copy } })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  for (const { where, input } of drillSubmissions) run({ where, command: `${fieldGuide('submit')} --input-json ${quote(JSON.stringify(input))}` })
+  for (const id of ids) run({ where: 'shared', command: `printf '%s' ${quote(JSON.stringify(drillWithdrawal(id)))} | ${fieldGuide('transition')} --input /dev/stdin` })
+  const { guidance } = JSON.parse(readFileSync(join(copy, 'memory.json'), 'utf8'))
+  const before = JSON.parse(readFileSync(join(old, 'memory.json'), 'utf8')).guidance
+  write('rollback.json', {
+    drill: {
+      store: drillStore, submissions: drillSubmissions, ids,
+      untouched: before.map(({ id, status }) => ({ id, status })),
+      after: guidance.map(({ id, scope, subjectKey, learning, status }) => ({ id, scope: scope.kind, subjectKey, learning, status })),
+    },
+  })
+}
+
 mkdirSync(out, { recursive: true })
 recordGuide()
 recordHook()
 recordMigrate()
+recordRollback()

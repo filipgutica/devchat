@@ -1,0 +1,121 @@
+{
+  "source": "Field Guide at filip-stack a11347b2 (a11347b2c57bf43a0f9856e5fa15f4129ed8bb26, plugins/field-guide), recorded by test/plugin/field-guide/record.mjs",
+  "drill": {
+    "store": [
+      {
+        "scope": "shared",
+        "learning": "Run the drill before you switch a machine.",
+        "explicitPreference": true
+      },
+      {
+        "scope": "shared",
+        "learning": "Keep the old store until the drill passes.",
+        "explicitPreference": true
+      },
+      {
+        "scope": "shared",
+        "learning": "Copy the old store before a drill.",
+        "explicitPreference": true
+      }
+    ],
+    "submissions": [
+      {
+        "where": "other-owner/thing",
+        "input": {
+          "schemaVersion": 1,
+          "decision": "capture",
+          "confidence": "high",
+          "scope": "project",
+          "subjectKey": "testing",
+          "learning": "Name the drill in the handoff.",
+          "explicitPreference": true,
+          "evidence": {
+            "summary": "Replayed from devchat by its rollback list.",
+            "pointers": [
+              {
+                "kind": "manual",
+                "sourceLabel": "devchat-rollback"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "where": "shared",
+        "input": {
+          "schemaVersion": 1,
+          "decision": "capture",
+          "confidence": "high",
+          "scope": "shared",
+          "subjectKey": "testing",
+          "learning": "Queue a capture while the board is away.",
+          "evidence": {
+            "summary": "Replayed from devchat by its rollback list.",
+            "pointers": [
+              {
+                "kind": "manual",
+                "sourceLabel": "devchat-rollback"
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "ids": [
+      "guidance:v1:5a1c344ce387ebf46b0769987bab59ce0c4f00a461ac8c73f300d86aaa08c643",
+      "guidance:v1:5eb18b89186d0f32e4be2d5813a1b3fc55ecd9115ca0518cda14a8010fb60a2c",
+      "guidance:v1:eef8391909df23d23050d652c5ce977755546d66901bfe3c0cffa89d054f4ca4"
+    ],
+    "untouched": [
+      {
+        "id": "guidance:v1:5a1c344ce387ebf46b0769987bab59ce0c4f00a461ac8c73f300d86aaa08c643",
+        "status": "active"
+      },
+      {
+        "id": "guidance:v1:5eb18b89186d0f32e4be2d5813a1b3fc55ecd9115ca0518cda14a8010fb60a2c",
+        "status": "active"
+      },
+      {
+        "id": "guidance:v1:eef8391909df23d23050d652c5ce977755546d66901bfe3c0cffa89d054f4ca4",
+        "status": "active"
+      }
+    ],
+    "after": [
+      {
+        "id": "guidance:v1:5a1c344ce387ebf46b0769987bab59ce0c4f00a461ac8c73f300d86aaa08c643",
+        "scope": "shared",
+        "subjectKey": "testing",
+        "learning": "Run the drill before you switch a machine.",
+        "status": "withdrawn"
+      },
+      {
+        "id": "guidance:v1:5eb18b89186d0f32e4be2d5813a1b3fc55ecd9115ca0518cda14a8010fb60a2c",
+        "scope": "shared",
+        "subjectKey": "testing",
+        "learning": "Keep the old store until the drill passes.",
+        "status": "withdrawn"
+      },
+      {
+        "id": "guidance:v1:eef8391909df23d23050d652c5ce977755546d66901bfe3c0cffa89d054f4ca4",
+        "scope": "shared",
+        "subjectKey": "testing",
+        "learning": "Copy the old store before a drill.",
+        "status": "withdrawn"
+      },
+      {
+        "id": "guidance:v1:f20b5aa7504342095980a6c741693ff58e31204cd0d1feff54c18107010d71bc",
+        "scope": "project",
+        "subjectKey": "testing",
+        "learning": "Name the drill in the handoff.",
+        "status": "active"
+      },
+      {
+        "id": "guidance:v1:2fdf630315d440b64ec7e521df9db14f1d6dbe152806282f399472655afb85cd",
+        "scope": "shared",
+        "subjectKey": "testing",
+        "learning": "Queue a capture while the board is away.",
+        "status": "candidate"
+      }
+    ]
+  }
+}

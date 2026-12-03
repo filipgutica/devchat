@@ -12,10 +12,11 @@ import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { startBoardServer } from '../../src/testing/index.ts'
-import { migratedRid } from '../../plugin/skills/devchat/scripts/devchat-guide.mjs'
+import { localRidOf, migratedRid, recordLabels } from '../../plugin/skills/devchat/scripts/devchat-guide.mjs'
 import { lateHash, planHash, sourceListDigest } from '../../plugin/skills/devchat/scripts/devchat-migrate.mjs'
 import { hostRun, ownerRequest, postAsHost, releaseApp, startTailnetProxy } from './board-harness.mjs'
 import { bundleRecord, fid, idOf, sha256, shared, tools, writeStore } from './fg-store.mjs'
+import { drillRepo, drillStore, drillSubmissions, drillWithdrawal } from './field-guide/cases.mjs'
 
 const execFileAsync = promisify(execFile)
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
@@ -1498,4 +1499,100 @@ test('M10a, M13: migrate local refuses with no receipt, a reply that carries one
   } finally {
     await stop()
   }
+})
+
+// A stand-in for `gh`, which export --rollback asks for the todos repo it names. It knows only those two reads.
+const ghDir = join(root, 'gh-bin')
+mkdirSync(ghDir)
+writeFileSync(join(ghDir, 'gh'), `#!/bin/sh\ncase "$1 $2" in\n  'api user') echo example-login ;;\n  'repo view') echo PRIVATE ;;\n  *) exit 1 ;;\nesac\n`)
+chmodSync(join(ghDir, 'gh'), 0o755)
+const exportRollback = (who) => who.run(['admin', 'export', '--rollback'], { extraEnv: { PATH: `${ghDir}:${stubBin}:${toolsDir}` } })
+const recordedDrill = readJson(join(pluginRoot, '..', 'test/plugin/field-guide/rollback.json')).drill
+// A guidance line's input: the JSON a `create` passes as --input-json, or a `retire` pipes to stdin.
+const fieldGuideCli = '\\$\\{FIELD_GUIDE_CLI:\\?set FIELD_GUIDE_CLI to the path of field-guide\\.mjs\\}'
+const fieldGuideRoot = '\\$\\{FIELD_GUIDE_ROOT:\\+--guide-root "\\$FIELD_GUIDE_ROOT"\\}'
+const createLine = new RegExp(`^create (g-[0-9a-f]{32}) (\\S+) node "${fieldGuideCli}" submit --repo-root \\. ${fieldGuideRoot} --input-json '([^']*)'$`, 'u')
+const retireLine = new RegExp(`^retire (g-[0-9a-f]{32}) (\\S+) printf '%s' '([^']*)' \\| node "${fieldGuideCli}" transition --repo-root \\. ${fieldGuideRoot} --input /dev/stdin$`, 'u')
+
+test('M12: the rollback list replays a local capture, a waiting capture, and a retire of every source of a kept and a merged record, as the recorded Field Guide drill ran them', async () => {
+  // The recording was made from these cases, with Field Guide's own CLI.
+  assert.deepEqual([recordedDrill.store, recordedDrill.submissions], [drillStore, drillSubmissions])
+  const host = await hostOf('host-drill')
+  const store = writeStore(join(host.home, 'fg'), drillStore.map(({ learning: text }) => ({ scope: 'shared', subject: 'testing', text, explicit: true })))
+  const [kept, mergeA, mergeB] = drillStore.map(({ learning: text }) => idOf({ scope: 'shared', subject: 'testing', text }))
+  assert.deepEqual([kept, mergeA, mergeB], recordedDrill.ids, "the store devchat reads holds Field Guide's own IDs")
+  await ok(host.run(['migrate', 'collect', '--guide-root', store]))
+  const text = readFileSync(join(host.migrateDir, 'bundle-host-drill.json'), 'utf8')
+  mkdirSync(join(host.migrateDir, 'bundles'), { recursive: true })
+  writeFileSync(join(host.migrateDir, 'bundles', 'host-drill.json'), text)
+  await ok(host.run(['migrate', 'plan', '--items', '--machines', 'host-drill']))
+  writeFileSync(join(host.home, 'plan.json'), JSON.stringify({ schema: 1, outputs: [
+    { action: 'keep', sources: [kept] },
+    { action: 'merge', sources: [mergeA, mergeB], subject: 'testing', text: 'Copy the old store, and keep it until the drill passes.' },
+  ] }))
+  const hash = /^plan ([0-9a-f]{64})$/mu.exec(await ok(host.run(['migrate', 'plan', '--from', join(host.home, 'plan.json')])))[1]
+  resetProxy()
+  await ok(apply(host, hash))
+  await ok(migrateLocal(host, { guideRoot: store }))
+  const [keptRid, mergedRid] = frozenOf(host, hash).records.map(({ rid }) => rid)
+
+  // After the switch: retire both records on the board, capture in a repo off the allowlist (kept
+  // here), and capture while the board refuses every post (left waiting in outbox/guide/).
+  const tools = join(root, 'drill-tools')
+  const thing = join(root, 'drill-thing')
+  for (const [dir, origin] of [[tools, 'git@github.com:example-owner/tools.git'], [thing, `git@github.com:${drillRepo}.git`]]) {
+    mkdirSync(dir)
+    await git(['init', '-q', dir])
+    await git(['-C', dir, 'remote', 'add', 'origin', origin])
+  }
+  await startSession({ host, cwd: tools })
+  for (const rid of [keptRid, mergedRid]) await ok(host.run(['guide', 'retire', rid], { cwd: tools, extraEnv: session }))
+  await ok(host.run(['sync']))
+  const [localCapture, waitingCapture] = drillSubmissions.map(({ input }) => input.learning)
+  await ok(host.run(['guide', 'capture', '--scope', 'project', '--explicit', '--subject', 'testing', '--text', localCapture], { cwd: thing, extraEnv: session }))
+  proxy.fault = (req) => (req.method === 'POST' ? 503 : null)
+  await ok(host.run(['guide', 'capture', '--subject', 'testing', '--text', waitingCapture], { cwd: tools, extraEnv: session }))
+  resetProxy()
+  assert.equal(readdirSync(join(host.home, 'state', 'devchat', 'outbox', 'guide')).filter((name) => name.includes('-capture-')).length, 1, 'the capture waits in outbox/guide/')
+
+  const output = await ok(exportRollback(host))
+  assert.match(output, /^# Guidance lines replay what devchat holds into Field Guide's store\./mu)
+  const lines = output.split('\n').filter((line) => /^(?:create|retire) g-/u.test(line))
+  const creates = lines.map((line) => createLine.exec(line)).filter(Boolean).map(([, rid, where, input]) => ({ rid, where, input: JSON.parse(input) }))
+  const retires = lines.map((line) => retireLine.exec(line)).filter(Boolean).map(([, rid, where, input]) => ({ rid, where, input: JSON.parse(input) }))
+  assert.equal(creates.length + retires.length, lines.length, 'every guidance line has one of the two recorded forms')
+  // The waiting capture comes first: export lists outbox/guide/ before local/guide/.
+  assert.deepEqual(creates.map(({ where, input }) => ({ where, input })), [drillSubmissions[1], drillSubmissions[0]], 'the two creates are the submissions Field Guide replayed')
+  assert.deepEqual(creates.map(({ rid }) => rid), [migratedRid({ scope: 'shared', subject: 'testing', text: waitingCapture }).rid, localRidOf({ repo: drillRepo, subject: 'testing', text: localCapture })])
+  assert.deepEqual(retires.map(({ rid, where, input }) => ({ rid, where, input })), [
+    { rid: keptRid, where: 'shared', input: drillWithdrawal(kept) },
+    { rid: mergedRid, where: 'shared', input: drillWithdrawal(mergeA) },
+    { rid: mergedRid, where: 'shared', input: drillWithdrawal(mergeB) },
+  ], 'one retire per source of each retired record')
+  // What Field Guide's store held after it ran exactly these lines on a copy: every source
+  // withdrawn, both captures there; the old store itself untouched.
+  const after = new Map(recordedDrill.after.map((record) => [record.id, record]))
+  assert.deepEqual([kept, mergeA, mergeB].map((id) => after.get(id).status), ['withdrawn', 'withdrawn', 'withdrawn'])
+  assert.deepEqual(recordedDrill.after.filter(({ id }) => ![kept, mergeA, mergeB].includes(id)).map(({ scope, learning, status }) => [scope, learning, status]), [
+    ['project', localCapture, 'active'], ['shared', waitingCapture, 'candidate'],
+  ])
+  assert.deepEqual(recordedDrill.untouched.map(({ status }) => status), ['active', 'active', 'active'])
+})
+
+test('M12: with the work lanes on, the rollback list leaves out a local guidance record the lane refuses and counts it', async () => {
+  const laptop = machine({ name: 'laptop-lanes', config: { mode: 'off', lanes: 'on' } })
+  writeFileSync(laptop.terms, `${term}\n`, { mode: 0o600 })
+  mkdirSync(join(laptop.home, 'state', 'devchat'), { recursive: true })
+  writeFileSync(stateFile(laptop, 'switch.json'), JSON.stringify({ schema: 1, guidance: 'devchat', at: '2026-12-02T00:00:00Z', plan: '' }))
+  const dir = join(laptop.home, 'state', 'devchat', 'local', 'guide')
+  mkdirSync(dir, { recursive: true })
+  for (const text of [`Ask ${term} before a deploy.`, 'Ask before a deploy.']) {
+    const rid = localRidOf({ repo: null, subject: 'testing', text })
+    writeFileSync(join(dir, `${rid}.json`), JSON.stringify({ schema: 1, rid, repo: null, text, labels: recordLabels({ rid, subject: 'testing', state: 'active', origin: 'explicit', created: '2026-12-02' }), observations: [] }))
+  }
+  const output = await ok(exportRollback(laptop))
+  assert.ok(!output.includes(term), 'no line names the term')
+  assert.match(output, /^# 1 guidance record\(s\) left out: work lanes are on here/mu)
+  assert.match(output, /^# Board guidance is left out: this list may be incomplete\.$/mu)
+  assert.equal(output.split('\n').filter((line) => line.startsWith('create g-')).length, 1)
 })

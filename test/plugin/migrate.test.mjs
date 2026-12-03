@@ -5,7 +5,7 @@
 // Run alone with `node --test test/plugin/migrate.test.mjs`.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -594,4 +594,17 @@ test('R1-5: a first work collect places an oversized record as release 3 did: he
   const { records } = readJson(join(node.migrateDir, 'collected.json'))
   assert.deepEqual(records.map(({ id, disposition }) => [id, disposition]).sort(), [[idOf(indexed), 'bundled'], [idOf(long), 'held:work']].sort())
   assert.match(output, /bundled 1, held:work 1/u)
+})
+
+test('the store reader follows no symbolic link: a memory.md or an annotations.json that is one is not the store', () => {
+  const real = writeStore(join(root, 'fg-link-target'), [shared('Keep the store a regular file.')])
+  const linked = join(root, 'fg-linked')
+  mkdirSync(linked)
+  symlinkSync(join(real, 'memory.md'), join(linked, 'memory.md'))
+  assert.deepEqual(readFieldGuideStore(linked), { problem: 'memory.md is a symbolic link or not a regular file, and this command reads only a regular one' })
+  const annotated = writeStore(join(root, 'fg-linked-annotations'), [shared('Keep the annotations a regular file.')])
+  renameSync(join(annotated, 'annotations.json'), join(annotated, 'annotations.real.json'))
+  symlinkSync(join(annotated, 'annotations.real.json'), join(annotated, 'annotations.json'))
+  assert.deepEqual(readFieldGuideStore(annotated), { problem: "annotations.json is not Field Guide's annotations" })
+  assert.equal(readFieldGuideStore(real).records.length, 1, 'the regular store still reads')
 })

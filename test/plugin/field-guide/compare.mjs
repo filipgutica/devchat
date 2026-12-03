@@ -1,6 +1,6 @@
 // Compares a fresh Field Guide recording with the checked-in one (see record.mjs).
 //
-//   node test/plugin/field-guide/compare.mjs <dir with guide.json, hook.json, migrate.json>
+//   node test/plugin/field-guide/compare.mjs <dir with guide.json, hook.json, migrate.json, rollback.json>
 //
 // Field Guide stamps each record with the time and gives evidence, annotation, and retirement
 // records random or time-derived IDs, so each file is compared after three rewrites:
@@ -54,7 +54,7 @@ const [fresh] = process.argv.slice(2)
 if (!fresh) throw new Error('usage: node test/plugin/field-guide/compare.mjs <dir>')
 const here = fileURLToPath(new URL('.', import.meta.url))
 let same = true
-for (const name of ['guide.json', 'hook.json', 'migrate.json']) {
+for (const name of ['guide.json', 'hook.json', 'migrate.json', 'rollback.json']) {
   const [checkedIn, recorded] = [here, fresh].map((dir) => comparable(JSON.stringify(canonical(JSON.parse(readFileSync(join(dir, name), 'utf8'))), null, 1)).split('\n'))
   const line = checkedIn.findIndex((text, index) => text !== recorded[index])
   if (line === -1 && checkedIn.length === recorded.length) {

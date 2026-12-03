@@ -3265,7 +3265,7 @@ const intentLine = ({ intent, where, repo, machine }) => {
  * One read-only pull of the board: its todos, and the `sent/` entries its `applied` cursor does not
  * cover yet. Returns `{ items, unapplied }`, or `{ reason }` when there is no board to pull.
  */
-const pullForExport = async ({ config, sent }) => {
+const pullForExport = async ({ config, sent, guidance }) => {
   if (config.mode === 'off' || !config.boardUrl) return { reason: config.mode === 'off' ? 'mode off' : 'no board URL' }
   try {
     const client = boardClient({ boardUrl: config.boardUrl })
@@ -3273,7 +3273,9 @@ const pullForExport = async ({ config, sent }) => {
     const applied = await readApplied(client)
     const { items, resolved } = await pullSnapshotItems(client)
     const unapplied = sent.filter((entry) => !(sentHere({ entry, config, epoch }) && isCovered({ id: entry?.inboxId, applied })))
-    return { items: [...items, ...resolved].filter((item) => item.channel === todoChannel), unapplied }
+    // After the switch, every guidance record of every state, for the guidance lines.
+    const records = guidance ? await pullGuidance({ client, allowlist: config.allowlist }) : null
+    return { items: [...items, ...resolved].filter((item) => item.channel === todoChannel), unapplied, guidance: records }
   } catch (error) {
     if (!(error instanceof SyncStop)) throw error
     return { reason: `the pull failed: ${error.message}` }
@@ -3328,6 +3330,55 @@ const exportLines = ({ pull, queued, config, env, repo }) => {
   ].filter(({ op, rid }) => !(op === 'create' && cancelled.has(rid)))
 }
 
+// The guidance lines (plan §1, "Rollback list and drill"), once the switch flag exists: what Field
+// Guide's store lacks of the guidance devchat holds, as Field Guide CLI commands in the todo
+// format `<op> <rid> <where> <command>`, where `<where>` is `shared` or `<owner>/<repo>`. `create`
+// replays an active or candidate record that maps no Field Guide ID (no `mig.<n>` label): on the
+// board, in `local/guide/`, or a capture waiting in `outbox/guide/`. `retire` withdraws each source
+// of a migrated record that is now retired, or has a retire waiting. The command runs Field Guide's
+// CLI at $FIELD_GUIDE_CLI with `--repo-root .`, so a project line runs from a checkout of its repo,
+// and against the store at $FIELD_GUIDE_ROOT when it is set, as the drill's copy. `transition`
+// takes no `--input-json`, so a retire's input comes on stdin.
+const fieldGuideCommand = (subcommand) => `node "\${FIELD_GUIDE_CLI:?set FIELD_GUIDE_CLI to the path of field-guide.mjs}" ${subcommand} --repo-root . \${FIELD_GUIDE_ROOT:+--guide-root "$FIELD_GUIDE_ROOT"}`
+const rollbackEvidence = { summary: 'Replayed from devchat by its rollback list.', pointers: [{ kind: 'manual', sourceLabel: 'devchat-rollback' }] }
+// Field Guide's submission for a record: an active one as the user's explicit preference.
+const fieldGuideSubmission = ({ where, subject, text, state }) => ({
+  schemaVersion: 1, decision: 'capture', confidence: 'high', scope: where === 'shared' ? 'shared' : 'project', subjectKey: subject, learning: text,
+  ...(state === 'active' ? { explicitPreference: true } : {}), evidence: rollbackEvidence,
+})
+const fieldGuideWithdrawal = (id) => ({ schemaVersion: 1, action: 'withdraw', targetId: id, reason: 'Retired in devchat, replayed by its rollback list.', source: 'devchat-rollback' })
+const guideCreateLine = ({ rid, where, subject, text, state }) => ({
+  op: 'create', rid, line: `create ${rid} ${where} ${fieldGuideCommand('submit')} --input-json ${shellQuote(JSON.stringify(fieldGuideSubmission({ where, subject, text, state })))}`,
+})
+const guideRetireLine = ({ rid, where, id }) => ({
+  op: 'retire', rid, line: `retire ${rid} ${where} printf '%s' ${shellQuote(JSON.stringify(fieldGuideWithdrawal(id)))} | ${fieldGuideCommand('transition')} --input /dev/stdin`,
+})
+const whereOfChannel = (channel) => (channel === globalChannel ? 'shared' : channel.slice('guide/gh/'.length))
+const isLiveState = (state) => state === 'active' || state === 'candidate'
+
+// One record's lines: a create for a live record that maps no source, a retire of each source of
+// a migrated record that is retired or has a retire waiting.
+const guideRecordLines = ({ rid, where, text, labels, retiring }) => {
+  const sources = migSources(labels)
+  if (sources.length === 0) return isLiveState(labels.state) && !retiring ? [guideCreateLine({ rid, where, subject: labels.subject, text, state: labels.state })] : []
+  return !isLiveState(labels.state) || retiring ? sources.map((id) => guideRetireLine({ rid, where, id })) : []
+}
+
+/** Every guidance line this machine knows: board records, waiting captures not on the board yet, and `local/guide/`. */
+const guidanceExportLines = ({ board, env, config, hidden }) => {
+  const queued = entriesIn(guideOutboxDir(env)).filter((entry) => entry && guideEntryProblem({ entry, config }) === null)
+  const retiring = new Set(queued.filter(({ op, transition }) => op === 'label' && transition === 'retire').map(({ channel, rid }) => `${channel} ${rid}`))
+  const standing = new Set((board ?? []).map(({ channel, rid }) => `${channel} ${rid}`))
+  // Text a work lane refuses stays out of a line that would carry it off this machine (R3.3).
+  const unless = (strings) => (line) => (line.op === 'create' && hidden(strings) ? { op: 'hidden' } : line)
+  return [
+    ...(board ?? []).flatMap(({ channel, rid, text, labels }) => guideRecordLines({ rid, where: whereOfChannel(channel), text, labels, retiring: retiring.has(`${channel} ${rid}`) })),
+    ...queued.filter(({ op, channel, labels }) => op === 'capture' && !standing.has(`${channel} ${labels.rid}`))
+      .flatMap(({ channel, text, labels }) => guideRecordLines({ rid: labels.rid, where: whereOfChannel(channel), text, labels }).map(unless([text, labels.subject]))),
+    ...readLocalGuidance(env).flatMap(({ rid, repo, text, labels }) => guideRecordLines({ rid, where: repo ?? 'shared', text, labels }).map(unless([text, labels.subject]))),
+  ]
+}
+
 /**
  * `devchat admin export --rollback` (spec §9): prints the replay list. It reads the todos repo's
  * name with `gh`, as import does, and pulls the board once, read-only; it writes nothing.
@@ -3340,8 +3391,10 @@ const adminExport = async ({ args, env, out }) => {
   // both lists, never in neither, and the replay loop runs its create once.
   const queued = entriesIn(outboxDir(env))
   const sent = entriesIn(sentDir(env))
-  const pull = await pullForExport({ config, sent })
+  const switched = guidanceSwitched(stateDir(env))
+  const pull = await pullForExport({ config, sent, guidance: switched })
   const all = exportLines({ pull, queued, config, env, repo })
+  const guideLines = switched ? guidanceExportLines({ board: pull.guidance, env, config, hidden: laneHidden(config) }) : []
   const skipped = all.filter(({ op }) => op === 'skip').length
   const hidden = all.filter(({ op }) => op === 'hidden').length
   out(`# devchat rollback list for ${repo}. Every list you replay must name this same repo.`)
@@ -3353,6 +3406,13 @@ const adminExport = async ({ args, env, out }) => {
   if (skipped > 0) out(`# ${skipped} ${skipped === 1 ? 'record' : 'records'} skipped: malformed rid. Fix or remove each such file in local/ or outbox/, then export again.`)
   if (hidden > 0) out(`# ${hidden} todo(s) left out: work lanes are on here, and the work lane refuses their text, or the term list is closed.`)
   for (const { line } of all) if (line) out(line)
+  if (!switched) return 0
+  const guideHidden = guideLines.filter(({ op }) => op === 'hidden').length
+  out("# Guidance lines replay what devchat holds into Field Guide's store. Set FIELD_GUIDE_CLI to Field Guide's field-guide.mjs, and run each project line from a checkout of its <where> repo, a shared line from any checkout (references/admin.md has the loop). A retire takes its input on stdin.")
+  out('# Not replayed: triggers, pins, observations, promotions, and the undo of a retire. A retire whose source Field Guide already withdrew fails on a rerun, harmlessly.')
+  if (!pull.guidance) out('# Board guidance is left out: this list may be incomplete.')
+  if (guideHidden > 0) out(`# ${guideHidden} guidance record(s) left out: work lanes are on here, and the work lane refuses their text, or the term list is closed.`)
+  for (const { line } of guideLines) if (line) out(line)
   return 0
 }
 

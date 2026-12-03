@@ -118,3 +118,31 @@ export const storeCaptures = [
   { scope: 'project', learning: 'Name the migration in the release notes.' },
 ]
 export const storeTriggers = 'pr-merged,handoff'
+
+/**
+ * migrate-board.test.mjs M12, the rollback drill (R3.4c): three shared records in the old store, a
+ * kept one and two a merge joins, as Field Guide captures them. After the switch devchat retires
+ * both records, keeps a project capture for a repo off the allowlist on this machine, and holds a
+ * shared capture in outbox/guide/. `admin export --rollback` then prints these two submissions and
+ * a withdrawal of each of the three sources, and `record.mjs` runs them, in that command form, with
+ * Field Guide's CLI against a copy of the old store.
+ */
+export const drillRepo = 'other-owner/thing'
+export const drillStore = [
+  { scope: 'shared', learning: 'Run the drill before you switch a machine.', explicitPreference: true },
+  { scope: 'shared', learning: 'Keep the old store until the drill passes.', explicitPreference: true },
+  { scope: 'shared', learning: 'Copy the old store before a drill.', explicitPreference: true },
+]
+const drillEvidence = { summary: 'Replayed from devchat by its rollback list.', pointers: [{ kind: 'manual', sourceLabel: 'devchat-rollback' }] }
+export const drillSubmissions = [
+  {
+    where: drillRepo,
+    input: { schemaVersion: 1, decision: 'capture', confidence: 'high', scope: 'project', subjectKey: 'testing', learning: 'Name the drill in the handoff.', explicitPreference: true, evidence: drillEvidence },
+  },
+  {
+    where: 'shared',
+    input: { schemaVersion: 1, decision: 'capture', confidence: 'high', scope: 'shared', subjectKey: 'testing', learning: 'Queue a capture while the board is away.', evidence: drillEvidence },
+  },
+]
+/** The input of a `retire` line: Field Guide's withdrawal of one source. */
+export const drillWithdrawal = (targetId) => ({ schemaVersion: 1, action: 'withdraw', targetId, reason: 'Retired in devchat, replayed by its rollback list.', source: 'devchat-rollback' })
