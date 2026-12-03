@@ -37,6 +37,9 @@ const server = createApp({
   // The MCP server (hub plan §1.2): a client's machine verified through tailscaled's whois.
   mcp: { settings, whois: createLocalWhois(), hostname: hostname(), writer, onWrite: () => void loop.wake() },
 })
+// The bridge's cutover before the first write the app takes: a reply this release accepts is never
+// mistaken for one an earlier release left with nowhere to go.
+if (t3) await t3.bridge.cutover()
 server.listen(settings.appPort, '127.0.0.1')
 await once(server, 'listening')
 console.log(`devchat app on http://127.0.0.1:${settings.appPort}`)

@@ -113,9 +113,9 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  * - `offline`: not sent; its root's own thread is on a machine the host's T3 cannot reach now. The
  *   bridge checks again each run.
  * - `link-expired`: not sent; the host's link to that machine expired. It waits until the user links again in T3.
- * - `unsent`: never sent, and never will be: the message was written before the release that sends
- *   to a root whose `env` comes from the machine map first ran, when devchat had nowhere to send it.
- *   The user sends it again.
+ * - `unsent`: never sent, and never will be: the message, under a root whose `env` comes from the
+ *   machine map, was written before the bridge's cutover, the start of the first release that sends
+ *   there, when devchat had nowhere to send it. The user sends it again.
  *
  * And where a delivery T3 took to its root's own thread stands, while the bridge watches for its
  * answer (hub plan §3.3, §3.5); a watched delivery without one of these reads as delivered:

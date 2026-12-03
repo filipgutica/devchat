@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test'
 import type { MessageView } from '@vercel/board'
 import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
-import { createBridge, cutAnswer, heldAnswer, mirrorText } from '../src/server/bridge.ts'
+import { createBridge, cutAnswer, cutoverFileOf, heldAnswer, mirrorText } from '../src/server/bridge.ts'
 import { T3Error, type T3Port } from '../src/server/t3-port.ts'
 import { createStateWriter, type StateWriter } from '../src/server/writer.ts'
 import { attemptLine, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
@@ -1467,10 +1467,8 @@ test('A root with machine and thread but no env goes to the machine the map name
 test('A reply under a root without env from before this release first ran is never sent and reads unsent; a later reply goes', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
-  // The state file an earlier release wrote: no `since`. The reply waits past the cursor, as one does while T3 is down.
-  const old = JSON.parse(await readFile(host.stateFile, 'utf8')) as Record<string, unknown>
-  delete old.since
-  await writeFile(host.stateFile, JSON.stringify(old))
+  // An earlier release ran: no cutover yet. The reply waits past the cursor, as one does while T3 is down.
+  await rm(cutoverFileOf(host.stateFile))
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'test' })
   // This release first runs just after the reply.
   host.clock.now = new Date(Date.parse((await host.posted(ui(1))).createdAt) + 1)
@@ -1489,12 +1487,44 @@ test('A reply under a root without env from before this release first ran is nev
   assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(1)]: 'unsent' })
 })
 
+// The app records the cutover before it takes a write (`main.ts`); its first run may come later,
+// after the user's first reply. A reply from an earlier release is never sent, also one written in
+// the millisecond the cutover was taken; a reply this release accepted always is.
+for (const order of ['a reply before the first run', 'the first run before a reply'] as const) {
+  test(`With the cutover recorded at start, ${order}: the new reply goes and the earlier release's never does`, async (t) => {
+    const host = await startOriginHost(t, { coordinator: false })
+    await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
+    await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Written by the earlier release.' })
+    await rm(cutoverFileOf(host.stateFile))
+    // The app starts in the same millisecond as the earlier release's last write.
+    host.clock.now = new Date((await host.posted(ui(1))).createdAt)
+    const started = host.bridge()
+    await started.cutover()
+    const later = async () => {
+      await new Promise((done) => setTimeout(done, 5))
+      await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Written after the start.' })
+    }
+    if (order === 'a reply before the first run') await later()
+    // The first run comes a minute later, after any reply written at start.
+    host.clock.now = new Date(Date.now() + 60_000)
+    await started.run()
+    if (order === 'the first run before a reply') {
+      await later()
+      await started.run()
+    }
+    assert.deepEqual(host.delivered('t-1'), [ui(2)])
+    assert.deepEqual(await started.deliveries([ui(1)]), { [ui(1)]: 'unsent' })
+    // A restart keeps the cutover: the old reply still never goes.
+    await host.bridge().cutover()
+    await host.bridge().run()
+    assert.deepEqual(host.delivered('t-1'), [ui(2)])
+  })
+}
+
 test('The pre-release rule holds only for a derived env: an older reply under a root with its own env still goes', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   await host.submit(...originItem('work-1', 'laptop', 't-1'))
-  const old = JSON.parse(await readFile(host.stateFile, 'utf8')) as Record<string, unknown>
-  delete old.since
-  await writeFile(host.stateFile, JSON.stringify(old))
+  await rm(cutoverFileOf(host.stateFile))
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Sent while T3 was down.' })
   host.clock.now = new Date(Date.parse((await host.posted(ui(1))).createdAt) + 1)
   await host.bridge().run()

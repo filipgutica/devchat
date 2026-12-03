@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { board } from '@vercel/board'
 import { setupBoard } from '../src/host/grants.ts'
 import { createApp } from '../src/server/app.ts'
-import { createBridge } from '../src/server/bridge.ts'
+import { createBridge, cutoverFileOf } from '../src/server/bridge.ts'
 import { createOriginFill } from '../src/server/origins.ts'
 import { createSendWork } from '../src/server/send-work.ts'
 import { approvalCode, T3ConnectError } from '../src/server/t3-mcp.ts'
@@ -213,6 +213,8 @@ export async function startUiHost({
       ...(sendWork ? { sendWork } : {}),
     },
   })
+  // As the host's app does, the bridge's cutover comes before the app takes a write.
+  await bridge?.cutover()
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   const appPort = (app.address() as AddressInfo).port
@@ -407,11 +409,14 @@ export async function startUiHost({
       if (bridge) {
         // A message from before the bridge was on: first enable starts after every post on the board,
         // so the bridge never sends it. The writes and the reset run as one task in the pass queue, so
-        // no bridge run reads the channel between them; the new state's `since` is after the old replies.
+        // no bridge run reads the channel between them. The old replies come from an earlier release:
+        // the cutover is recorded again after them, as when this release first started.
         const early = passes.then(async () => {
           await writer.writeUser({ kind: 'msg', rid: 'ui-00000000-0000-4000-8000-000000000004', text: 'Draft the release notes for 0.3.', repo: 'example/devchat' })
           await oldReplies()
           await rm(bridgeStateFile, { force: true })
+          await rm(cutoverFileOf(bridgeStateFile))
+          await bridge.cutover()
         })
         passes = early.catch(() => {})
         await early
