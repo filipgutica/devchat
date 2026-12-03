@@ -432,6 +432,32 @@ test('admin activate points the plugin path file at the plugin it runs from, in 
   assert.deepEqual(readdirSync(stateDir()).filter((name) => name.endsWith('.tmp')), [])
   rmSync(pathFile(), { recursive: true, force: true })
 
+  // A write that fails partway removes its temporary file, and a failed rename whose cleanup also
+  // fails still reports the rename's error. Both keep the previous selection.
+  const fault = join(home, 'atomic-fault.mjs')
+  writeFileSync(fault, [
+    "import fs from 'node:fs'",
+    "import { syncBuiltinESMExports } from 'node:module'",
+    'const { writeFileSync, renameSync, rmSync } = fs',
+    "const temporary = (path) => typeof path === 'string' && path.endsWith('.tmp')",
+    "const fail = (code) => Object.assign(new Error(`injected ${code}`), { code })",
+    "fs.writeFileSync = (target, data, options) => { if (process.env.FAULT === 'write' && (typeof target === 'number' || temporary(target))) { writeFileSync(target, String(data).slice(0, 8), options); throw fail('ENOSPC') } return writeFileSync(target, data, options) }",
+    "fs.renameSync = (from, to) => { if (process.env.FAULT === 'rename' && temporary(from)) throw fail('EACCES'); return renameSync(from, to) }",
+    "fs.rmSync = (path, options) => { if (process.env.FAULT === 'rename' && temporary(path)) throw fail('EPERM'); return rmSync(path, options) }",
+    'syncBuiltinESMExports()',
+  ].join('\n'))
+  writeFileSync(pathFile(), `${join(home, 'previous')}\n0.0.1\n`)
+  for (const [mode, error] of [['write', /injected ENOSPC/u], ['rename', /injected EACCES/u]]) {
+    const run = devchat({ args: ['admin', 'activate'], sessionEnv: { NODE_OPTIONS: `--import=${fault}`, FAULT: mode } })
+    assert.notEqual(run.status, 0)
+    assert.match(run.stderr, error)
+    assert.doesNotMatch(run.stderr, /injected EPERM/u)
+    assert.equal(readFileSync(pathFile(), 'utf8'), `${join(home, 'previous')}\n0.0.1\n`)
+    if (mode === 'write') assert.deepEqual(readdirSync(stateDir()).filter((name) => name.endsWith('.tmp')), [])
+  }
+  for (const name of readdirSync(stateDir()).filter((name) => name.endsWith('.tmp'))) rmSync(join(stateDir(), name))
+  rmSync(pathFile(), { force: true })
+
   // The command doctor prints runs as printed, from a plugin whose path has spaces and a quote.
   const quotedRoot = join(home, "plugin with spaces and 'quotes'")
   execFileSync('cp', ['-R', pluginRoot, quotedRoot])

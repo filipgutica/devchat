@@ -70,12 +70,22 @@ const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 const writeAtomic = (path, content) => {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  writeFileSync(temporary, content, { mode: 0o600, flag: 'wx' })
+  // Exclusive creation: once it succeeds this process owns the temporary file, so a failed write or
+  // rename removes it, and the caller sees that failure's own error even when the cleanup fails too.
+  const fd = openSync(temporary, 'wx', 0o600)
   try {
+    try {
+      writeFileSync(fd, content)
+    } finally {
+      closeSync(fd)
+    }
     renameSync(temporary, path)
   } catch (error) {
-    // A failed rename leaves no temporary file behind; the caller sees the rename's own error.
-    rmSync(temporary, { force: true })
+    try {
+      rmSync(temporary, { force: true })
+    } catch {
+      // The original error says what went wrong; a leftover temporary file is the lesser problem.
+    }
     throw error
   }
 }
@@ -370,7 +380,8 @@ export const pluginPathNotice = ({ root, version, env = process.env }) => {
   if (runnable && !isNewerRelease(version, recordedVersion)) return null
   const now = runnable ? `devchat ${recordedVersion}` : 'a devchat plugin that is gone'
   // The notice reaches the model's context: only a release number and a one-line path go in it.
-  const command = /[\r\n]/u.test(root) ? 'devchat admin activate from the installed devchat plugin' : `/bin/sh ${shellQuote(launcherIn(root))} admin activate`
+  // A root with a line break cannot be recorded, so activating it from there cannot help.
+  const command = /[\r\n]/u.test(root) ? 'devchat admin activate after reinstalling the devchat plugin at a path without line breaks' : `/bin/sh ${shellQuote(launcherIn(root))} admin activate`
   const target = releaseParts(version) ? `devchat ${version}` : 'the installed devchat plugin'
   return `devchat: the sync timer runs ${now}. Tell the user to run ${command} to use ${target}.`
 }
