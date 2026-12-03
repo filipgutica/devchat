@@ -178,16 +178,18 @@ const summaryEnvelope = (id: string, key: string) => [
 /**
  * The envelope for a delivery to the root's own thread (hub plan §3.2): line 1, the user's whole
  * text, the question it answers as context (the post its `re` names, else the root), cut at 2,000
- * characters, how the answer reaches the user (`answerLine`), and last the attempt line. Only
+ * characters, how the answer reaches the user (`answerLine`: mirrored when `watched`, else with the
+ * CLI), and last the attempt line. Only
  * line 1 and the last line are contract. The user's text passed the server guard when the UI route
  * wrote it; an agent's question never did, so the guard checks it here, whole and as quoted, and a
  * refused one is left out for a fixed line.
  */
-function originEnvelope({ id, key, message, root, replies }: { id: string; key: string; message: MessageView; root: MessageView; replies: MessageView[] }) {
+function originEnvelope({ id, key, message, root, replies, watched }: { id: string; key: string; message: MessageView; root: MessageView; replies: MessageView[]; watched: boolean }) {
   const re = message.labels.re
   const question = (re === undefined ? undefined : replies.find((reply) => reply.labels.rid === re)) ?? root
   const quoted = question.text.length > quoteLimit ? `${question.text.slice(0, quoteLimit)}…` : question.text
   const guarded = guardReason(question.text) !== null || guardReason(quoted) !== null
+  const item = root.labels.rid ?? ''
   return [
     envelopeLine(id),
     'The user answered in devchat:',
@@ -196,7 +198,9 @@ function originEnvelope({ id, key, message, root, replies }: { id: string; key: 
     'For context, the question it answers:',
     guarded ? 'The question is held by devchat\'s guard; read it in devchat.' : quoted,
     '',
-    answerLine,
+    watched
+      ? answerLine(item, id)
+      : `Answer with devchat work note ${item} --re ${id} "<text>"; use --ask only for a new question. Run devchat work done ${item} when the work is complete.`,
     '',
     attemptLine(key),
   ].join('\n')
@@ -243,11 +247,11 @@ export function mirrorText({ text, truncated }: Pick<T3Message, 'text' | 'trunca
 const mirrorRid = (id: string) => `t3-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`
 
 /**
- * How the thread answers the user (hub plan §3.2, §3.3): devchat mirrors the final message of the
- * turn the envelope starts, unless the thread's own `work note --re` answered first. The CLI finds the
- * item from the T3 thread, so no rid is needed.
+ * How a watched thread answers the user (hub plan §3.2, §3.3): devchat mirrors the final message of
+ * the turn the envelope starts, unless the thread's own `work note --re` answered first. A plain
+ * `work done` sends nothing while the user's answer waits, so closing the item takes the note first.
  */
-export const answerLine = 'Answer in this thread. devchat shows your final message to the user. Use `devchat work note --ask` only for a new question, and `devchat work done` to close the item when the work is complete.'
+const answerLine = (item: string, id: string) => `Answer in this thread: devchat shows your final message to the user. Use \`devchat work note --ask\` only for a new question. To close the item when the work is complete, post your answer with \`devchat work note ${item} --re ${id} "<text>"\` instead, then run \`devchat work done ${item}\`.`
 
 /** Whether a delivery ID is a morning summary's, `summary@<date>`. */
 const isSummaryId = (id: string) => parseDeliveryId(id)?.kind === 'summary'
@@ -503,12 +507,14 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return 'settled'
     }
     if (record.undeliverable) return 'settled'
+    // One check decides both what the envelope says and whether the bridge watches for the answer.
+    const watched = record.env !== undefined && mirrors(live.root)
     const write = record.env === undefined ? envelope : originEnvelope
     return forward({
       port, state, id, record,
-      text: (key) => write({ id, key, message: live.shown, root: live.root, replies: live.replies }),
+      text: (key) => write({ id, key, message: live.shown, root: live.root, replies: live.replies, watched }),
       mark: (to) => setLabelsUnlessDeleted(port, message.id, { set: { fwd: to } }),
-      ...(record.env !== undefined && mirrors(live.root) ? { watch: { root: live.root.labels.rid ?? '', thread: record.to, env: record.env } } : {}),
+      ...(watched && record.env !== undefined ? { watch: { root: live.root.labels.rid ?? '', thread: record.to, env: record.env } } : {}),
     })
   }
 
@@ -820,7 +826,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       }
       const message = await findOwn(port, `app:${id}`)
       const root = await findOwn(port, `app:${watch.root}`)
-      if (!message || message.deleted || message.labels.fwd === undefined || !root || root.deleted) {
+      // A root no longer eligible, such as one whose repo left the allowlist, ends the watch unread.
+      if (!message || message.deleted || message.labels.fwd === undefined || !root || root.deleted || !mirrors(root)) {
         await settle(null)
         continue
       }

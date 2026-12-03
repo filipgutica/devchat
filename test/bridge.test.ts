@@ -1338,7 +1338,8 @@ for (const coordinator of [false, true]) {
       'For context, the question it answers:',
       'Question on work-1?',
       '',
-      'Answer in this thread. devchat shows your final message to the user. Use `devchat work note --ask` only for a new question, and `devchat work done` to close the item when the work is complete.',
+      // No mirror, so no watch: the thread answers with the CLI.
+      `Answer with devchat work note work-1 --re ${ui(1)} "<text>"; use --ask only for a new question. Run devchat work done work-1 when the work is complete.`,
       '',
       attemptLine(key),
     ])
@@ -1349,6 +1350,23 @@ for (const coordinator of [false, true]) {
     assert.equal(host.fake.calls.links, 1)
   })
 }
+
+test('The origin envelope of a watched delivery says devchat shows the final message, and to post the answer with --re before work done; an unwatched one names the CLI call', async (t) => {
+  const cases = [
+    ['allowlisted', ['example'], `Answer in this thread: devchat shows your final message to the user. Use \`devchat work note --ask\` only for a new question. To close the item when the work is complete, post your answer with \`devchat work note work-1 --re ${ui(1)} "<text>"\` instead, then run \`devchat work done work-1\`.`],
+    ['off the allowlist', ['someone-else'], `Answer with devchat work note work-1 --re ${ui(1)} "<text>"; use --ask only for a new question. Run devchat work done work-1 when the work is complete.`],
+  ] as const
+  for (const [name, allowlist, line] of cases) {
+    await t.test(name, async (t) => {
+      const host = await startOriginHost(t, { coordinator: false, mirror: { allowlist: [...allowlist] } })
+      await host.submit(...originItem('work-1', 'laptop', 't-1'))
+      await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+      await host.bridge().run()
+      const [envelope] = host.fake.messages('t-1').map(({ text }) => text.split('\n'))
+      assert.equal(envelope?.at(-3), line)
+    })
+  }
+})
 
 test('The origin envelope cuts the question at 2,000 characters and quotes the root when the answer names no question', async (t) => {
   const host = await startOriginHost(t)
@@ -1791,6 +1809,23 @@ test('No answer is mirrored, and its thread is not read, for a root off the allo
   assert.equal(host.fake.calls.read, reads)
   assert.deepEqual(await answers(host), [])
   assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), {})
+})
+
+test('A saved watch whose root left the allowlist is dropped on the next run, with no read of its thread and nothing mirrored', async (t) => {
+  const allowlist = ['example']
+  const host = await deliveredHost(t, { mirror: { allowlist } })
+  // The host restarts with example off its allowlist.
+  allowlist.splice(0)
+  host.fake.post('t-1', 'assistant', 'Shipped.', { runId: host.runId })
+  host.fake.setRun(host.runId, 'completed')
+  const reads = () => host.fake.targets.filter(({ call, threadId }) => call === 'read' && threadId === 't-1').length
+  const before = reads()
+  await turn(host)
+  await turn(host)
+  assert.equal(reads(), before)
+  assert.deepEqual(await answers(host), [])
+  const saved = JSON.parse(await readFile(host.stateFile, 'utf8')) as { watches: Record<string, unknown> }
+  assert.equal(saved.watches[ui(1)], undefined)
 })
 
 test('After 24 hours with no completed turn the delivery reads no answer yet, and its thread is read no more; a CLI answer later still reads answered', async (t) => {
