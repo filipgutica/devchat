@@ -65,10 +65,12 @@ main:focus { outline: none; }
    text, cut short with an ellipsis like the text, so a long machine name never widens the row. The
    link stays the row's direct child, as the list row's focus ring and stretched target need; a grid
    puts the origin under it, with the mark and the metadata centred across both lines. */
-.rows > li:has(> .row-origin) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3); }
+.rows > li:has(> .row-origin) { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1lh auto; gap: 0 var(--space-3); }
 .rows > li:has(> .row-check):has(> .row-origin) { grid-template-columns: auto minmax(0, 1fr) auto; }
 .rows > li:has(> .row-origin) > .row-check { grid-column: 1; grid-row: 1 / span 2; }
-.rows > li:has(> .row-origin) > .row-text { grid-column: -3 / -2; grid-row: 1; }
+/* The link's box covers both lines, its text on the first, so it spans the row's content box
+   whatever height a browser gives each line; the origin paints over its lower half. */
+.rows > li:has(> .row-origin) > .row-text { grid-column: -3 / -2; grid-row: 1 / span 2; align-self: stretch; }
 .rows > li:has(> .row-origin) > .row-meta { grid-column: -2 / -1; grid-row: 1 / span 2; }
 .rows .row-origin { grid-column: -3 / -2; grid-row: 2; overflow: hidden; color: var(--color-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 /* On a wide screen the mark and the metadata line up with the text's line; a phone centres them on the row. */
@@ -154,8 +156,8 @@ main:focus { outline: none; }
   /* A row's link is one line centred in its touch-height row: focus scrolls the whole row clear of the
      footer, not just the link's line. */
   .rows .row-text { scroll-margin-block: calc((var(--control-touch) - 1lh) / 2); }
-  /* With the origin under it, the link is the row's first line: the margin below it covers the origin's line too. */
-  .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1) calc(var(--space-1) + var(--text-xs) * var(--leading)); }
+  /* With the origin under it, the link's box covers both lines, so the row's padding is the whole margin. */
+  .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1); }
   .tabbar {
     position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1);
     height: var(--tabbar-height); padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
