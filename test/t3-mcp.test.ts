@@ -835,7 +835,7 @@ async function startApp(t: TestContext) {
   })
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: bridge, every: 60_000 })
   t.after(() => loop.stop())
-  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3Status: bridge.status, ui: {
+  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3: { status: bridge.status, access: 'auto', origin: stub.origin }, ui: {
     settings: { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443, allowlist: ['example'] }, guard: () => null, writer,
     t3: { status: bridge.status, access: connection.client.access, connect: connection.client.connect },
   } })
@@ -1009,8 +1009,8 @@ test('A status check that fails after a good one reports not-connected, with the
   assert.ok(expiresAt)
   app.stub.httpFail = 500
   await app.loop.wake()
-  // /devchat.json keeps its shape; the UI route says T3 did not answer, so the UI asks for no new code.
-  assert.deepEqual(await t3(), { state: 'not-connected', expiresAt })
+  // /devchat.json keeps its shape, never the UI's reason; the UI route says T3 did not answer, so the UI asks for no new code.
+  assert.deepEqual(await t3(), { state: 'not-connected', expiresAt, access: 'auto', origin: app.stub.origin })
   assert.deepEqual(JSON.parse((await app.call('/api/ui/t3')).text), { state: 'not-connected', expiresAt, reason: 'unanswered', access: 'auto' })
   // A 401 is T3 refusing the token: no reason, so the UI asks for a new code.
   app.stub.revoke('token-1-secret')
@@ -1097,7 +1097,7 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   assert.ok(connection)
   const loop = createIngestLoop({ pass: () => writer.pass(), push: { run: async () => {} }, t3: connection, every: 60_000 })
   t.after(() => loop.stop())
-  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3Status: connection.bridge.status })
+  const app = createApp({ version: '0.0.0', openBoard: () => handle, t3: { status: connection.bridge.status, access: connection.access, origin: connection.origin } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   t.after(() => app.close())
@@ -1117,7 +1117,11 @@ test('With t3 and no coordinator, /devchat.json says connected, the bridge deliv
   assert.ok(!('refused' in await writer.writeUser({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'Yes.' })))
   for (let run = 0; run < 3; run += 1) await loop.wake()
 
-  assert.equal((await t3() as { state: string }).state, 'connected')
+  // /devchat.json names the level and origin for t3-connect, and nothing secret: no token or session.
+  const reported = await t3() as Record<string, unknown>
+  assert.deepEqual(Object.keys(reported).sort(), ['access', 'expiresAt', 'origin', 'state'])
+  assert.deepEqual([reported.state, reported.access, reported.origin], ['connected', 'auto', stub.origin])
+  assert.ok(!JSON.stringify(reported).includes('secret'), 'the stub\'s tokens end in -secret')
   // One read, in the root's env, for its title; nothing else but the status checks.
   assert.deepEqual({ ...stub.fake.calls, status: 0 }, { launch: 0, send: 0, read: 1, status: 0, links: 0, projects: 0 })
   assert.deepEqual(stub.tools(), ['initialize', 'notifications/initialized', 'ping', `tools/call:${t3Tools.read}`])

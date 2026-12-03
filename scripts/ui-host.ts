@@ -174,7 +174,7 @@ export async function startUiHost({
       .finally(() => { timer = setTimeout(wake, ingestEvery) })
   }
   const app = createApp({
-    version: 'dev', shell, writerStats: writer.stats, push, ...(bridge ? { t3Status: bridge.status } : {}),
+    version: 'dev', shell, writerStats: writer.stats, push, ...(bridge ? { t3: { status: bridge.status, access: 'auto', origin: 'http://127.0.0.1:37915' } } : {}),
     ui: {
       settings: { login, host, httpsPort: frontPort, allowlist }, guard: guard ? guardReason : undefined, writer, onWrite: wake, loopbackAliases,
       ...(bridge ? { bridge, t3: { status: bridge.status, access: 'auto' as const, connect } } : {}),

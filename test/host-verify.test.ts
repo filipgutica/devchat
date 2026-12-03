@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { board } from '@vercel/board'
-import { checkApp, checkT3Sudo, checkVb, type CheckResult } from '../src/host/verify.ts'
+import { appInfo, checkApp, checkT3Sudo, checkVb, type CheckResult } from '../src/host/verify.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
 test('checkVb passes a refusal and fails an allowed write, for an authenticated caller', async (t) => {
@@ -58,4 +58,19 @@ test('N4: with T3 configured, as the app reports it, passwordless sudo fails ver
   // T3 off, or an app that did not answer (checkApp failed already): sudo is not even asked.
   assert.deepEqual(run('off', true), { asked: 0, results: [] })
   assert.deepEqual(run(undefined, true), { asked: 0, results: [] })
+})
+
+test('verify takes /devchat.json\'s t3.access and t3.origin, a level and a loopback origin, and still refuses any other t3 field', () => {
+  const info = (t3: Record<string, unknown>) => ({
+    app: 'devchat', version: '1.17.0', board: { reachable: true }, epoch: 1, inboxSchedulesCanceled: 0, contract: 4, t3, push: { enabled: false },
+  })
+  assert.ok(appInfo.safeParse(info({ state: 'connected', expiresAt: '2027-01-01T00:00:00.000Z', access: 'full-access', origin: 'http://127.0.0.1:37915' })).success)
+  assert.ok(appInfo.safeParse(info({ state: 'not-connected', access: 'auto', origin: 'http://127.0.0.1:37915' })).success)
+  assert.ok(appInfo.safeParse(info({ state: 'off' })).success)
+  for (const refused of [
+    { state: 'connected', access: 'auto', origin: 'http://127.0.0.1:37915', token: 'x' },
+    { state: 'connected', access: 'auto', origin: 'http://127.0.0.1:37915', sessionId: 'x' },
+    { state: 'connected', access: 'root', origin: 'http://127.0.0.1:37915' },
+    { state: 'connected', access: 'auto', origin: 'https://t3.example.com' },
+  ]) assert.equal(appInfo.safeParse(info(refused)).success, false, JSON.stringify(refused))
 })

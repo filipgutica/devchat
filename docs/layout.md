@@ -302,7 +302,7 @@ The approval: the app registers a client with the `redirect_uri` `http://127.0.0
 
 ## `/devchat.json`
 
-The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the board contract: 2 from release 2, 3 from release 3, 4 from the origin fields; a client queues a release 2 write only under 2 or more, a work-lane todo or any post or label write in `guide/*` only under 3, and a root's `harness` or a todo's `thread` only under 4), `t3.state` (`off` without a T3 connection; otherwise what the bridge's last run found: `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when the last status check read a token), and `push.enabled`. `devchat-host verify` refuses any other field.
+The app answers `GET /devchat.json` on loopback with `app`, `version`, `board.reachable`, `epoch`, `inboxSchedulesCanceled`, `contract` (the board contract: 2 from release 2, 3 from release 3, 4 from the origin fields; a client queues a release 2 write only under 2 or more, a work-lane todo or any post or label write in `guide/*` only under 3, and a root's `harness` or a todo's `thread` only under 4), `t3.state` (`off` without a T3 connection; otherwise what the bridge's last run found: `connected`, `not-connected`, or `mode-denied`, with `expiresAt` when the last status check read a token), with T3 configured `t3.access` (the level devchat's token is for) and `t3.origin` (T3's `http://127.0.0.1:<port>`, as the settings write it), which `devchat-host t3-connect` reads, and `push.enabled`. Neither `t3` field is secret; no token, session ID, or expiry beyond `expiresAt` is reported. `devchat-host verify` refuses any other field.
 
 ## Test helpers
 

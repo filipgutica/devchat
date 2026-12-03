@@ -90,10 +90,10 @@ blocks() { sudo cat /etc/devchat/app.json | node -e 'let t = ""; process.stdin.o
   --coordinator-project project-1 --coordinator-model claudeAgent/model-1
 all='[{"enabled":true},{"origin":"http://127.0.0.1:37915","access":"auto"},{"projectId":"project-1","model":"claudeAgent/model-1","summaryTime":"08:00"}]'
 [ "$(blocks)" = "$all" ] || die "install wrote $(blocks)"
-# N4: with t3 and coordinator set, the app reports T3 (no token yet, so not-connected), and verify
+# N4: with t3 set, the app reports T3 (no token yet, so not-connected) with its level and origin, and verify
 # fails on the runner's passwordless sudo, and on nothing else. Without T3, every verify above and below passes.
 "$bin" status --wait 30 | tee "$RUNNER_TEMP/status-t3"
-grep -q '"t3":{"state":"not-connected"}' "$RUNNER_TEMP/status-t3" || die 'the app does not report T3 as not-connected'
+grep -q '"t3":{"state":"not-connected","access":"auto","origin":"http://127.0.0.1:37915"}' "$RUNNER_TEMP/status-t3" || die 'the app does not report T3 as not-connected, with its level and origin'
 if out=$("$bin" verify --no-expose "${settings[@]}" 2>&1); then die 'verify passed with T3 configured and passwordless sudo'; fi
 grep '^FAIL' <<<"$out" || true
 [ "$(grep -c '^FAIL' <<<"$out")" = 1 ] || die "verify failed more than the sudo check: $out"

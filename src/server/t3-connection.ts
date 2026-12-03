@@ -47,5 +47,6 @@ export function createT3Connection({ settings: { allowlist, machines, t3, coordi
     await bridge.run()
     if (bridge.status().state === 'connected') await origins.run()
   }
-  return { client, bridge, run }
+  /** The level and origin as the host's settings name them, for `/devchat.json`: the origin as written, not canonical. */
+  return { client, bridge, run, access: t3.access, origin: t3.origin }
 }
