@@ -21,12 +21,14 @@ type Step = 'exchange' | 'mint' | 'decision' | 'redirect'
  * endpoints the app's connect route uses. Every credential it issues holds `SECRET`, so a test can
  * look for any of them in what the command printed or passed as arguments.
  */
-export async function startT3(t: TestContext, { mcpSessions = false }: {
+export async function startT3(t: TestContext, { mcpSessions = false, mcp = 'hold' }: {
   /**
    * The MCP token's own session, labeled with the `client_name` its approval registered, as T3 lists
    * it (hub probe P1): the hub scripts revoke theirs by that label. Off, the app's connect makes none.
    */
   mcpSessions?: boolean
+  /** What `/mcp` does: holds each request open with no answer, as a T3 that stopped answering, or answers HTTP 500. */
+  mcp?: 'hold' | 'fail'
 } = {}) {
   const pairings = new Map<string, Pairing>()
   /** Each session's `client`, as `t3 auth session list` gives it: T3 may give none, or one without a label. */
@@ -51,7 +53,7 @@ export async function startT3(t: TestContext, { mcpSessions = false }: {
     failOnce: new Set<string>(),
     pairings,
     issued: [] as string[],
-    /** Each `/mcp` request, held open with no answer, as a T3 that stopped answering; `mcpCalled` resolves on the first. */
+    /** Each `/mcp` request held open; `mcpCalled` resolves on the first `/mcp` request. */
     held: [] as ServerResponse[],
     mcpCalled,
   }
@@ -142,8 +144,9 @@ export async function startT3(t: TestContext, { mcpSessions = false }: {
       return json(response, 200, { access_token: issue('MCP'), token_type: 'Bearer', expires_in: 30 * 86_400 })
     }
     if (path === '/mcp') {
-      fake.held.push(response)
-      return markMcpCalled()
+      markMcpCalled()
+      if (mcp === 'fail') return json(response, 500, {})
+      return void fake.held.push(response)
     }
     json(response, 404, {})
   })().catch((error: unknown) => {
