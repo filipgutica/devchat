@@ -1924,3 +1924,16 @@ test('A delivery whose send answer was lost, then found by its key, is watched b
     assert.deepEqual((await answers(host)).map(({ text }) => text), ['Step 24.'])
   })
 })
+
+test('A turn seen complete just before the 24 hours end is still mirrored on the next run, not read as no answer', async (t) => {
+  const host = await deliveredHost(t)
+  host.clock.now = new Date(host.clock.now.getTime() + day - 1)
+  host.fake.post('t-1', 'assistant', 'Shipped, just in time.', { runId: host.runId })
+  host.fake.setRun(host.runId, 'completed')
+  await turn(host)
+  assert.deepEqual(await answers(host), [])
+  host.clock.now = new Date(host.clock.now.getTime() + 15_000)
+  await turn(host)
+  assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped, just in time.'])
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'answered' })
+})

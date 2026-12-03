@@ -790,8 +790,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * Watches each origin delivery T3 took for its answer (hub plan §3.3), after the sends, so they
    * never wait behind it. For each watch, least recently read first: a live reply by someone other
    * than the user with `re` the delivery ID is its answer, the thread's own `work note --re` or a
-   * mirror, and nothing more is read. Otherwise, within 24 hours of its first try and while its
-   * machine is reachable, it reads the thread on that machine, at most `watchReads` reads a run in
+   * mirror, and nothing more is read. Otherwise, within 24 hours of its first try, or later once its
+   * run was seen complete, and while its machine is reachable, it reads the thread on that machine, at most `watchReads` reads a run in
    * all, and follows the run the envelope started. A run seen complete is mirrored on the next run:
    * a state writer pass runs between, and ingests any `work note --re` the thread posted before its
    * run ended, so the thread's own answer wins. A watch whose message lost `fwd` is dropped.
@@ -830,7 +830,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         continue
       }
       if (watch.state === 'ended' || watch.state === 'no-answer') continue
-      if (at - Date.parse(watch.sentAt) >= watchFor) {
+      // A run already seen complete had its answer in time: it is mirrored even past the 24 hours.
+      if (at - Date.parse(watch.sentAt) >= watchFor && watch.state !== 'completed') {
         await settle('no-answer')
         continue
       }
