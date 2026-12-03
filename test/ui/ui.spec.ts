@@ -2323,6 +2323,10 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     await open(page, host, '#/global?tab=work&thread=seed-work-41')
     // The root has machine and thread but no env; the app took its title through the machine map.
     await expect(page.getByRole('list', { name: 'Thread root' }).locator('.author')).toHaveText('Desktop · Claude Code · Restore the board backup to the old drive')
+    // The agent's profile spells the machine desktop; the thread names it one way, as its root does.
+    await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Did the restore finish?' }).locator('.author'))
+      .toHaveText('Desktop · Claude Code')
+    await expect(page.getByRole('textbox', { name: /Desktop · Claude Code$/ })).toBeVisible()
     await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
     await expect(answer('Sending it again: check the counts next.')).toHaveText('Delivered to Restore the board backup to the old drive on Desktop')
     expect(host.t3?.messages('6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61').map(({ text }) => text.split('\n', 1)[0]))

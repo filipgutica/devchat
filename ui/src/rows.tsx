@@ -44,11 +44,11 @@ export function threadItem({ summary, mode, repos, href, current, actions }: Thr
   return {
     key: root.id,
     // Grouped by the name shown: two roots by one profile from different threads each keep their header.
-    by: postAuthor(shown),
+    by: postAuthor(shown, root),
     at: shown.createdAt,
     status,
     row: (cont) => (
-      <MessageRow key={root.id} by={byOf(shown)} name={postAuthor(shown)} at={shown.createdAt} cont={cont} current={current} status={status}>
+      <MessageRow key={root.id} by={byOf(shown)} name={postAuthor(shown, root)} at={shown.createdAt} cont={cont} current={current} status={status}>
         <MessageMarkdown text={shown.text} />
         <p className="msg-links">
           {!actions && <a href={href}>{linkText}</a>}
@@ -76,7 +76,7 @@ export function ChannelRow({ summary, href, current }: Pick<ThreadItemOptions, '
   const resolvedBy = resolution(last)
   const at = resolvedBy?.createdAt ?? root.createdAt
   const label = status?.kind === 'blocked' ? 'Blocked on you'
-    : status ? `${status.kind === 'resolved' ? 'Resolved' : 'Dropped'}${status.by ? ` by ${readableName(status.by)}` : ''}`
+    : status ? `${status.kind === 'resolved' ? 'Resolved' : 'Dropped'}${status.by ? ` by ${readableName(status.by, root.labels.machine)}` : ''}`
     : root.labels.ask === 'answered' ? 'Waiting for the agent' : ''
   return (
     <li aria-current={current ? 'true' : undefined}>

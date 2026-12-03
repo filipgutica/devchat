@@ -91,7 +91,8 @@ function PaneResize({ width, onWidth }: { width: number; onWidth: (rem: number) 
 function composerWording({ root, replies }: Thread, t3: T3State) {
   const { ask, status, turn } = root.labels
   const lastAgent = [root, ...replies].reverse().find((post) => byOf(post) !== 'user')
-  const label = !lastAgent ? 'Reply in this thread' : ask === 'open' ? `Answer ${readableName(byOf(lastAgent))}` : `Reply to ${readableName(byOf(lastAgent))}`
+  const agentName = lastAgent && readableName(byOf(lastAgent), root.labels.machine)
+  const label = !agentName ? 'Reply in this thread' : ask === 'open' ? `Answer ${agentName}` : `Reply to ${agentName}`
   // In `msg` a reply goes to the coordinator too, so the hint says how it gets there.
   const hint = isResolved(status) ? 'A reply reopens the thread.' : ask === 'answered' ? 'Waiting for the agent.'
     : root.channel === 'msg' ? messageHint(t3) : undefined
@@ -225,7 +226,7 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
               return {
                 key: reply.id, by: byOf(reply), at: reply.createdAt, status,
                 row: (cont: boolean) => (
-                  <MessageRow key={reply.id} by={byOf(reply)} at={reply.createdAt} cont={cont} status={status}>
+                  <MessageRow key={reply.id} by={byOf(reply)} name={postAuthor(reply, root)} at={reply.createdAt} cont={cont} status={status}>
                     {/* A resolution posted from a button has no body. */}
                     {!resolution && <MessageMarkdown text={reply.text} />}
                     <DeliveryLine message={reply} root={root} />

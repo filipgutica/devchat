@@ -75,13 +75,17 @@ export const threadName = ({ thread, title }: { thread: string; title?: string |
 /**
  * The name a post shows: "You" for the user's own; an agent's `<machine>-<harness>` profile as its
  * origin reads, "laptop · Claude Code", split at the last hyphen so a machine name may hold hyphens;
- * any other profile, such as `coordinator`, as it is.
+ * any other profile, such as `coordinator`, as it is. With `machine`, the machine its thread's root
+ * names, a profile on the same machine in another case reads with the root's spelling, so a thread
+ * spells each machine one way. The page has no machine map, so the root's label is that spelling.
  */
-export function readableName(by: string) {
+export function readableName(by: string, machine?: string) {
   if (by === 'user') return 'You'
   const cut = by.lastIndexOf('-')
   const harness = by.slice(cut + 1)
-  return cut > 0 && isHarness(harness) ? `${by.slice(0, cut)} · ${harnessNames[harness]}` : by
+  if (cut <= 0 || !isHarness(harness)) return by
+  const own = by.slice(0, cut)
+  return `${machine !== undefined && own.toLowerCase() === machine.toLowerCase() ? machine : own} · ${harnessNames[harness]}`
 }
 
 /**
@@ -106,12 +110,12 @@ export const showsOrigin = (message: Message) => message.channel === 'todos' || 
  * Who a post reads as written by. A todo or work root reads as its origin (`originLine`), so its
  * machine, harness, and thread name the author, whichever of them it has; a root from before origins
  * were recorded, with none of them, reads as its profile instead. Any other post reads as
- * `readableName`.
+ * `readableName`, with its machine spelled as its thread's `root` spells it.
  */
-export function postAuthor(message: Message) {
+export function postAuthor(message: Message, root: Message = message) {
   const { by = 'unknown', machine, harness, thread } = message.labels
   const origin = message.re === null && showsOrigin(message) && (by === 'user' || machine !== undefined || harness !== undefined || thread !== undefined)
-  return origin ? originLine(message.labels) : readableName(by)
+  return origin ? originLine(message.labels) : readableName(by, root.labels.machine)
 }
 
 export const replyCount = (count: number) => (count === 0 ? 'Open thread' : count === 1 ? '1 reply' : `${count} replies`)
