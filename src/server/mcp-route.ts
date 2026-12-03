@@ -150,6 +150,12 @@ export function createMcpRoute({ settings, whois, hostname, writer, version, con
     if (request.headers['sec-fetch-site'] !== undefined || (request.headers.origin !== undefined && origin !== `https://${header(request, 'host')}`)) {
       return json(response, 403, { error: 'browser request' })
     }
+    // A client sends the version it negotiated on each request after `initialize`; one this server
+    // does not speak is `400` (MCP 2025-06-18, Transports, Protocol Version Header). None is fine.
+    const asked = request.headersDistinct['mcp-protocol-version']
+    if (asked !== undefined && (asked.length !== 1 || !protocolVersions.includes(asked[0] ?? ''))) {
+      return json(response, 400, { error: 'unsupported MCP-Protocol-Version' })
+    }
     const verified = await verifiedMachine(request)
     if ('refused' in verified) {
       const [status, error] = machineRefusals[verified.refused]

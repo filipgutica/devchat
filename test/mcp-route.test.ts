@@ -264,6 +264,10 @@ test('JSON-RPC: initialize, ping, tools/list with exactly whoami and post, notif
   assert.equal((await host.call('/mcp', { headers: { ...served(peers.laptop), 'Content-Type': 'text/plain' }, body: '{}' })).status, 415)
   const big = await host.call('/mcp', { body: { jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'x'.repeat(64 * 1024) } } })
   assert.equal(big.status, 413)
+  // MCP-Protocol-Version: a supported one or none passes; another is 400 with fixed words.
+  assert.equal((await host.rpc('ping', undefined, { ...served(peers.laptop), 'MCP-Protocol-Version': '2025-06-18' })).status, 200)
+  const version = await host.rpc('ping', undefined, { ...served(peers.laptop), 'MCP-Protocol-Version': '1999-01-01' })
+  assert.deepEqual([version.status, version.json<object>()], [400, { error: 'unsupported MCP-Protocol-Version' }])
 })
 
 test('post overwrites a forged machine with the verified one and marks the root mv=1; a Board inbox post with a forged machine applies as claimed, without mv', async (t) => {
