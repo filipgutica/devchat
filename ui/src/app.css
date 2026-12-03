@@ -61,6 +61,18 @@ main:focus { outline: none; }
    has one, without the time. */
 @media (max-width: 800px) { .rows .row-meta:has(> .row-time-sep) > :is(.row-time-sep, time) { display: none; } }
 .view-foot { padding: 0 var(--space-6) var(--space-4); }
+/* A todo or work row's origin (its machine, harness, and thread): a muted second line under the
+   text, cut short with an ellipsis like the text, so a long machine name never widens the row. The
+   link stays the row's direct child, as the list row's focus ring and stretched target need; a grid
+   puts the origin under it, with the mark and the metadata centred across both lines. */
+.rows > li:has(> .row-origin) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3); }
+.rows > li:has(> .row-check):has(> .row-origin) { grid-template-columns: auto minmax(0, 1fr) auto; }
+.rows > li:has(> .row-origin) > .row-check { grid-column: 1; grid-row: 1 / span 2; }
+.rows > li:has(> .row-origin) > .row-text { grid-column: -3 / -2; grid-row: 1; }
+.rows > li:has(> .row-origin) > .row-meta { grid-column: -2 / -1; grid-row: 1 / span 2; }
+.rows .row-origin { grid-column: -3 / -2; grid-row: 2; overflow: hidden; color: var(--color-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
+/* In the thread a long origin wraps: the pane is where the reader looks for the detail. */
+.thread-origin { overflow-wrap: anywhere; }
 /* A message's delivery line (§12): muted like the rest of the links line, with the check once sent. */
 .msg-links .delivery { display: inline-flex; align-items: center; gap: var(--space-1); }
 /* Its Send again and Stop trying sit on the line's baseline, and start flush when the line wraps. */
@@ -140,6 +152,8 @@ main:focus { outline: none; }
   /* A row's link is one line centred in its touch-height row: focus scrolls the whole row clear of the
      footer, not just the link's line. */
   .rows .row-text { scroll-margin-block: calc((var(--control-touch) - 1lh) / 2); }
+  /* With the origin under it, the link is the row's first line: the margin below it covers the origin's line too. */
+  .rows > li:has(> .row-origin) > .row-text { scroll-margin-block: var(--space-1) calc(var(--space-1) + var(--text-xs) * var(--leading)); }
   .tabbar {
     position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1);
     height: var(--tabbar-height); padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));

@@ -1,3 +1,4 @@
+import type { Harness } from '../../src/shared/layout.ts'
 import type { Message } from './api.ts'
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
@@ -61,5 +62,23 @@ export function title(text: string) {
   const line = text.split('\n')[0]!.trim()
   return line.length > 80 ? `${line.slice(0, 79)}…` : line
 }
+
+const harnessNames: Record<Harness, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3 Code' }
+const isHarness = (value: string): value is Harness => Object.hasOwn(harnessNames, value)
+
+/**
+ * Where a todo or work item came from, from its root's labels (contract 4): the machine, the
+ * harness's name, and the T3 thread's first 8 characters, each part only when the root has it.
+ * The user's own item reads "You · devchat", and a root with no machine "Origin not recorded".
+ */
+export function originLine({ by, machine, harness, thread }: Record<string, string | undefined>) {
+  if (by === 'user') return 'You · devchat'
+  if (!machine) return 'Origin not recorded'
+  const name = harness && isHarness(harness) ? harnessNames[harness] : undefined
+  return [machine, name, thread && `thread ${thread.slice(0, 8)}`].filter(Boolean).join(' · ')
+}
+
+/** Whether a root is a todo or a work item, the roots that show their origin. */
+export const showsOrigin = (message: Message) => message.channel === 'todos' || message.channel === 'work'
 
 export const replyCount = (count: number) => (count === 0 ? 'Open thread' : count === 1 ? '1 reply' : `${count} replies`)

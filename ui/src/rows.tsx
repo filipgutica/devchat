@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Message, ThreadSummary } from './api.ts'
 import { Delivery } from './delivery.tsx'
-import { authorName, byOf, channelName, replyCount, title, when } from './format.ts'
+import { authorName, byOf, channelName, originLine, replyCount, showsOrigin, title, when } from './format.ts'
 import { MessageMarkdown } from './markdown.tsx'
 import { MessageRow, type RowStatus, type StreamItem } from './message.tsx'
 
@@ -52,6 +52,7 @@ export function threadItem({ summary, mode, repos, href, current, actions }: Thr
         <p className="msg-links">
           {!actions && <a href={href}>{linkText}</a>}
           {mode === 'messages' ? <Delivery message={root} /> : <span>{channelName(root.labels.repo, repos)}</span>}
+          {showsOrigin(root) && <span>{originLine(root.labels)}</span>}
           {root.labels.ask === 'answered' && !resolvedBy && <span>Waiting for the agent</span>}
           {resolvedBy && (
             <span>{resolvedBy.labels.kind === 'done' ? 'Resolved' : 'Dropped'} <time dateTime={resolvedBy.createdAt}>{when(resolvedBy.createdAt)}</time></span>
@@ -79,6 +80,8 @@ export function ChannelRow({ summary, href, current }: Pick<ThreadItemOptions, '
     <li aria-current={current ? 'true' : undefined}>
       {root.channel === 'todos' && status?.kind !== 'resolved' && status?.kind !== 'dropped' && <span className="row-check" aria-hidden="true" />}
       <a className="row-text" href={href}>{root.text}</a>
+      {/* A second, muted line under the text; the link's name stays the item's text alone. */}
+      <span className="row-origin">{originLine(root.labels)}</span>
       <span className="row-meta">{label && <><span>{label}</span><span className="row-time-sep"> · </span></>}<time dateTime={at}>{when(at)}</time></span>
     </li>
   )

@@ -2532,3 +2532,31 @@ test('The scope picker fills the phone toolbar, and a record’s alert is as wid
   const field = page.getByRole('textbox', { name: 'Edit guidance' })
   expect((await alert.boundingBox())!.width).toBeCloseTo((await field.boundingBox())!.width, 0)
 })
+
+test('Each todo and work row shows its origin on a muted second line, and the thread pane shows it too', async ({ page, host }) => {
+  await host.seed()
+  const origin = (list: string) => rows(page, list).locator('.row-origin')
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 800 })
+    await open(page, host, '#/repo/example/devchat?tab=work')
+    await expect(origin('Open work items in #devchat')).toHaveText([
+      'desktop · Claude Code · thread 0d6a71fb',
+      'desktop · Codex · thread 4b9e2c17',
+      'laptop · T3 Code · thread a3f81c0e',
+    ])
+    // The row's link reads as the item's text alone; the origin is not part of its name.
+    await expect(rows(page, 'Open work items in #devchat').first().getByRole('link')).toHaveAccessibleName('devchat: build the web UI')
+    await open(page, host, '#/repo/example/devchat?tab=todos')
+    await expect(origin('Open todos in #devchat')).toHaveText(['laptop', 'laptop · Claude Code', 'You · devchat'])
+    await open(page, host, '#/global?tab=todos')
+    await expect(origin('Open todos in #global')).toHaveText(['Origin not recorded'])
+    // A long machine name ends in an ellipsis inside the row, never wider than the page.
+    await open(page, host, '#/repo/example/annoterm?tab=work')
+    const long = origin('Open work items in #annoterm').first()
+    await expect(long).toHaveText('build-workstation-in-the-back-office-rack · Claude Code · thread e52b7d14')
+    expect(await long.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(width === 375)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  }
+  await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-3')
+  await expect(page.locator('#thread-pane .thread-origin')).toHaveText('desktop · Codex · thread 4b9e2c17')
+})
