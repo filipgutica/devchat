@@ -1346,12 +1346,12 @@ test.describe('delivery lines with a coordinator', () => {
 
   test('A message from before the bridge was on never reads as not delivered, however old', async ({ page, host }) => {
     await page.clock.install()
-    // Written before the bridge's first run: first enable leaves it unsent, and it has no record.
-    await open(page, host, '#/global?tab=messages')
-    await messageCoordinator(page, host, 'Written before the bridge.')
-    await host.pass()
+    // The seed's message an earlier app saved before the bridge was on: first enable leaves it unsent,
+    // and it has no record. One the UI route takes now goes, even before the bridge's first run.
+    await host.seed()
+    await open(page, host, '#/repo/example/devchat?tab=messages')
     await page.clock.runFor(11 * 60_000)
-    await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText('Saved to the board')
+    await expect(rows(page, 'Open messages in #devchat').filter({ hasText: 'Draft the release notes for 0.3.' }).locator('.delivery')).toHaveText('Saved to the board')
   })
 
   test('A forwarded answer in a work thread reads Sent to the coordinator, and the thread still waits for the agent', async ({ page, host }) => {
@@ -1362,6 +1362,8 @@ test.describe('delivery lines with a coordinator', () => {
     await open(page, host, '#/global?tab=work&thread=work-1')
     await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
     await composer(page, 'Answer laptop · Claude Code').press('Enter')
+    // The pass must come after the write is on the board.
+    await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
     await host.pass()
     await page.reload()
     const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' })
