@@ -14,10 +14,7 @@ import { approvalCode, T3ConnectError } from '../src/server/t3-mcp.ts'
 import { T3Error, type T3Link } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { createPush, type PushSend } from '../src/server/push.ts'
-import { createBoardPort } from '../src/server/board-port.ts'
-import { writeGuide } from '../src/server/guide-ui.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { captureRecord, guideLifecycle, pinChange } from '../src/shared/guide.ts'
 import type { Intent } from '../src/shared/layout.ts'
 import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
 
@@ -386,8 +383,7 @@ export async function startUiHost({
      * thread (hub plan §3.5): one delivered on desktop, one waiting while the host's link to laptop
      * has expired, and one waiting while server is offline; and on desktop, as the bridge watches
      * each turn, one whose turn waits behind another, one answered with the turn's final message,
-     * which the app mirrored, one whose turn failed, and one with no answer after 24 hours. It seeds
-     * the guidance records of `seedGuidance` too.
+     * which the app mirrored, one whose turn failed, and one with no answer after 24 hours.
      */
     async seed() {
       if (bridge) {
@@ -475,7 +471,6 @@ export async function startUiHost({
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000014', root: 'seed-work-4', re: 'seed-ask-5', text: 'Into a fresh board, please.' })
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000015', root: 'seed-work-6', re: 'seed-ask-6', text: 'Yes, keep it for a month.' })
       await writer.writeUser({ kind: 'react', rid: 'ui-00000000-0000-4000-8000-000000000003', root: message, re: 'seed-ask-4', react: 'up' })
-      await this.seedGuidance()
       if (bridge) {
         const order = 'ui-00000000-0000-4000-8000-000000000005'
         await writer.writeUser({ kind: 'msg', rid: order, repo: 'example/devchat',
@@ -522,43 +517,6 @@ export async function startUiHost({
         await seedWatches()
         await seedSendWork()
       }
-    },
-    /**
-     * Guidance records (D3.2), as clients capture them, in every state the Guidance tab shows: in
-     * #global an active pinned record, an active inferred one, a candidate, a retired one, an archived
-     * one, and one an earlier UI edit replaced; in example/devchat an active and a candidate record; an
-     * empty listed channel, example/annoterm; and a record under a repo off the allowlist, which the tab
-     * does not list.
-     */
-    async seedGuidance() {
-      const capture = async (input: Parameters<typeof captureRecord>[0]) => {
-        const record = captureRecord(input)
-        const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: record.channel, id: record.id, text: record.text, labels: record.labels } })
-        if (response.status !== 201) throw new Error(`guidance post failed: ${response.status} ${response.body}`)
-        return { ...record, id: (JSON.parse(response.body) as { message: { id: string } }).message.id }
-      }
-      const owner = board()
-      const base = { channel: 'guide/global', generic: true, created: '2026-11-20' } as const
-      const pinned = await capture({ ...base, subject: 'pr-review', text: 'Run the full test suite before you open a pull request.', state: 'active', origin: 'explicit', triggers: ['pr-open'] })
-      await owner.label(pinned.id, pinChange(true))
-      await capture({ ...base, subject: 'commit-messages', text: 'Write the commit subject in the imperative mood.', state: 'active', origin: 'inferred' })
-      await capture({ ...base, subject: 'code-review', text: 'Name the reviewer in the description when a change needs a second look.', state: 'candidate', origin: 'inferred', created: '2026-11-28' })
-      const retired = await capture({ ...base, subject: 'commit-messages', text: 'Squash fixup commits before review.', state: 'active', origin: 'inferred' })
-      await owner.label(retired.id, guideLifecycle.retire(retired.labels)!)
-      const archived = await capture({ ...base, subject: 'migrations', text: 'Ask before running a database migration.', state: 'active', origin: 'explicit', created: '2026-10-02' })
-      await owner.label(archived.id, { set: { state: 'archived', act: '2' }, if: { state: 'active', act: '1' } })
-      // An earlier UI edit, through the route's own code: the first wording is replaced by the second.
-      const edited = await capture({ ...base, subject: 'pr-review', text: 'Keep pull request descriptions under ten lines.', state: 'active', origin: 'inferred', created: '2026-11-12' })
-      const edit = await writeGuide(createBoardPort(owner), {
-        kind: 'guide-edit', rid: 'ui-00000000-0000-4000-8000-000000000101', channel: 'guide/global', target: edited.labels.rid, act: '1',
-        text: 'Keep pull request descriptions short: a summary, then the test steps.',
-      }, guardReason, '2026-11-25')
-      if (edit.outcome !== 'written') throw new Error(`the seed's guidance edit was ${edit.outcome}`)
-      const project = { channel: 'guide/gh/example/devchat', generic: false, created: '2026-11-22' } as const
-      await capture({ ...project, subject: 'checks', text: 'Run pnpm verify before you push.', state: 'active', origin: 'explicit' })
-      await capture({ ...project, subject: 'ui-tests', text: 'Add a seed sample for every new UI state.', state: 'candidate', origin: 'inferred' })
-      await owner.createChannel('guide/gh/example/annoterm')
-      await capture({ channel: 'guide/gh/other/tools', generic: false, created: '2026-11-22', subject: 'style', text: 'Indent with tabs.', state: 'active', origin: 'inferred' })
     },
     /** Lets the next UI write reach the app, and drops its answer. */
     dropNextWriteResponse() {

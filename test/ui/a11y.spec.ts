@@ -19,10 +19,6 @@ const screens = [
   { name: 'search results', hash: '#/search?q=backup', ready: 'match “backup”' },
   { name: 'not found', hash: '#/repo/example', ready: 'This link doesn' },
   { name: 'navigation drawer', hash: '#/needs-you', ready: 'You answered' },
-  { name: 'Guidance', hash: '#/guidance', ready: 'Run the full test suite before you open' },
-  // An edit open, over the limit, with the replaced records shown and a stale write's notice.
-  { name: 'Guidance edit', hash: '#/guidance', ready: 'Run the full test suite before you open' },
-  { name: 'empty Guidance', hash: '#/guidance?channel=guide/gh/example/annoterm', ready: 'No guidance in example/annoterm yet.' },
 ]
 
 for (const colorScheme of ['light', 'dark'] as const) {
@@ -45,15 +41,6 @@ for (const colorScheme of ['light', 'dark'] as const) {
           // A long draft scrolls inside the editor and must still be reachable by keyboard.
           await pane.getByRole('textbox').fill('A **formatted** draft.\n'.repeat(14))
           if (width <= 800) await pane.getByRole('button', { name: 'Formatting', exact: true }).click()
-        }
-        if (screen.name === 'Guidance edit') {
-          // The page stays open across widths, so the disclosure and the edit may be open already.
-          const replaced = page.locator('.answered:not([open]) > summary')
-          if (await replaced.isVisible()) await replaced.click()
-          const field = page.getByRole('textbox', { name: 'Edit guidance' })
-          if (!await field.isVisible()) await page.locator('.guide-record').filter({ hasText: 'Write the commit subject' }).getByRole('button', { name: 'Edit' }).click()
-          await field.fill('a'.repeat(401))
-          await expect(page.getByText('401 of 400 characters')).toBeVisible()
         }
         if (screen.name === 'navigation drawer') {
           await page.getByRole('button', { name: 'Channels', exact: true }).click()

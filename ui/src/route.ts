@@ -4,8 +4,6 @@ export type View =
   | { kind: 'needs-you' }
   | { kind: 'channel'; repo: string | null; tab: Tab; resolved: boolean }
   | { kind: 'search'; q: string }
-  /** The Guidance tab (D3.2): one guidance channel's records, `guide/global` when `channel` is null. */
-  | { kind: 'guidance'; channel: string | null }
   /** A hash this page can't read, such as a malformed escape. */
   | { kind: 'not-found' }
 
@@ -16,8 +14,8 @@ export type Route = { view: View; thread: string | null }
 const repoPath = (repo: string) => repo.split('/').map(encodeURIComponent).join('/')
 
 /**
- * `#/needs-you`, `#/global`, `#/repo/<owner>/<repo>`, `#/search`, or `#/guidance`, with `tab`,
- * `resolved`, `q`, `channel`, and `thread`. A malformed repo path, such as a missing or empty segment or a bad escape, reads as not found.
+ * `#/needs-you`, `#/global`, `#/repo/<owner>/<repo>`, or `#/search`, with `tab`, `resolved`, `q`,
+ * and `thread`. Any other path, such as the retired `#/guidance`, opens Needs you. A malformed repo path, such as a missing or empty segment or a bad escape, reads as not found.
  */
 export function parseRoute(hash: string): Route {
   const [path = '', search = ''] = hash.replace(/^#/, '').split('?')
@@ -43,7 +41,6 @@ export function parseRoute(hash: string): Route {
   }
   const view: View = path === '/global' ? { kind: 'channel', repo: null, tab, resolved }
     : path === '/search' ? { kind: 'search', q: query.get('q') ?? '' }
-    : path === '/guidance' ? { kind: 'guidance', channel: query.get('channel') }
     : { kind: 'needs-you' }
   return { view, thread }
 }
@@ -58,9 +55,6 @@ export function routeHref({ view, thread }: Route) {
   } else if (view.kind === 'search') {
     path = '/search'
     query.set('q', view.q)
-  } else if (view.kind === 'guidance') {
-    path = '/guidance'
-    if (view.channel) query.set('channel', view.channel)
   }
   if (thread) query.set('thread', thread)
   const search = query.toString()
