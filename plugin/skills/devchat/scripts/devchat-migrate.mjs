@@ -718,6 +718,22 @@ const lateRows = [
   { test: () => true, outcome: 'posted', post: true },
 ]
 
+// The record a late plan posts for the bundle record at `position` in ID order, with `mig.1=<id>`.
+const latePost = ({ record, position, planned = migratedRid(record) }) => {
+  const labels = { ...recordLabels({ rid: planned.rid, subject: record.subject, state: record.state, origin: record.origin, created: record.created, triggers: record.triggers }), 'mig.1': record.id }
+  return { line: position + 1, channel: planned.channel, rid: planned.rid, text: record.text, labels }
+}
+
+/**
+ * Every record a late bundle could post, as `resolveLate` would post it, whatever the board holds:
+ * a resumed apply finds the records its receipt binds among them. A record Board cannot name stays
+ * out.
+ */
+export const latePosts = (bundle) => [...bundle.records].sort(byId).flatMap((record, position) => {
+  const planned = migratedRid(record)
+  return planned.refused === undefined ? [latePost({ record, position, planned })] : []
+})
+
 /**
  * Resolves a late bundle against the board as it is under the claim (plan §1, late bundle): each
  * record, in ID order, is mapped, listed, skipped as retired or as the same learning, kept on its
@@ -737,8 +753,7 @@ export const resolveLate = ({ bundle, board, caps, guardReason }) => {
     outcomes.push({ id: record.id, outcome: row.outcome })
     if (row.list) list.push(record.id)
     if (!row.post) continue
-    const labels = { ...recordLabels({ rid: planned.rid, subject: record.subject, state: record.state, origin: record.origin, created: record.created, triggers: record.triggers }), 'mig.1': record.id }
-    records.push({ line: position + 1, channel: planned.channel, rid: planned.rid, text: record.text, labels })
+    records.push(latePost({ record, position, planned }))
     // A later record of this bundle that plans the same learning, or fills the same slot, sees this one.
     index.standing.add(`${planned.channel} ${planned.rid}`)
     counts.set(`${planned.channel} ${record.state}`, countOf({ counts, channel: planned.channel, state: record.state }) + 1)

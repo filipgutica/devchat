@@ -112,6 +112,12 @@ source_ids 1 2 > "$RUNNER_TEMP/sources-half"
 source_ids 4 3 2 1 2 > "$RUNNER_TEMP/sources-all"
 source_ids 5 6 > "$RUNNER_TEMP/sources-other"
 : > "$RUNNER_TEMP/sources-none"
+# Records files, as apply writes them: one '<channel> <rid> <state> <source>...' line per record it
+# posts. records-one plans one record that maps source 1; records-none is a plan that posts none.
+rid_one="g-$(printf 'c%.0s' {1..32})"
+printf 'guide/global %s active %s\n' "$rid_one" "$(source_ids 1)" > "$RUNNER_TEMP/records-one"
+: > "$RUNNER_TEMP/records-none"
+records_digest() { sha256sum "$1" | cut -d' ' -f1; }
 # The digest a receipt must hold for a file, by guide.json's rule: SHA-256 of the distinct IDs,
 # sorted, joined by newlines, with no trailing newline.
 file_digest() { printf '%s' "$(LC_ALL=C sort -u "$1")" | sha256sum | cut -d' ' -f1; }
@@ -125,28 +131,47 @@ sys_state() { vb --json read sys | node -e 'let t = ""; process.stdin.on("data",
     `${labels.plan.slice(0, 4)}:${labels.done === "1" ? "done" : labels.listed === "1" ? "listed" : "pending"}`).sort()
   console.log(`migrating=${marker.message.labels.migrating ?? "unset"} sources=${list ? list.replies : 0} receipts=${receipts.join(",") || "none"}`)
 })'; }
-# The digest label on a plan's receipt.
-receipt_digest() { vb --json read sys | PLAN=$1 node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
+# A label on a plan's receipt: digest (its source list) or records (its records file).
+receipt_label() { vb --json read sys | PLAN=$1 LABEL=$2 node -e 'let t = ""; process.stdin.on("data", (c) => { t += c }).on("end", () => {
   const receipt = JSON.parse(t).threads.find(({ message }) => message.labels.kind === "migration-receipt" && message.labels.plan === process.env.PLAN)
-  console.log(receipt?.message.labels.digest ?? "none")
+  console.log(receipt?.message.labels[process.env.LABEL] ?? "none")
 })'; }
+[ "$("$bin" migrate capabilities)" = 'migrate 2' ] || die "migrate capabilities: $("$bin" migrate capabilities 2>&1)"
 "$bin" migrate claim --plan "$plan_a"
-if out=$("$bin" migrate release --plan "$plan_a" 2>&1); then die 'release ran before sources'; fi
+# release and sources refuse, before sudo, without the plan's records.
+if out=$("$bin" migrate release --plan "$plan_a" 2>&1); then die 'release ran without the records file'; fi
+grep -q -- '--file goes with sources and release' <<<"$out" || die "release without --file: $out"
+if out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all" 2>&1); then die 'sources ran without the records file'; fi
+grep -q -- '--records goes with sources' <<<"$out" || die "sources without --records: $out"
+if out=$("$bin" migrate release --plan "$plan_a" --file "$RUNNER_TEMP/records-one" 2>&1); then die 'release ran before sources'; fi
 grep -q "has no complete source list yet: run migrate sources first" <<<"$out" || die "release without sources: $out"
-out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
+out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all" --records "$RUNNER_TEMP/records-one")
 grep -q 'applied: 4 source ID(s) added' <<<"$out" || die "sources did not add the plan's 4 distinct IDs: $out"
-[ "$(receipt_digest "$plan_a")" = "$(file_digest "$RUNNER_TEMP/sources-all")" ] || die "the receipt holds digest $(receipt_digest "$plan_a")"
+[ "$(receipt_label "$plan_a" digest)" = "$(file_digest "$RUNNER_TEMP/sources-all")" ] || die "the receipt holds digest $(receipt_label "$plan_a" digest)"
+[ "$(receipt_label "$plan_a" records)" = "$(records_digest "$RUNNER_TEMP/records-one")" ] || die "the receipt binds records $(receipt_label "$plan_a" records)"
 # The apply stops here, as if interrupted. Its rerun claims again, and sources posts nothing new.
 out=$("$bin" migrate claim --plan "$plan_a")
 grep -q "unchanged: migrating=$plan_a" <<<"$out" || die "a second claim with the same plan did not resume: $out"
-rerun=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all")
+rerun=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all" --records "$RUNNER_TEMP/records-one")
 grep -q 'Done: 0 change(s).' <<<"$rerun" || die "a rerun of sources changed something: $rerun"
-# Another list under the same plan is refused before it writes anything.
-if out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-half" 2>&1); then die 'sources accepted another list for the same plan'; fi
+# Another list, or other records, under the same plan are refused before they write anything.
+if out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-half" --records "$RUNNER_TEMP/records-one" 2>&1); then die 'sources accepted another list for the same plan'; fi
 grep -q "plan $plan_a's source list changed" <<<"$out" || die "a changed list was not refused by its digest: $out"
+if out=$("$bin" migrate sources --plan "$plan_a" --file "$RUNNER_TEMP/sources-all" --records "$RUNNER_TEMP/records-none" 2>&1); then die 'sources accepted other records for the same plan'; fi
+grep -q "plan $plan_a's records changed" <<<"$out" || die "changed records were not refused by their digest: $out"
 [ "$(sys_state)" = "migrating=$plan_a sources=4 receipts=aaaa:listed" ] || die "after the reruns: $(sys_state)"
-"$bin" migrate release --plan "$plan_a"
-rerun=$("$bin" migrate release --plan "$plan_a")
+# release takes only the bound file: an empty one, as a broken stdin brings, is refused.
+if out=$("$bin" migrate release --plan "$plan_a" --file "$RUNNER_TEMP/records-none" 2>&1); then die 'release took a records file the receipt does not bind'; fi
+grep -q "receipt binds records $(records_digest "$RUNNER_TEMP/records-one"), and this file is $(records_digest "$RUNNER_TEMP/records-none")" <<<"$out" || die "another records file was not refused by its digest: $out"
+# The bound file's record is not on the board yet: release refuses, and the board stays claimed.
+if out=$("$bin" migrate release --plan "$plan_a" --file "$RUNNER_TEMP/records-one" 2>&1); then die 'release completed a plan whose record is missing'; fi
+grep -q "1 of its 1 record(s) do not stand on the board, such as $rid_one (active) in guide/global" <<<"$out" || die "a missing record was not refused: $out"
+[ "$(sys_state)" = "migrating=$plan_a sources=4 receipts=aaaa:listed" ] || die "after a refused release: $(sys_state)"
+vb post guide/global 'Run the tests before you open a pull request.' --label "rid=$rid_one" --label state=active --label act=1 --label subject=pr-review \
+  --label origin=inferred --label created=2026-11-01 --label "mig.1=$(source_ids 1)" > /dev/null
+out=$("$bin" migrate release --plan "$plan_a" --file "$RUNNER_TEMP/records-one")
+grep -q 'unchanged: 1 planned record(s) stand on the board' <<<"$out" || die "release did not check the record: $out"
+rerun=$("$bin" migrate release --plan "$plan_a" --file "$RUNNER_TEMP/records-one")
 grep -q 'Done: 0 change(s).' <<<"$rerun" || die "a rerun of release changed something: $rerun"
 [ "$(sys_state)" = "migrating=unset sources=4 receipts=aaaa:done" ] || die "after release: $(sys_state)"
 
@@ -158,9 +183,10 @@ started=$(date +%s)
 waited=$(( $(date +%s) - started ))
 wait "$holder"
 [ "$waited" -ge 3 ] || die "the claim did not wait for the host lock (${waited}s)"
-"$bin" migrate sources --plan "$plan_b" --file "$RUNNER_TEMP/sources-none"
-[ "$(receipt_digest "$plan_b")" = "$(file_digest "$RUNNER_TEMP/sources-none")" ] || die "an empty list's receipt holds digest $(receipt_digest "$plan_b")"
-"$bin" migrate release --plan "$plan_b"
+"$bin" migrate sources --plan "$plan_b" --file "$RUNNER_TEMP/sources-none" --records "$RUNNER_TEMP/records-none"
+[ "$(receipt_label "$plan_b" digest)" = "$(file_digest "$RUNNER_TEMP/sources-none")" ] || die "an empty list's receipt holds digest $(receipt_label "$plan_b" digest)"
+[ "$(receipt_label "$plan_b" records)" = "$(records_digest "$RUNNER_TEMP/records-none")" ] || die "an empty records file's receipt binds $(receipt_label "$plan_b" records)"
+"$bin" migrate release --plan "$plan_b" --file "$RUNNER_TEMP/records-none"
 
 section 'migrate: two late bundles claim at once, and exactly one holds the board'
 plan_d=$(printf 'd%.0s' {1..64}); plan_e=$(printf 'e%.0s' {1..64})
@@ -175,14 +201,14 @@ grep -q "another plan holds the board: migrating=$winner" "$loser_log" || die "t
 [ "$(sys_state | cut -d' ' -f1)" = "migrating=$winner" ] || die "after two claims: $(sys_state)"
 
 section 'migrate: a different plan cannot post sources or release; it claims once the holder releases'
-if "$bin" migrate sources --plan "$loser" --file "$RUNNER_TEMP/sources-other"; then die 'sources ran under another plan'; fi
-if "$bin" migrate release --plan "$loser"; then die 'release let go of another plan'; fi
+if "$bin" migrate sources --plan "$loser" --file "$RUNNER_TEMP/sources-other" --records "$RUNNER_TEMP/records-none"; then die 'sources ran under another plan'; fi
+if "$bin" migrate release --plan "$loser" --file "$RUNNER_TEMP/records-none"; then die 'release let go of another plan'; fi
 [ "$(sys_state | cut -d' ' -f1,2)" = "migrating=$winner sources=4" ] || die "a refused plan changed sys: $(sys_state)"
-"$bin" migrate sources --plan "$winner" --file "$RUNNER_TEMP/sources-all"
-"$bin" migrate release --plan "$winner"
+"$bin" migrate sources --plan "$winner" --file "$RUNNER_TEMP/sources-all" --records "$RUNNER_TEMP/records-none"
+"$bin" migrate release --plan "$winner" --file "$RUNNER_TEMP/records-none"
 "$bin" migrate claim --plan "$loser"
-"$bin" migrate sources --plan "$loser" --file "$RUNNER_TEMP/sources-all"
-"$bin" migrate release --plan "$loser"
+"$bin" migrate sources --plan "$loser" --file "$RUNNER_TEMP/sources-all" --records "$RUNNER_TEMP/records-none"
+"$bin" migrate release --plan "$loser" --file "$RUNNER_TEMP/records-none"
 # Every plan has its own receipt, though B, D, and E listed the same or no sources.
 [ "$(sys_state)" = "migrating=unset sources=4 receipts=aaaa:done,bbbb:done,dddd:done,eeee:done" ] || die "at the end: $(sys_state)"
 

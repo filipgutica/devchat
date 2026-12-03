@@ -2662,10 +2662,11 @@
         "plan": "<sha256>",
         "sources": "<count>",
         "digest": "<sha256 of the list>",
+        "records": "<sha256 of the records file>",
         "listed": "1",
         "done": "1"
       },
-      "read": "Page through every /threads match and keep only roots that carry these labels themselves; take the oldest. A plan's apply is complete when its receipt holds listed=1, done=1, and the digest of the plan's own list, and the board marker holds no migrating label. sources counts the plan's distinct source IDs.",
+      "read": "Page through every /threads match and keep only roots that carry these labels themselves; take the oldest. A plan's apply is complete when its receipt holds listed=1, done=1, and the digest of the plan's own list, and the board marker holds no migrating label. sources counts the plan's distinct source IDs. records is the SHA-256, in lowercase hex, of the bytes of the records file apply wrote (one '<channel> <rid> <active|candidate> <source>...' line per record it posts, each ending in a newline; empty for a plan that posts none), which sources binds before any post and release must bring again.",
       "digest": "SHA-256, in lowercase hex, of the distinct source IDs sorted by UTF-16 code unit (byte order for these ASCII IDs) and joined by a newline, with no trailing newline; an empty list hashes the empty string",
       "digests": [
         {
@@ -2695,6 +2696,7 @@
         "plan": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "sources": "0",
         "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "records": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "listed": "1",
         "done": "1"
       }
