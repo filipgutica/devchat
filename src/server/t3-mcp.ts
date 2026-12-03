@@ -96,7 +96,7 @@ const postDirect: T3Post = (url, headers, body, signal) => requestDirect('POST',
  * may have reached T3 after it acted.
  */
 function connectionFailure(error: unknown, signal: AbortSignal) {
-  if (signal.aborted) return uncertain('T3 did not answer in time')
+  if (signal.aborted) return new T3Error('T3 did not answer in time', { kind: 'uncertain', reason: 'timeout' })
   const code = error instanceof Error && 'code' in error ? error.code : undefined
   if (code === 'ECONNREFUSED') return new T3Error('T3 refused the connection', { kind: 'definite', state: 'not-connected', reason: 'unanswered' })
   return uncertain('the connection to T3 failed')

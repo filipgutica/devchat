@@ -106,8 +106,8 @@ test('Roots whose reads keep failing cannot spend every run\'s reads: the next r
     ...[0, 1, 2].map((n): Intent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
     { ...agent, rid: 'work-w', kind: 'work', channel: 'work', text: 'W.', machine: 'workstation', thread: 'thread-w' },
   )
-  // An answered error and two timeouts: none says the thread is gone, so each todo is read again later.
-  host.fake.failNext({ kind: 'definite' }, { kind: 'timeout' }, { kind: 'timeout' })
+  // Answered errors that do not say the thread is gone, so each todo is read again later.
+  host.fake.failNext({ kind: 'definite' }, { kind: 'definite' }, { kind: 'definite' })
   await host.fill.run()
   assert.equal((await host.labels('work-w')).title, undefined, 'the first run spent its 3 reads on the todos')
   // This run reads work-w first, then two todos, which fail again.
@@ -116,6 +116,22 @@ test('Roots whose reads keep failing cannot spend every run\'s reads: the next r
   assert.equal((await host.labels('work-w')).title, 'On the workstation', 'the root never tried is read first')
   await host.fill.run()
   for (let n = 0; n < 3; n += 1) assert.equal((await host.labels(`todo-${n}`)).title, `Item ${n}`, 'read again on a later run')
+})
+
+test('A read that times out skips the other roots in its env for the rest of the run, so a machine that is off costs one timeout', async (t) => {
+  const host = await startHost(t, { workstation: 'env-workstation' })
+  for (let n = 0; n < 3; n += 1) host.fake.addThread({ threadId: `thread-${n}`, title: `Item ${n}`, providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  host.fake.addThread({ threadId: 'thread-w', title: 'On the workstation', providerInstanceId: 'codex', environmentId: 'env-workstation' })
+  await host.submit(
+    ...[0, 1, 2].map((n): Intent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
+    { ...agent, rid: 'work-w', kind: 'work', channel: 'work', text: 'W.', machine: 'workstation', thread: 'thread-w' },
+  )
+  host.fake.failNext({ kind: 'timeout' })
+  await host.fill.run()
+  assert.deepEqual(host.fake.targets.map(({ environmentId }) => environmentId), ['env-laptop', 'env-workstation'], 'one laptop read, then the workstation\'s')
+  assert.equal((await host.labels('work-w')).title, 'On the workstation')
+  await host.fill.run()
+  for (let n = 0; n < 3; n += 1) assert.equal((await host.labels(`todo-${n}`)).title, `Item ${n}`, 'read again on the next run')
 })
 
 test('One run reads at most readsPerRun roots; the rest wait for the next', async (t) => {

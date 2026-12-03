@@ -53,8 +53,9 @@ type OriginFillOptions = {
  * beside the writer. A thread T3 says is gone, or whose read names no usable title, is skipped for
  * the life of the process, with neither label written; a failure that says nothing of the thread,
  * such as a timeout, is read again on a later run. Each run reads the roots it tried least recently
- * first, so roots that keep failing cannot spend every run's reads. A failure of the connection
- * itself ends the run. Logs name the root's rid, never the title.
+ * first, so roots that keep failing cannot spend every run's reads, and a read that times out skips
+ * the other roots in its `env` for the rest of the run, so a machine that is off costs one timeout
+ * and not one per root while the writer waits. A failure of the connection itself ends the run. Logs name the root's rid, never the title.
  */
 export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 20 }: OriginFillOptions) {
   /** Board IDs of roots this process gave up on: the thread is gone, or T3 names no title. */
@@ -71,9 +72,9 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
 
   /**
    * Reads one root's thread in its `env` and writes its title and harness; false when the run must
-   * end.
+   * end. `timedOut` collects the envs whose read ran out of time in this run.
    */
-  async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView) {
+  async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView, timedOut: Set<string>) {
     const { thread: threadId, env } = root.labels
     if (threadId === undefined || env === undefined) return true
     let thread
@@ -82,6 +83,7 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       if (error.state) return false
+      if (error.reason === 'timeout') timedOut.add(env)
       if (error.reason === 'thread-missing') skip(root, 'T3 has no such thread on its machine')
       return true
     }
@@ -116,9 +118,14 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     const current = new Set(roots.map(({ id }) => id))
     for (const id of lastTried.keys()) if (!current.has(id)) lastTried.delete(id)
     roots.sort((a, b) => (lastTried.get(a.id) ?? 0) - (lastTried.get(b.id) ?? 0))
-    for (const root of roots.slice(0, readsPerRun)) {
+    const timedOut = new Set<string>()
+    let reads = 0
+    for (const root of roots) {
+      if (reads >= readsPerRun) return
+      if (timedOut.has(root.labels.env ?? '')) continue
+      reads += 1
       lastTried.set(root.id, runs)
-      if (!await fill(port, root)) return
+      if (!await fill(port, root, timedOut)) return
     }
   }
 

@@ -86,10 +86,11 @@ export class T3Error extends Error {
   readonly state: T3Status['state'] | undefined
   /**
    * `thread-missing`: T3 answered that the thread does not exist, a definite failure that a retry
-   * cannot fix. `unanswered`: T3 did not answer at all, so the token's state is unknown.
+   * cannot fix. `unanswered`: T3 did not answer at all, so the token's state is unknown. `timeout`:
+   * the call ran out of time with no answer, as a read in an environment whose machine is off does.
    */
-  readonly reason: 'thread-missing' | 'unanswered' | undefined
-  constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: 'thread-missing' | 'unanswered' }) {
+  readonly reason: 'thread-missing' | 'unanswered' | 'timeout' | undefined
+  constructor(message: string, { kind, state, reason }: { kind: T3Error['kind']; state?: T3Status['state']; reason?: T3Error['reason'] }) {
     super(message)
     this.name = 'T3Error'
     this.kind = kind

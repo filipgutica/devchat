@@ -44,8 +44,9 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
   const missing = (threadId: string) => new T3Error(`no thread ${threadId}`, { kind: 'definite', reason: 'thread-missing' })
   const thrown = (failed: Failure) => {
     if (failed.kind === 'missing') return new T3Error('no such thread', { kind: 'definite', reason: 'thread-missing' })
-    return failed.kind === 'lost' || failed.kind === 'timeout'
-      ? new T3Error(failed.kind === 'lost' ? 'the answer was lost' : 'the call timed out', { kind: 'uncertain' })
+    if (failed.kind === 'timeout') return new T3Error('the call timed out', { kind: 'uncertain', reason: 'timeout' })
+    return failed.kind === 'lost'
+      ? new T3Error('the answer was lost', { kind: 'uncertain' })
       : new T3Error('T3 refused the call', { kind: 'definite', ...(failed.state ? { state: failed.state } : {}) })
   }
 
