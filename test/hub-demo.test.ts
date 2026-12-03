@@ -125,7 +125,7 @@ test('A step log that fails right after the recording keeps the launch rid: the 
   const write = log.step
   // The disk fills as the recording's problem is logged.
   log.step = (text) => {
-    if (text.startsWith('record: 4.')) throw new Error('ENOSPC: no space left on device, write')
+    if (text.startsWith('record: 2.')) throw new Error('ENOSPC: no space left on device, write')
     write(text)
   }
   let launchRid = ''
@@ -134,7 +134,7 @@ test('A step log that fails right after the recording keeps the launch rid: the 
     async record(plan) {
       const recorded = await recordWrites(hub, plan)
       launchRid = recorded.launch?.rid ?? ''
-      return { ...recorded, problems: ['4. Send work to desktop: the thread did not report back in time'] }
+      return { ...recorded, problems: ['2. Send work to desktop: the thread did not report back in time'] }
     },
   }), /ENOSPC/)
   assert.match(launchRid, /^ui-/)
