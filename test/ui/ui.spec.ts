@@ -2344,6 +2344,25 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     }
   })
 
+  test('The pane asks about every reply it shows: an unsent reply keeps its line under 50 newer replies the bridge has not sent', async ({ page, host }) => {
+    await host.seed()
+    await open(page, host, '#/global?tab=work&thread=seed-work-41')
+    const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+    // 50 newer replies through the UI route, with no pass after them, so none is forwarded yet.
+    await page.evaluate(async () => {
+      for (let n = 0; n < 50; n++) {
+        const rid = `ui-00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`
+        const response = await fetch('/api/ui/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'answer', rid, root: 'seed-work-41', text: `Follow-up ${n}.` }) })
+        if (!response.ok) throw new Error(`write ${n}: ${response.status}`)
+      }
+    })
+    await page.reload()
+    await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Follow-up 49.' })).toBeVisible()
+    await expect(answer('Restored. Check the counts next.')).toHaveText('Not sent: sent before devchat could deliver it. Send it again.')
+  })
+
   test('Once delivered, an answer says what came of the thread\'s turn: waiting for it, answered with the mirrored final message, ended, or no answer yet', async ({ page, host }) => {
     await host.seed()
     const answer = (text: string) => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: text }).locator('.delivery')

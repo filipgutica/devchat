@@ -20,17 +20,29 @@ const pollMs = 15_000
 const viewKey = (view: View) => JSON.stringify(view)
 
 /**
- * The rids of the shown messages the bridge may still be delivering: the user's messages and
- * answers without `fwd`, the open thread's first, then the newest, up to what one deliveries read
- * takes. The read adds every held, undeliverable, and watched delivery, so an older one beyond the cap, or a
- * forwarded one, shows too.
+ * The rids of the shown messages the bridge may still be delivering, the user's messages and answers
+ * without `fwd`, in deliveries reads of up to `maxDeliveries` each: every one the open thread shows,
+ * since a state such as `unsent` comes only when asked, then the newest of the lists, as far as the
+ * first read has room. Each read adds every held, undeliverable, and watched delivery, so an older
+ * listed one beyond the cap, or a forwarded one, shows too. One read, of no rids, when none is shown.
  */
 function undelivered(open: (Message | null | undefined)[], listed: (Message | null | undefined)[]) {
   const waiting = (posts: (Message | null | undefined)[]) => posts
     .filter((post): post is Message => Boolean(post && isUserMessage(post) && !post.labels.fwd && post.labels.rid))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((post) => post.labels.rid!)
-  return [...new Set([...waiting(open), ...waiting(listed)])].slice(0, maxDeliveries)
+  const opened = [...new Set(waiting(open))]
+  const rest = [...new Set(waiting(listed))].filter((rid) => !opened.includes(rid))
+  const rids = [...opened, ...rest.slice(0, Math.max(0, maxDeliveries - opened.length))]
+  const reads: string[][] = []
+  for (let at = 0; at === 0 || at < rids.length; at += maxDeliveries) reads.push(rids.slice(at, at + maxDeliveries))
+  return reads
+}
+
+/** The deliveries reads for `undelivered`'s batches, as one answer. */
+async function readAllDeliveries(batches: string[][]): Promise<DeliveryRead> {
+  const reads = await Promise.all(batches.map(readDeliveries))
+  return { deliveries: Object.assign({}, ...reads.map(({ deliveries }) => deliveries)), resends: Object.assign({}, ...reads.map(({ resends }) => resends)) }
 }
 
 async function readList(view: View): Promise<ThreadSummary[] | null> {
@@ -109,7 +121,7 @@ export function App() {
       ])
       // Which delivery each shown message has, read after the lists that name the messages. A failed
       // read keeps the states shown before, so the rest of the page still updates.
-      const states = coordinator.state === 'off' ? { deliveries: {}, resends: {} } : await readDeliveries(undelivered(
+      const states = coordinator.state === 'off' ? { deliveries: {}, resends: {} } : await readAllDeliveries(undelivered(
         [open?.root, ...(open?.replies ?? [])],
         [...needs.open, ...needs.answered, ...(threads ?? [])].flatMap(({ message, last, turn }) => [message, last, turn]),
       )).catch(() => undefined)
