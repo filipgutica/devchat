@@ -3877,14 +3877,15 @@ const workBundle = ({ records, onHost, late = false, kept = [], config, values, 
 
 // What the board holds of the migration, read with GETs: the `guide/global` records and the source
 // list, the index of a work machine's late collect. Only shared records leave a work machine. A
-// root stands for the learning its own subject and text give: the tailnet login can write any
-// label, so a root whose `rid` label is not its content's rid stands for nothing.
+// valid root stands for the learning its own subject and text say, under the rid they give, and
+// never its `rid` label: the tailnet login can write any label, and a preview edit keeps the
+// planned rid while it changes the text.
 const readWorkIndex = async (config) => {
   const client = boardClient({ boardUrl: config.boardUrl })
   try {
-    const records = (await pullChannel({ client, channel: globalChannel }))
-      .filter((message) => isGuideRoot({ message, channel: globalChannel }) && message.labels.rid === ridOf({ channel: globalChannel, subject: message.labels.subject, text: message.text }))
-    return boardIndexOf({ records: records.map(({ labels }) => ({ channel: globalChannel, rid: labels.rid, labels })), listed: await readSourceList(client) })
+    const records = (await pullChannel({ client, channel: globalChannel })).filter((message) => isGuideRoot({ message, channel: globalChannel }))
+    const said = records.map((message) => ({ channel: globalChannel, rid: ridOf({ channel: globalChannel, subject: message.labels.subject, text: message.text }), labels: message.labels }))
+    return boardIndexOf({ records: said, listed: await readSourceList(client) })
   } catch (error) {
     if (error instanceof SyncStop) throw new UsageError(`collect --late reads the board, and ${error.message}. Nothing was written.`)
     throw error
@@ -4346,27 +4347,41 @@ const migSources = (labels) => Object.entries(labels).filter(([key]) => key.star
 // `devchat-host migrate sources` binds its digest to the plan's receipt before any post, and
 // `release` takes the same file and checks each line stands as planned.
 const recordsText = (records) => records.map(({ channel, rid, labels }) => `${[channel, rid, labels.state, ...migSources(labels)].join(' ')}\n`).join('')
-const recordsPath = (env, hash) => join(plansDir(env), `${hash}.records`)
 
-// The records this plan's receipt binds, or null before `sources` posted the receipt. Once it has,
-// apply posts, counts, and releases exactly the records in the file it bound, never a set resolved
-// again from a board that has changed since (a record this plan posted no longer resolves as one to
-// post). A file that is missing here, or is not the one the receipt binds, cannot finish the plan.
+const sha256Hex = (text) => createHash('sha256').update(text).digest('hex')
+// A file under `plans/` named by its content's digest, `<name>-<sha256>`. Each apply passes
+// devchat-host the file it wrote itself, and no other apply of the plan can change it: one that
+// resolves other records writes another file.
+const planFilePath = (env, name, digest) => join(plansDir(env), `${name}-${digest}`)
+const writePlanFile = (env, name, text) => {
+  const path = planFilePath(env, name, sha256Hex(text))
+  writeAtomic(path, text)
+  return path
+}
+
+// The records this plan's receipt binds, as `{ file, records }`, or null before `sources` posted the
+// receipt. Once it has, apply posts, counts, and releases exactly the records in the file it bound,
+// `plans/<hash>.records-<digest>`, never a set resolved again from a board that has changed since
+// (a record this plan posted no longer resolves as one to post). Without that file, exactly as it
+// was, no rerun of the plan can finish it. Its lines are read as devchat-host reads them.
 const boundRecords = ({ frozen, hash, board, env, outcome }) => {
   if (!board.receipt) return null
   const bound = String(board.receipt.records ?? '(none)')
-  const path = recordsPath(env, hash)
+  const name = `migrate/plans/${hash}.records-${controlSafe(bound)}`
   const replan = frozen.kind === 'late' ? lateReplan : 'change plan.json and run devchat migrate plan --from again: the same plan gives the same hash'
-  const lost = (why) => new UsageError(`the board's receipt for plan ${hash} binds records ${controlSafe(bound)}, and ${why}, so no rerun of this plan can finish it: ${replan}. ${outcome}`)
-  if (!existsSync(path)) throw lost(`migrate/plans/${hash}.records is missing on this machine`)
+  const lost = (why) => new UsageError(`the board's receipt for plan ${hash} binds records ${controlSafe(bound)}, and ${why}: restore that file exactly to resume this plan, or ${replan}. ${outcome}`)
+  if (!/^[0-9a-f]{64}$/u.test(bound)) throw lost('names no records file')
+  const path = planFilePath(env, `${hash}.records`, bound)
+  if (!existsSync(path)) throw lost(`${name} is missing on this machine`)
   const text = readFileSync(path, 'utf8')
-  if (createHash('sha256').update(text).digest('hex') !== bound) throw lost(`migrate/plans/${hash}.records is another file`)
+  if (sha256Hex(text) !== bound) throw lost(`${name} holds another file`)
   const candidates = frozen.kind === 'late' ? latePosts(JSON.parse(frozen.bundle)) : frozen.records
-  const byLine = new Map(candidates.map((record) => [recordsText([record]), record]))
-  const lines = text.split('\n').slice(0, -1).map((line) => `${line}\n`)
+  const byLine = new Map(candidates.map((record) => [recordsText([record]).slice(0, -1), record]))
+  const lines = text.split('\n')
+  if (lines.at(-1) === '') lines.pop()
   const strange = lines.findIndex((line) => !byLine.has(line))
-  if (strange !== -1) throw lost(`line ${strange + 1} of migrate/plans/${hash}.records is not a record of this plan`)
-  return lines.map((line) => byLine.get(line))
+  if (strange !== -1) throw lost(`line ${strange + 1} of ${name} is not a record of this plan`)
+  return { file: path, records: lines.map((line) => byLine.get(line)) }
 }
 
 // The guidance records of one channel in one state, as the board holds them now: of the valid
@@ -4452,15 +4467,14 @@ const applySteps = async ({ hash, hostBin, env, out }) => {
   const before = await readApplyBoard({ client, config, hash, channels })
   const first = resolveApply({ frozen, board: before, config })
   if (isComplete({ frozen, board: before, list: first.list })) return alreadyApplied({ frozen, hash, board: before, config, out })
-  const recordsFile = recordsPath(env, hash)
   listRefusal({ resolved: first, board: before, outcome: 'Nothing was applied.' })
   // An earlier run of this plan that stopped under its claim still holds the board.
   const preClaim = before.migrating === hash ? `Nothing was applied, and this plan still holds the board: ${abandonLine(hash)} lets go of it.` : 'Nothing was applied.'
   const late = frozen.kind === 'late'
   const firstBound = boundRecords({ frozen, hash, board: before, env, outcome: preClaim })
-  boardRefusal({ resolved: { ...first, records: firstBound ?? first.records }, board: before, config, outcome: preClaim, late })
+  boardRefusal({ resolved: { ...first, records: firstBound?.records ?? first.records }, board: before, config, outcome: preClaim, late })
   // The records this apply means to post, written before its first board write.
-  if (!firstBound) writeAtomic(recordsFile, recordsText(first.records))
+  if (!firstBound) writePlanFile(env, `${hash}.records`, recordsText(first.records))
   probeHost({ hostBin })
   runHost({ hostBin, action: 'claim', hash })
   const board = await readApplyBoard({ client, config, hash, channels })
@@ -4477,12 +4491,11 @@ const applySteps = async ({ hash, hostBin, env, out }) => {
   // bound file is the plan's records.
   listRefusal({ resolved: fresh, board, outcome: underClaim })
   const bound = boundRecords({ frozen, hash, board, env, outcome: underClaim })
-  const resolved = { ...fresh, records: bound ?? fresh.records }
+  const resolved = { ...fresh, records: bound?.records ?? fresh.records }
   boardRefusal({ resolved, board, config, outcome: underClaim, late })
-  if (!bound) writeAtomic(recordsFile, recordsText(resolved.records))
-  const idsFile = join(plansDir(env), `${hash}.ids`)
-  writeAtomic(idsFile, resolved.list.map((id) => `${id}
-`).join(''))
+  // This apply's own files: `sources` binds the records file, and `release` brings the same one.
+  const recordsFile = bound?.file ?? writePlanFile(env, `${hash}.records`, recordsText(resolved.records))
+  const idsFile = writePlanFile(env, `${hash}.ids`, resolved.list.map((id) => `${id}\n`).join(''))
   runHost({ hostBin, action: 'sources', hash, files: ['--file', idsFile, '--records', recordsFile] })
   const posted = await postRecords({ client, records: resolved.records, caps: config.caps, hash })
   await capAfterPosts({ client, records: resolved.records, caps: config.caps, hash })

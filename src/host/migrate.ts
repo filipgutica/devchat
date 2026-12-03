@@ -295,7 +295,7 @@ export async function releaseMigration(handle: Board, plan: string, recordsText:
   if (receipt.labels.done !== '1') {
     const digest = recordsDigest(recordsText)
     if (receipt.labels.records !== digest) {
-      throw new Error(`plan ${plan}'s receipt binds records ${receipt.labels.records ?? '(none)'}, and this file is ${digest}: release takes the records file apply wrote, migrate/plans/${plan}.records. migrating stays set: run devchat migrate apply again to resume, or let go with devchat-host migrate abandon --plan ${plan}`)
+      throw new Error(`plan ${plan}'s receipt binds records ${receipt.labels.records ?? '(none)'}, and this file is ${digest}: release takes the records file apply wrote and sources bound, migrate/plans/${plan}.records-${receipt.labels.records ?? '(none)'}. migrating stays set: run devchat migrate apply again to resume, or let go with devchat-host migrate abandon --plan ${plan}`)
     }
     const records = parsePlannedRecords(recordsText)
     const missing: PlannedRecord[] = []

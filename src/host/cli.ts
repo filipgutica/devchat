@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { exportBoard } from './export.ts'
 import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
-import { abandonMigration, claimMigration, migrateActions, migrateContract, migrateLockFile, parsePlannedRecords, parseSourceIds, planHash, postSources, recordsDigest, releaseMigration, withHostLock } from './migrate.ts'
+import { abandonMigration, claimMigration, migrateActions, migrateContract, migrateLockFile, parsePlannedRecords, parseSourceIds, planHash, postSources, recordsDigest, releaseMigration, sourceListDigest, withHostLock } from './migrate.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
 import { installSteps, migrateSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
 import {
@@ -212,25 +212,28 @@ function migrate(args: string[]) {
   if ((action === 'sources') !== (values.records !== undefined)) throw new Error('--records goes with sources, and only with it: devchat migrate apply runs it')
   // Checked here, before sudo, and again by the service account, which writes sys.
   const input = values.file === undefined ? undefined : readFileSync(values.file, 'utf8')
-  let digest: string | undefined
+  let digests: { sources: string; records: string } | undefined
   if (input !== undefined && action === 'sources') {
     const records = readFileSync(values.records!, 'utf8')
-    console.log(`${parseSourceIds(input).length} source ID(s) in ${values.file}`)
+    const sources = parseSourceIds(input)
+    console.log(`${sources.length} source ID(s) in ${values.file}`)
     console.log(`${parsePlannedRecords(records).length} planned record(s) in ${values.records}`)
-    digest = recordsDigest(records)
+    // The service account checks its stdin against the list read here, so a stdin cut short never
+    // passes for the plan's list.
+    digests = { sources: sourceListDigest(sources), records: recordsDigest(records) }
   }
   if (input !== undefined && action === 'release') console.log(`${parsePlannedRecords(input).length} planned record(s) in ${values.file}`)
-  return runAsRoot(migrateSteps({ action, plan, recordsDigest: digest }), values['dry-run'] ?? false, input)
+  return runAsRoot(migrateSteps({ action, plan, digests }), values['dry-run'] ?? false, input)
 }
 
 /**
  * The service account's side of `migrate`: the `sys` write itself, under the host lock (`--lock`,
- * by default in the state directory). `sources` reads its IDs on stdin and binds `--records-digest`,
- * and `release` reads the plan's records file.
+ * by default in the state directory). `sources` reads its IDs on stdin, refuses them unless their
+ * digest is `--sources-digest`, and binds `--records-digest`; `release` reads the plan's records file.
  */
 async function migrateBoard(args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    config: { type: 'string' }, plan: { type: 'string' }, lock: { type: 'string' }, 'records-digest': { type: 'string' },
+    config: { type: 'string' }, plan: { type: 'string' }, lock: { type: 'string' }, 'records-digest': { type: 'string' }, 'sources-digest': { type: 'string' },
   } })
   const action = z.enum(migrateActions).parse(positionals[0])
   const plan = planHash.parse(values.plan)
@@ -238,6 +241,11 @@ async function migrateBoard(args: string[]) {
   const input = action === 'sources' || action === 'release' ? readFileSync(0, 'utf8') : ''
   const sources = action === 'sources' ? parseSourceIds(input) : []
   const digest = action === 'sources' ? z.string().regex(/^[0-9a-f]{64}$/, '--records-digest is a records file\'s SHA-256 in lowercase hex').parse(values['records-digest']) : ''
+  if (action === 'sources') {
+    const expected = z.string().regex(/^[0-9a-f]{64}$/, '--sources-digest is a source list\'s SHA-256 in lowercase hex').parse(values['sources-digest'])
+    const read = sourceListDigest(sources)
+    if (read !== expected) throw new Error(`the source IDs on stdin have digest ${read}, not ${expected}, the list devchat-host read: nothing was written. Run devchat migrate apply again`)
+  }
   process.env.BOARD_URL ??= boardUrl(await readSettings(values.config))
   const handle = await openBoardWhenReady(10)
   const log = (line: string) => console.log(line)

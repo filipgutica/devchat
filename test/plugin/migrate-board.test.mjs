@@ -46,9 +46,16 @@ before(async () => {
   // The stub answers `migrate capabilities` with the package's own answer, unlogged. It logs each
   // other call and fails a step once while `fail-<step>` exists; else it runs the package's
   // migrate-board as the board's owner, with the --file on stdin for sources and release (refused
-  // without one, as devchat-host refuses it before sudo), and the --records file's digest for
-  // sources, as devchat-host passes it, and then `after-<step>.mjs` once, for a write that lands
-  // while the plan holds the board. STUB_BOARD_URL and STUB_CONFIG_HOME point it at another board.
+  // without one, as devchat-host refuses it before sudo), and for sources the digests of the --file
+  // and --records files, as devchat-host's own side reads them (bind.mjs). While `cut-<step>`
+  // exists, that step's stdin is empty once, as a broken pipe gives it. Then it runs
+  // `after-<step>.mjs` once, for a write that lands while the plan holds the board.
+  // STUB_BOARD_URL and STUB_CONFIG_HOME point it at another board.
+  writeFileSync(join(stubDir, 'bind.mjs'), `import { readFileSync } from 'node:fs'
+import { parseSourceIds, recordsDigest, sourceListDigest } from '${join(repoRoot, 'src/host/migrate.ts')}'
+const [ids, records] = process.argv.slice(2)
+process.stdout.write(\`--sources-digest \${sourceListDigest(parseSourceIds(readFileSync(ids, 'utf8')))} --records-digest \${recordsDigest(readFileSync(records, 'utf8'))}\`)
+`)
   writeFileSync(join(stubBin, 'devchat-host'), `#!/bin/sh
 if [ "$2" = capabilities ]; then exec '${process.execPath}' '${hostCli}' migrate capabilities; fi
 printf '%s\\n' "$*" >> '${stubDir}/calls.log'
@@ -62,8 +69,9 @@ if [ "$action" = sources ] || [ "$action" = release ]; then
 fi
 if [ "$action" = sources ]; then
   [ -n "$8" ] || { echo 'error: --records goes with sources, and only with it' >&2; exit 1; }
-  bind="--records-digest $('${process.execPath}' -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1], "utf8")).digest("hex"))' "$8")"
+  bind=$('${process.execPath}' '${stubDir}/bind.mjs' "$6" "$8") || exit 1
 fi
+if [ -e '${stubDir}'/cut-"$action" ]; then rm '${stubDir}'/cut-"$action"; input=/dev/null; fi
 XDG_CONFIG_HOME="\${STUB_CONFIG_HOME:-${board.configHome}}" BOARD_URL="\${STUB_BOARD_URL:-${board.url}}" BOARD_TOKEN= BOARD_PROFILE= '${process.execPath}' '${hostCli}' migrate-board "$action" --plan "$4" --lock '${stubDir}/migrate.lock' $bind < "$input" || exit $?
 if [ -e '${stubDir}'/after-"$action".mjs ]; then '${process.execPath}' '${stubDir}'/after-"$action".mjs; rm '${stubDir}'/after-"$action".mjs; fi
 `)
@@ -84,11 +92,14 @@ const resetProxy = () => {
   proxy.app = contractApp
 }
 const posts = () => proxy.requests.filter(({ method }) => method === 'POST')
+// The records file a plan's receipt binds, which apply wrote under its digest.
+const boundFile = async (host, hash) => join(host.migrateDir, 'plans', `${hash}.records-${(await receiptOf(hash))[0].labels.records}`)
 
 const asOwner = (ask) => ownerRequest({ on: board, ...ask })
 const roots = async (channel, label) => (await asOwner({ path: `/threads?${new URLSearchParams({ channel, limit: '500', ...(label ? { label } : {}) })}` })).threads.map(({ message }) => message).filter(({ re }) => re == null)
 const markerLabels = async () => (await asOwner({ path: `/messages/${marker.id}` })).message.labels
 const setMarker = (change) => asOwner({ path: `/messages/${marker.id}/labels`, method: 'POST', body: change })
+const setLabels = (id, change) => asOwner({ path: `/messages/${id}/labels`, method: 'POST', body: change })
 const receiptOf = async (hash) => (await roots('sys', 'kind=migration-receipt')).filter(({ labels }) => labels.plan === hash)
 const sourceList = async () => {
   const [list] = await roots('sys', 'kind=migration-sources')
@@ -617,7 +628,7 @@ test('F3: a plan record whose rid stands without its sources refuses before the 
   assert.equal((await receiptOf(racing))[0].labels.done, undefined, 'no done receipt')
   // A release by hand with the plan's own records file is refused: the record stands, but maps no
   // source, and no rerun changes that. Abandoned, the plan refuses before its claim.
-  const released = await execFileAsync(join(stubBin, 'devchat-host'), ['migrate', 'release', '--plan', racing, '--file', join(host.migrateDir, 'plans', `${racing}.records`)])
+  const released = await execFileAsync(join(stubBin, 'devchat-host'), ['migrate', 'release', '--plan', racing, '--file', await boundFile(host, racing)])
     .then(() => ({ code: 0, stderr: '' }), ({ code, stderr }) => ({ code, stderr }))
   assert.equal(released.code, 1)
   assert.match(released.stderr, new RegExp(`such as ${racedRecord.rid} in guide/global \\(planned active, mapping ${raced.id}\\)\\. A rerun cannot change that: let go with devchat-host migrate abandon --plan ${racing}, then plan its sources again`, 'u'))
@@ -750,7 +761,7 @@ test('R1-1: a late plan whose post failed after sources gets done=1 only once it
   assert.match(await ok(apply(host, releasedHash)), /applied: 1 record\(s\) posted, 0 already on the board, 0 source\(s\) listed/u)
   assert.equal((await roots('guide/global')).filter(({ labels }) => labels['mig.1'] === released.id).length, 1, 'the record stands once')
   assert.equal((await receiptOf(releasedHash))[0].labels.done, '1', 'done once the record stands')
-  assert.equal(readFileSync(join(host.migrateDir, 'plans', `${releasedHash}.records`), 'utf8'), `guide/global ${rid} active ${released.id}\n`, 'apply gave release the plan\'s records')
+  assert.equal(readFileSync(await boundFile(host, releasedHash), 'utf8'), `guide/global ${rid} active ${released.id}\n`, 'apply gave release the plan\'s records')
 
   // After a failed post, abandon lets go of the board without completing the plan, and apply resumes.
   const resumed = bundleRecord({ id: fid(12501), text: learning('r1-1 resumed') })
@@ -938,11 +949,13 @@ test('R2-1: a resumed apply posts and releases the records its receipt binds, ne
   assert.equal((await receiptOf(hash))[0].labels.done, undefined, 'no done receipt')
   assert.equal((await markerLabels()).migrating, hash, 'the claim stays held')
   // A records file other than the bound one cannot finish the plan either.
-  writeFileSync(join(host.migrateDir, 'plans', `${hash}.records`), '')
+  const bound = await boundFile(host, hash)
+  writeFileSync(bound, '')
   await execFileAsync(stub, ['migrate', 'abandon', '--plan', hash])
   const swapped = await apply(host, hash)
   assert.equal(swapped.status, 1)
-  assert.equal(swapped.stderr, `devchat: the board's receipt for plan ${hash} binds records ${(await receiptOf(hash))[0].labels.records}, and migrate/plans/${hash}.records is another file, so no rerun of this plan can finish it: ${lateReplan}. Nothing was applied.\n`)
+  const digest = (await receiptOf(hash))[0].labels.records
+  assert.equal(swapped.stderr, `devchat: the board's receipt for plan ${hash} binds records ${digest}, and migrate/plans/${hash}.records-${digest} holds another file: restore that file exactly to resume this plan, or ${lateReplan}. Nothing was applied.\n`)
   // The recovery: a new late bundle is a new plan, which finds the learning standing and skips it.
   const changed = await freezeLate({ host, machineName: 'laptop-r2-1-changed', records: [record] })
   assert.notEqual(changed, hash)
@@ -1033,5 +1046,159 @@ test('R2-8: the counts right before and after the posts take one record per rid,
   const hash = await freeze({ host, bundles: [bundleOf('host-r2-8', [record])], outputs: [{ action: 'keep', sources: [record.id] }] })
   resetProxy()
   assert.match(await ok(apply(host, hash)), /applied: 1 record\(s\) posted/u)
+  assert.equal((await receiptOf(hash))[0].labels.done, '1')
+})
+
+// A devchat-host that pauses before `step` until told to go, then runs the stub.
+const pausingHost = (host, name, step) => {
+  const bin = join(host.home, name)
+  writeFileSync(bin, `#!/bin/sh
+if [ "$2" = '${step}' ]; then
+  touch '${bin}.ready'
+  while [ ! -e '${bin}.go' ]; do sleep 0.02; done
+fi
+exec '${stub}' "$@"
+`)
+  chmodSync(bin, 0o755)
+  return {
+    bin,
+    ready: async () => {
+      for (let n = 0; n < 500 && !existsSync(`${bin}.ready`); n += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.ok(existsSync(`${bin}.ready`), `${name} reached ${step}`)
+    },
+    go: () => writeFileSync(`${bin}.go`, ''),
+  }
+}
+
+test('R3-1: two applies of one late plan each pass devchat-host their own records file, so neither binds nor releases the set the other resolved', async () => {
+  const host = await hostOf('host-r3-1', { caps: { global: { active: 500, candidate: 500 }, project: { active: 1, candidate: 10 } } })
+  const repo = 'example-owner/r3-race'
+  const record = bundleRecord({ id: fid(14101), scope: 'project', repo, subject: 'release-notes', text: learning('r3-1 planned') })
+  const { rid } = migratedRid({ scope: 'project', repo, subject: record.subject, text: record.text })
+  const hash = await freezeLate({ host, machineName: 'laptop-r3-1', records: [record] })
+  // Sol's interleaving: A pauses before sources; the last slot fills, so B, from the same state
+  // directory, resolves no record and pauses before its claim; the slot frees; A binds and its post
+  // fails; B resumes.
+  const a = pausingHost(host, 'r3-1-a', 'sources')
+  const b = pausingHost(host, 'r3-1-b', 'claim')
+  resetProxy()
+  const first = host.run(['migrate', 'apply', '--plan', hash, '--host-bin', a.bin])
+  let second
+  try {
+    await a.ready()
+    const filler = ownerRecord({ channel: `guide/gh/${repo}`, subject: 'release-notes', text: learning('r3-1 filler') })
+    second = host.run(['migrate', 'apply', '--plan', hash, '--host-bin', b.bin])
+    await b.ready()
+    await setLabels(filler.id, { set: { state: 'archived' } })
+    failPostsOf(record.text)
+    a.go()
+    const failed = await first
+    assert.equal(failed.status, 1, failed.stdout)
+    assert.equal((await receiptOf(hash))[0].labels.records, sha256(`guide/gh/${repo} ${rid} active ${record.id}\n`), 'A bound the record it resolved, not the empty set B resolved')
+    resetProxy()
+    b.go()
+    assert.match(await ok(second), /applied: 1 record\(s\) posted, 0 already on the board/u)
+    assert.equal((await receiptOf(hash))[0].labels.done, '1')
+    assert.equal((await roots(`guide/gh/${repo}`)).filter(({ labels }) => labels['mig.1'] === record.id).length, 1, 'the record stands once')
+  } finally {
+    a.go()
+    b.go()
+    await Promise.allSettled([first, second])
+  }
+})
+
+test('R3-2: a sources step whose stdin is cut short writes nothing, and the rerun lists the plan\'s sources', async () => {
+  const host = await hostOf('host-r3-2')
+  const record = bundleRecord({ id: fid(14201), text: learning('r3-2 withdrawn'), state: 'withdrawn' })
+  const hash = await freezeLate({ host, machineName: 'laptop-r3-2', records: [record] })
+  writeFileSync(join(stubDir, 'cut-sources'), '')
+  resetProxy()
+  const cut = await apply(host, hash)
+  assert.equal(cut.status, 1, 'a cut stdin never certifies the list')
+  assert.match(cut.stderr, /the source IDs on stdin have digest [0-9a-f]{64}, not [0-9a-f]{64}, the list devchat-host read: nothing was written/u)
+  assert.match(cut.stderr, new RegExp(`devchat-host migrate sources exited 1\\. This plan may still hold the board: run apply again to resume, or let go of it with devchat-host migrate abandon --plan ${hash}\\.`, 'u'))
+  assert.deepEqual(await receiptOf(hash), [], 'no receipt')
+  assert.ok(!(await sourceList()).includes(record.id), 'nothing listed')
+  resetProxy()
+  assert.match(await ok(apply(host, hash)), /applied: 0 record\(s\) posted, 0 already on the board, 1 source\(s\) listed/u)
+  assert.ok((await sourceList()).includes(record.id), 'the withdrawn source is listed')
+  assert.equal((await receiptOf(hash))[0].labels.digest, sourceListDigest([record.id]))
+})
+
+test('R3-3: a work machine\'s late collect finds a learning a preview edit put on the board, by its text, not its rid label', async () => {
+  const host = await hostOf('host-r3-3')
+  const node = machine({ name: 'work-r3-3', config: { mode: 'read', lanes: 'on' } })
+  writeFileSync(node.terms, `${term}\n`)
+  chmodSync(node.terms, 0o600)
+  const store = join(root, 'store-work-r3-3')
+  const base = shared(learning('r3-3 base'))
+  const hostIndex = join(root, 'work-r3-3-index.json')
+  writeFileSync(hostIndex, JSON.stringify(bundleOf('host', [])))
+  writeStore(store, [base])
+  await ok(node.run(['migrate', 'collect', '--guide-root', store, '--index', hostIndex]))
+  const source = bundleRecord({ id: fid(14301), text: learning('r3-3 original') })
+  const planned = learning('r3-3 planned before the preview edit')
+  const edited = shared(learning('r3-3 as the preview edit wrote it'))
+  const hash = await freeze({ host, bundles: [bundleOf('host-r3-3', [source])], outputs: [{ action: 'rewrite', sources: [source.id], text: planned, edit: edited.text }] })
+  await ok(apply(host, hash))
+  const { rid } = migratedRid({ scope: 'shared', subject: source.subject, text: planned })
+  const [onBoard] = await roots('guide/global', `rid=${rid}`)
+  assert.equal(onBoard.text, edited.text, 'the edit keeps the planned rid and changes the text')
+  writeStore(store, [base, edited])
+  resetProxy()
+  const result = await node.run(['migrate', 'collect', '--guide-root', store, '--late'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readJson(join(node.migrateDir, 'collected.json')).records.find(({ id }) => id === idOf(edited)).disposition, 'bundled', 'the board holds this learning')
+})
+
+test('R3-4: a late plan resumed while its channel is over its cap posts its bound record only once there is room', async () => {
+  const host = await hostOf('host-r3-4', { caps: { global: { active: 500, candidate: 500 }, project: { active: 1, candidate: 10 } } })
+  const repo = 'example-owner/r3-cap'
+  const record = bundleRecord({ id: fid(14401), scope: 'project', repo, subject: 'release-notes', text: learning('r3-4 planned') })
+  const { rid } = migratedRid({ scope: 'project', repo, subject: record.subject, text: record.text })
+  const hash = await freezeLate({ host, machineName: 'laptop-r3-4', records: [record] })
+  resetProxy()
+  failPostsOf(record.text)
+  assert.equal((await apply(host, hash)).status, 1, 'the post fails after sources')
+  // On the retry, a client's record fills the slot after sources: resolved again, the late table
+  // would keep the record on its machine (at its cap), but the bound record is counted at its post.
+  const fillerText = learning('r3-4 filler')
+  const { rid: fillerRid } = migratedRid({ scope: 'project', repo, subject: 'release-notes', text: fillerText })
+  afterStep('sources', `await fetch('${proxy.url}/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-board-profile': 'laptop-claude' }, body: JSON.stringify({ channel: 'guide/gh/${repo}', id: '${fillerRid}', text: '${fillerText}', labels: { rid: '${fillerRid}', state: 'active', act: '1', subject: 'release-notes', origin: 'inferred', created: '2026-11-01' } }) })`)
+  resetProxy()
+  const atPost = await apply(host, hash)
+  assert.equal(atPost.status, 1)
+  assert.equal(atPost.stderr, `devchat: guide/gh/${repo} holds 1 active record(s), at its cap of 1, before line 1 (${rid}) is posted: retire records there, then run apply again to resume, or let go of the board with devchat-host migrate abandon --plan ${hash}. This plan holds the board.\n`)
+  // With the slot still full, the next retry refuses before its claim, and keeps the bound record.
+  resetProxy()
+  const full = await apply(host, hash)
+  assert.equal(full.status, 1)
+  assert.match(full.stderr, new RegExp(`^devchat: guide/gh/${repo} would hold 2 active record\\(s\\), over its cap of 1: .*Nothing was applied, and this plan still holds the board: devchat-host migrate abandon --plan ${hash} lets go of it\\.\\n$`, 'u'))
+  assert.equal((await receiptOf(hash))[0].labels.done, undefined)
+  assert.equal((await markerLabels()).migrating, hash, 'the claim stays held')
+  const [filler] = await roots(`guide/gh/${repo}`, `rid=${fillerRid}`)
+  await setLabels(filler.id, { set: { state: 'archived' } })
+  resetProxy()
+  assert.match(await ok(apply(host, hash)), /applied: 1 record\(s\) posted, 0 already on the board/u)
+  assert.equal((await receiptOf(hash))[0].labels.done, '1')
+  assert.equal((await roots(`guide/gh/${repo}`)).filter(({ labels }) => labels['mig.1'] === record.id).length, 1, 'the record stands once')
+})
+
+test('R3-6: apply reads a bound records file line by line as devchat-host does, a missing final newline included', async () => {
+  const host = await hostOf('host-r3-6')
+  const record = bundleRecord({ id: fid(14601), text: learning('r3-6 no final newline') })
+  const hash = await freeze({ host, bundles: [bundleOf('host-r3-6', [record])], outputs: [{ action: 'keep', sources: [record.id] }] })
+  const [planned] = frozenOf(host, hash).records
+  // A person binds the plan's records by hand, in a file without its final newline.
+  const text = `${planned.channel} ${planned.rid} ${planned.labels.state} ${record.id}`
+  const file = join(host.migrateDir, 'plans', `${hash}.records-${sha256(text)}`)
+  writeFileSync(file, text)
+  const ids = join(host.home, 'r3-6-ids')
+  writeFileSync(ids, '')
+  await execFileAsync(stub, ['migrate', 'claim', '--plan', hash])
+  await execFileAsync(stub, ['migrate', 'sources', '--plan', hash, '--file', ids, '--records', file])
+  assert.equal((await receiptOf(hash))[0].labels.records, sha256(text))
+  resetProxy()
+  assert.match(await ok(apply(host, hash)), /applied: 1 record\(s\) posted, 0 already on the board/u)
   assert.equal((await receiptOf(hash))[0].labels.done, '1')
 })
