@@ -301,12 +301,14 @@ export async function waitFor({ missing, timeoutMs, pollMs = 3000 }: { missing: 
  * thread's ID at once (through `onLaunched`, so the caller can archive it even if the wait fails),
  * then that run's last answer, or null with why when the run did not end in time or ended without one.
  */
-export async function runInThread({ t3, machine, projectId, title, model, prompt, timeoutMs, pollMs = 3000, onLaunched }: {
+export async function runInThread({ t3, machine, projectId, title, model, prompt, runtimeMode, timeoutMs, pollMs = 3000, onLaunched }: {
   t3: HubT3; machine: HubMachine; projectId: string; title: string; model: string; prompt: string; timeoutMs: number; pollMs?: number
+  /** `full-access`: the thread's tools run outside the harness sandbox. */
+  runtimeMode?: 'full-access'
   onLaunched?: (threadId: string) => void
 }) {
   const on = machine.env === undefined ? {} : { environmentId: machine.env }
-  const { threadId, runId } = await t3.launch({ title, projectId, model, message: prompt, clientRequestId: randomUUID(), ...on })
+  const { threadId, runId } = await t3.launch({ title, projectId, model, message: prompt, clientRequestId: randomUUID(), ...on, ...(runtimeMode ? { runtimeMode } : {}) })
   onLaunched?.(threadId)
   /** Held in an object: TS would narrow a `let` the closure assigns to its first value. */
   const result: { outcome: { answer: string } | { why: string } } = { outcome: { why: `the thread's run did not end within ${Math.round(timeoutMs / 1000)} s` } }

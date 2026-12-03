@@ -1,12 +1,14 @@
 // `pnpm proof:hub [--demo <dir>] [--out <dir>] [--version <x.y.z>] [--machines a,b] [--machine <name>=<env>]...
-//   [--url https://<host>:<port>] [--t3-origin http://127.0.0.1:<port>] [--thread-timeout <s>]`
+//   [--full-access <name>]... [--url https://<host>:<port>] [--t3-origin http://127.0.0.1:<port>] [--thread-timeout <s>]`
 //
 // The hub proof (hub plan §5.3): eleven checks, each with its command or UI path, what it expects, what
 // it found, and the machine it ran on, in `hub-proof.md`. On the host, as the user who runs T3 Code,
 // after `pnpm demo:hub`, whose `hub-demo.json` (`--demo`) rows 4–9 read. It mints its own T3 token for
 // the run and revokes it at the end; nothing it prints or writes holds a code or a token. It exits 1
 // when any row fails; a skipped or unverified row says why. `--version` names the release the host
-// should run; it may be left out only when this checkout's own version is a release.
+// should run; it may be left out only when this checkout's own version is a release. `--full-access`
+// names a machine whose Claude sandbox blocks devchat's state folder and network: its row 3 and row 10
+// threads run at T3's full access, told to run devchat outside the sandbox, and those rows say so.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -34,6 +36,11 @@ export const proofModel = 'claudeAgent/claude-opus-5-5'
 export const gateText = (run: string) => `hub proof: gate ${run}`
 /** The router's reason when only the working directory keeps a todo off the board: the gate row 10 checks. */
 export const gateReason = 'the working directory is not an allowlisted repo'
+
+/** The line a `--full-access` machine's row 3 and row 10 prompts end with. */
+export const outsideSandbox = 'Run the devchat command outside the sandbox: this machine\'s sandbox blocks devchat\'s state folder and network.'
+/** What a row that ran at full access adds to its "how". */
+export const fullAccessNote = (machine: string) => `, at full access on ${machine}: its Claude sandbox blocks devchat's state folder and network`
 
 export const doctorPrompt = [
   'Run `devchat doctor` in this folder and reply with its whole output, verbatim, in one fenced code block.',
@@ -189,10 +196,19 @@ export type ProofOptions = {
   pollMs?: number
   /** Row 11's test run; the real one by default. */
   failureTests?: () => Pick<Row, 'actual' | 'result'>
+  /** The machines whose row 3 and row 10 threads run at full access (`--full-access`). */
+  fullAccess?: readonly string[]
 }
 
 /** Every row, in order. A row that cannot run says why; one that throws fails with the fixed words of its failure. */
-export async function runProof({ t3, serve, machines, demo, version, log, threadTimeoutMs, pollMs, failureTests: runTests = runFailureTests }: ProofOptions) {
+export async function runProof({ t3, serve, machines, demo, version, log, threadTimeoutMs, pollMs, failureTests: runTests = runFailureTests, fullAccess = [] }: ProofOptions) {
+  // Refused before anything starts: a name that matches no machine would leave that machine sandboxed, unnoticed.
+  const unknown = fullAccess.filter((name) => !machines.some((machine) => machine.name === name))
+  if (unknown.length > 0) throw new HubFailure(`--full-access names ${unknown.join(', ')}, not one of this run's machines (${machines.map(({ name }) => name).join(', ')})`)
+  /** A row 3 or row 10 thread on `machine`, and its row's note: at full access, and told so, when `--full-access` names it. */
+  const access = (machine: HubMachine, prompt: string): { thread: { prompt: string; runtimeMode?: 'full-access' }; note: string } => (fullAccess.includes(machine.name)
+    ? { thread: { prompt: `${prompt}\n\n${outsideSandbox}`, runtimeMode: 'full-access' }, note: fullAccessNote(machine.name) }
+    : { thread: { prompt }, note: '' })
   const rows: Row[] = []
   const hostName = machines.find(({ env }) => env === undefined)?.name ?? 'host'
   const others = machines.filter(({ env }) => env !== undefined)
@@ -236,14 +252,15 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
   /** Whether each machine's doctor printed a `whoami` line, so its writes go through `/mcp` (row 4 then expects `mv=1`). */
   const throughMcp = new Map<string, boolean>()
   for (const machine of machines) {
-    const three = { n: 3, check: 'Each machine is who it says', how: '`devchat doctor` in a T3 thread on the machine', expected: `whoami machine ${machine.name}; plugin version equals the host's`, machine: machine.name }
+    const doctor = access(machine, doctorPrompt)
+    const three = { n: 3, check: 'Each machine is who it says', how: `\`devchat doctor\` in a T3 thread on the machine${doctor.note}`, expected: `whoami machine ${machine.name}; plugin version equals the host's`, machine: machine.name }
     try {
       const [project] = await t3.projects(on(machine))
       if (!project) {
         add({ ...three, actual: 'the machine\'s T3 has no project to start a thread in', result: 'fail' })
         continue
       }
-      const ran = await runInThread({ t3, machine, projectId: project.projectId, title: `hub proof doctor ${machine.name}`, model: proofModel, prompt: doctorPrompt, timeoutMs: threadTimeoutMs, ...(pollMs === undefined ? {} : { pollMs }), onLaunched: (threadId) => started.push({ threadId, machine }) })
+      const ran = await runInThread({ t3, machine, projectId: project.projectId, title: `hub proof doctor ${machine.name}`, model: proofModel, ...doctor.thread, timeoutMs: threadTimeoutMs, ...(pollMs === undefined ? {} : { pollMs }), onLaunched: (threadId) => started.push({ threadId, machine }) })
       if (!('answer' in ran)) {
         add({ ...three, actual: ran.why, result: 'fail' })
         continue
@@ -286,8 +303,10 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
       }
       if (!picked) throw new HubFailure(none.join('; '))
       const gateMachine = picked.machine
+      const gateThread = access(gateMachine, gatePrompt(gate))
       ten.machine = gateMachine.name
-      const ran = await runInThread({ t3, machine: gateMachine, projectId: picked.projectId, title: `hub proof gate ${gateMachine.name}`, model: proofModel, prompt: gatePrompt(gate), timeoutMs: threadTimeoutMs, ...(pollMs === undefined ? {} : { pollMs }), onLaunched: (threadId) => started.push({ threadId, machine: gateMachine }) })
+      ten.how += gateThread.note
+      const ran = await runInThread({ t3, machine: gateMachine, projectId: picked.projectId, title: `hub proof gate ${gateMachine.name}`, model: proofModel, ...gateThread.thread, timeoutMs: threadTimeoutMs, ...(pollMs === undefined ? {} : { pollMs }), onLaunched: (threadId) => started.push({ threadId, machine: gateMachine }) })
       if (!('answer' in ran)) throw new HubFailure(ran.why)
       const kept = gateLine(ran.answer)
       const onBoard = (await search(serve, gate)).filter(({ text }) => text === gate)
@@ -444,6 +463,7 @@ async function main() {
     url: { type: 'string' },
     't3-origin': { type: 'string' },
     'thread-timeout': { type: 'string', default: '300' },
+    'full-access': { type: 'string', multiple: true, default: [] },
   } })
   const demoDir = values.demo === undefined ? null : resolve(values.demo)
   const demo = demoDir === null ? null : JSON.parse(readFileSync(join(demoDir, 'hub-demo.json'), 'utf8')) as DemoRecord
@@ -464,7 +484,7 @@ async function main() {
     log.step('run token: minted at full-access')
     const { environmentId: hostEnv } = await token.t3.links()
     const machines = hubMachines({ map, hostEnv, only: values.machines?.split(',').map((name) => name.trim()).filter(Boolean) })
-    const { rows } = await runProof({ t3: token.t3, serve, machines, demo, version, log, threadTimeoutMs: Number(values['thread-timeout']) * 1000 })
+    const { rows } = await runProof({ t3: token.t3, serve, machines, demo, version, log, threadTimeoutMs: Number(values['thread-timeout']) * 1000, fullAccess: values['full-access'] })
     const file = join(out, 'hub-proof.md')
     writeFileSync(file, renderReport({ rows, ranAt: new Date().toISOString(), url: serve.url, demo: demoDir }))
     const failedRows = rows.filter(({ result }) => result === 'fail').length

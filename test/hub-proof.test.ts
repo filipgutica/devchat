@@ -148,6 +148,9 @@ test('After a demo run, every row reads the app, the board, and T3 as the live p
   assert.deepEqual(by(11), [{ machine: 'studio (local)', result: 'pass', actual: 'stubbed' }])
   // Its own threads, doctor on each machine and the gate, are archived on their machines.
   assert.deepEqual(hub.archived.slice(archivedByDemo).map(({ environmentId }) => environmentId), ['env-desktop', undefined, 'env-desktop'])
+  // Without --full-access, no thread asks T3 for a runtime mode, and no row says it ran at full access.
+  assert.deepEqual(hub.fake.launched.filter(({ runtimeMode }) => runtimeMode !== undefined), [])
+  assert.ok(rows.every(({ how }) => !how.includes('full access')))
   assert.ok(!(await hub.serve.read(`/api/ui/search?q=${encodeURIComponent('hub proof: gate')}`) as { threads: unknown[] }).threads.length)
 })
 
@@ -414,3 +417,31 @@ test(`Row 10 runs on the first readwrite machine with its lanes off that has a p
 })
 }
 
+test('--full-access runs that machine\'s row 3 and row 10 threads at full access, told to run devchat outside the sandbox, and the rows say so; other threads launch as before', async (t) => {
+  const hub = await startHub(t, { answers: proofAnswers })
+  const machines = hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'studio'] })
+  const { rows } = await runProof({
+    t3: hub.t3, serve: hub.serve, machines, demo: null, version: '1.22.0', log: createLog({ quiet: true }), threadTimeoutMs: 5000, pollMs: 50, fullAccess: ['desktop'],
+    failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
+  })
+  const launches = hub.fake.launched.map(({ title, runtimeMode, message }) => ({ title, runtimeMode, outside: message.includes('outside the sandbox') }))
+  assert.deepEqual(launches, [
+    { title: 'hub proof doctor desktop', runtimeMode: 'full-access', outside: true },
+    { title: 'hub proof doctor studio', runtimeMode: undefined, outside: false },
+    { title: 'hub proof gate desktop', runtimeMode: 'full-access', outside: true },
+  ])
+  const how = (n: number, machine: string) => rows.find((row) => row.n === n && row.machine === machine)?.how ?? ''
+  const note = ', at full access on desktop: its Claude sandbox blocks devchat\'s state folder and network'
+  assert.ok(how(3, 'desktop').endsWith(note), how(3, 'desktop'))
+  assert.ok(how(10, 'desktop').endsWith(note), how(10, 'desktop'))
+  assert.ok(!how(3, 'studio').includes('full access'), how(3, 'studio'))
+  assert.equal(rows.find((row) => row.n === 10)?.result, 'pass')
+
+  // A name that is not one of the run's machines is refused before any thread starts: a typo must not run sandboxed unnoticed.
+  const other = await startHub(t, { answers: proofAnswers })
+  await assert.rejects(runProof({
+    t3: other.t3, serve: other.serve, machines, demo: null, version: '1.22.0', log: createLog({ quiet: true }), threadTimeoutMs: 5000, pollMs: 50, fullAccess: ['laptop'],
+    failureTests: () => ({ actual: 'stubbed', result: 'pass' }),
+  }), /--full-access names laptop, not one of this run's machines \(desktop, studio\)/)
+  assert.deepEqual(other.fake.launched, [])
+})
