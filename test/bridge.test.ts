@@ -1310,8 +1310,12 @@ const originItem = (rid: string, machine: string, thread: string) => [
   { ...agent, rid: `${rid}-ask`, kind: 'ask', root: rid, text: `Question on ${rid}?` },
 ] as const satisfies Intent[]
 
-/** The host's link to a machine, as `t3_environment_links` lists it; it expires after the test clock. */
-const link = (environmentId: string, status: 'reachable' | 'unreachable' | 'expired' = 'reachable', expiresAt = '2027-01-01T00:00:00.000Z') =>
+/**
+ * The host's link to a machine, as `t3_environment_links` lists it. By default it expires a year
+ * after the real time, so after every test clock: the fixed 2026 one, and the real time a test
+ * takes up from the board's post times.
+ */
+const link = (environmentId: string, status: 'reachable' | 'unreachable' | 'expired' = 'reachable', expiresAt = new Date(Date.now() + 365 * day).toISOString()) =>
   ({ environmentId, label: environmentId, status, access: 'full-access', expiresAt })
 
 /** A started host with origin threads `t-1` on `laptop` (env-1) and `t-host` on the host, and the cursor at each channel's head. */
