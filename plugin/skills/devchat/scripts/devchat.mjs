@@ -334,10 +334,47 @@ export const recordSession = ({ key, cwd, source, subagent = false, env = proces
  * root, line 2 its version. `setup` and `admin activate` select a plugin this way, in either
  * direction.
  */
-const selectPluginPath = ({ root, version, env }) => writeAtomic(pluginPathFile(env), `${root}\n${version}\n`)
+const selectPluginPath = ({ root, version, env }) => {
+  const { held } = withPluginPathLock(env, () => writeAtomic(pluginPathFile(env), `${root}\n${version}\n`))
+  if (!held) throw new UsageError('another devchat process is writing the plugin path file; run this again')
+}
 
-/** Whether the shim can run the plugin at `root`: its launcher, the file the shim checks, is there. */
-const isRunnableRoot = (root) => Boolean(root) && existsSync(join(root, 'skills/devchat/scripts/devchat.sh'))
+const pluginPathLockWaitMs = 2_000
+
+/**
+ * Runs `action` holding the plugin path file's lock, so each writer's read, compare, and write is
+ * one step against the others: the session hook, `setup`, and `admin activate`. Each holds it for
+ * milliseconds, so this waits up to 2 s, then returns `{ held: false }`. A lock whose process is
+ * gone is taken over, as the outbox lock is.
+ */
+const withPluginPathLock = (env, action) => {
+  const path = `${pluginPathFile(env)}.lock`
+  const deadline = Date.now() + pluginPathLockWaitMs
+  let owner = takeLock(path)
+  while (owner === null && Date.now() < deadline) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
+    owner = takeLock(path)
+  }
+  if (owner === null) return { held: false }
+  try {
+    return { held: true, value: action() }
+  } finally {
+    whileOwned({ path, owner, action: unlinkSync })
+  }
+}
+
+/** The launcher the `devchat` shim runs in a plugin root. */
+const launcherIn = (root) => join(root, 'skills/devchat/scripts/devchat.sh')
+
+/** Whether the shim can run the plugin at `root`: its launcher is a regular file, as the shim's `[ -f ]` checks, links followed. */
+const isRunnableRoot = (root) => {
+  if (!root) return false
+  try {
+    return statSync(launcherIn(root)).isFile()
+  } catch {
+    return false
+  }
+}
 
 /**
  * The session hook's write of the plugin path file: when it is missing, names a root the shim
@@ -346,7 +383,7 @@ const isRunnableRoot = (root) => Boolean(root) && existsSync(join(root, 'skills/
  * compaction, cannot undo an update. A version that is not a release (`unknown`) is replaced when
  * it differs.
  */
-export const refreshPluginPath = ({ root, version, env = process.env }) => {
+export const refreshPluginPath = ({ root, version, env = process.env }) => withPluginPathLock(env, () => {
   const path = pluginPathFile(env)
   if (existsSync(path)) {
     const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
@@ -354,9 +391,9 @@ export const refreshPluginPath = ({ root, version, env = process.env }) => {
     const behind = releases ? isNewerRelease(version, recordedVersion) : recordedVersion !== version
     if (isRunnableRoot(recordedRoot) && !behind) return false
   }
-  selectPluginPath({ root, version, env })
+  writeAtomic(path, `${root}\n${version}\n`)
   return true
-}
+}).value ?? false
 
 /** `a.b.c` as three numbers, or null for any other version, such as `unknown`. */
 const releaseParts = (version) => /^(\d+)\.(\d+)\.(\d+)$/u.exec(version ?? '')?.slice(1).map(Number) ?? null
@@ -1258,7 +1295,7 @@ const syncLockIsStale = ({ text, ageMs }) => {
  * it judged stale. If another sync took the lock in between, it links that lock back. Returns
  * whether the stale lock is gone.
  */
-const takeStaleSyncLock = (path) => {
+const takeStaleLock = (path) => {
   const aside = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.stale`
   try {
     const text = readFileSync(path, 'utf8')
@@ -1278,25 +1315,26 @@ const takeStaleSyncLock = (path) => {
   }
 }
 
-/** Takes the outbox lock and returns its content, or null while another sync holds it. */
-const takeSyncLock = (env) => {
-  const path = syncLockPath(env)
+/** Takes the lock at `path` and returns its content, or null while a live process holds it. */
+const takeLock = (path) => {
   const owner = JSON.stringify({ pid: process.pid, namespace: pidNamespace(), token: randomBytes(8).toString('hex') })
   if (writeExclusive(path, owner)) return owner
-  return takeStaleSyncLock(path) && writeExclusive(path, owner) ? owner : null
+  return takeStaleLock(path) && writeExclusive(path, owner) ? owner : null
 }
 
-// Runs `action` only while the lock still holds this sync's content.
-const whileOwned = ({ env, owner, action }) => {
-  const path = syncLockPath(env)
+/** Takes the outbox lock and returns its content, or null while another sync holds it. */
+const takeSyncLock = (env) => takeLock(syncLockPath(env))
+
+// Runs `action` only while the lock at `path` still holds this process's content.
+const whileOwned = ({ path, owner, action }) => {
   try {
     if (readFileSync(path, 'utf8') === owner) action(path)
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
 }
-const refreshSyncLock = ({ env, owner }) => whileOwned({ env, owner, action: (path) => utimesSync(path, new Date(), new Date()) })
-const releaseSyncLock = ({ env, owner }) => whileOwned({ env, owner, action: unlinkSync })
+const refreshSyncLock = ({ env, owner }) => whileOwned({ path: syncLockPath(env), owner, action: (path) => utimesSync(path, new Date(), new Date()) })
+const releaseSyncLock = ({ env, owner }) => whileOwned({ path: syncLockPath(env), owner, action: unlinkSync })
 
 // Two flushers can run at once: the lock only makes a second sync exit. So every move and removal
 // below treats a missing file as done by the other flusher, a resend only replays the post its
@@ -2761,10 +2799,10 @@ const pluginPathCheck = (env) => {
   const path = pluginPathFile(env)
   if (!existsSync(path)) return { ok: true, line: 'plugin path file: missing (the session hook or devchat setup writes it)' }
   const [root, version] = readFileSync(path, 'utf8').split('\n')
-  if (!isRunnableRoot(root)) return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher, so the devchat shim and the sync timer cannot run it. Run /bin/sh ${join(pluginRoot, 'skills/devchat/scripts/devchat.sh')} admin activate` }
+  if (!isRunnableRoot(root)) return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher, so the devchat shim and the sync timer cannot run it. Run /bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate` }
   const running = pluginVersion(pluginRoot)
   return isNewerRelease(running, version)
-    ? { ok: false, line: `plugin path file: version ${version}, older than this plugin's ${running}: the sync timer still runs it. Run /bin/sh ${join(pluginRoot, 'skills/devchat/scripts/devchat.sh')} admin activate` }
+    ? { ok: false, line: `plugin path file: version ${version}, older than this plugin's ${running}: the sync timer still runs it. Run /bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate` }
     : { ok: true, line: `plugin path file: version ${version}` }
 }
 
