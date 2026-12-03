@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Settings } from '../host/settings.ts'
 import { createBridge } from './bridge.ts'
 import { createCoordinator } from './coordinator.ts'
+import { createOriginFill } from './origins.ts'
 import { createT3Mcp } from './t3-mcp.ts'
 
 type T3ConnectionOptions = {
@@ -17,8 +18,10 @@ type T3ConnectionOptions = {
 }
 
 /**
- * The app's T3 side (§13), built when the host's settings hold `t3`: the MCP client and the bridge,
- * whose runs check the token's state for `/devchat.json` and the UI. Without `t3`, null: the app
+ * The app's T3 side (§13), built when the host's settings hold `t3`: the MCP client, the bridge, whose
+ * runs check the token's state for `/devchat.json` and the UI, and the origin fill, which gives a
+ * root that names a T3 thread its title and harness from T3. `run` is one turn of both, for the
+ * ingest loop's slot after the writer's pass. Without `t3`, null: the app
  * makes no T3 call, and `/devchat.json` says T3 is `off`. Building it calls nothing; the ingest
  * loop's first run does.
  *
@@ -38,5 +41,11 @@ export function createT3Connection({ settings: { allowlist, machines, t3, coordi
     ...(openBoard ? { openBoard } : {}),
     ...(daily && coordinator ? { coordinatorThread: daily.thread, summary: { time: coordinator.summaryTime, state: daily.summaryState } } : {}),
   })
-  return { client, bridge }
+  const origins = createOriginFill({ t3: client, ...(openBoard ? { openBoard } : {}) })
+  /** The bridge, then, while the token works, the origin fill. */
+  async function run() {
+    await bridge.run()
+    if (bridge.status().state === 'connected') await origins.run()
+  }
+  return { client, bridge, run }
 }

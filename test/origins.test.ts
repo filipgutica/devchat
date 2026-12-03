@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { createOriginFill, titleLabel } from '../src/server/origins.ts'
+import { createStateWriter } from '../src/server/writer.ts'
+import type { Intent } from '../src/shared/layout.ts'
+import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
+
+const agent = { v: 1, by: 'laptop-claude' } as const
+
+/** A board in memory with the state writer, a T3 fake, and the origin fill over them; `laptop` maps to `env-laptop`. */
+async function startHost(t: TestContext) {
+  const { handle, close } = createMemoryBoard()
+  t.after(close)
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-origins-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: { laptop: 'env-laptop' } }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
+  const fake = createT3Fake()
+  const fill = createOriginFill({ t3: fake.port, openBoard: () => handle, readsPerRun: 3 })
+  const submit = async (...intents: Intent[]) => {
+    for (const [n, intent] of intents.entries()) await handle.post('inbox', { id: `${intent.rid}-${Date.now()}-${n}`, text: JSON.stringify(intent) })
+    await writer.pass()
+  }
+  const labels = async (rid: string) => (await handle.posted(`app:${rid}`)).labels
+  return { handle, writer, fake, fill, submit, labels }
+}
+
+test('A root with env and thread gets its title and T3\'s harness once, read in its env; one with no env or no thread is not read', async (t) => {
+  const host = await startHost(t)
+  host.fake.addThread({ threadId: 'thread-a', title: 'Fix the export', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  host.fake.addThread({ threadId: 'thread-b', title: 'Plan the hub', providerInstanceId: 'claudeAgent', environmentId: 'env-laptop' })
+  host.fake.addThread({ threadId: 'thread-c', title: 'Odd provider', providerInstanceId: 'opencode', environmentId: 'env-laptop' })
+  await host.submit(
+    // The client claims Claude Code; T3 runs the thread under Codex, and T3 wins.
+    { ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', repo: 'example/project', machine: 'laptop', harness: 'claude', thread: 'thread-a' },
+    { ...agent, rid: 'todo-b', kind: 'todo', channel: 'todos', text: 'B.', machine: 'laptop', thread: 'thread-b' },
+    { ...agent, rid: 'work-c', kind: 'work', channel: 'work', text: 'C.', machine: 'laptop', harness: 'codex', thread: 'thread-c' },
+    // Off the machine map: no env, so no machine to read the thread on.
+    { ...agent, rid: 'work-d', kind: 'work', channel: 'work', text: 'D.', machine: 'desktop', thread: 'thread-a' },
+    // A CLI session: no thread.
+    { ...agent, rid: 'work-e', kind: 'work', channel: 'work', text: 'E.', machine: 'laptop', harness: 'claude' },
+  )
+  await host.fill.run()
+  assert.deepEqual(await host.labels('work-a').then(({ title, harness }) => [title, harness]), ['Fix the export', 'codex'])
+  assert.deepEqual(await host.labels('todo-b').then(({ title, harness }) => [title, harness]), ['Plan the hub', 'claude'])
+  // A provider devchat does not know reads as T3 Code (plan §2.1).
+  assert.deepEqual(await host.labels('work-c').then(({ title, harness }) => [title, harness]), ['Odd provider', 't3'])
+  assert.deepEqual(await host.labels('work-d').then(({ title, env }) => [title, env]), [undefined, undefined])
+  assert.deepEqual(await host.labels('work-e').then(({ title, harness }) => [title, harness]), [undefined, 'claude'])
+  assert.deepEqual(host.fake.targets.map(({ threadId, environmentId }) => [threadId, environmentId]).sort(), [
+    ['thread-a', 'env-laptop'], ['thread-b', 'env-laptop'], ['thread-c', 'env-laptop'],
+  ])
+  // Written once: a later run reads nothing, and a later rename in T3 does not reach the label in H2a.
+  host.fake.addThread({ threadId: 'thread-a', title: 'Renamed', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  await host.fill.run()
+  assert.equal(host.fake.calls.read, 3)
+  assert.equal((await host.labels('work-a')).title, 'Fix the export')
+})
+
+test('A client\'s replay of its work intent after the fill changed harness and set title is still a replay, not a reused rid', async (t) => {
+  const host = await startHost(t)
+  host.fake.addThread({ threadId: 'thread-a', title: 'Fix the export', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  const work = { ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', repo: 'example/project', machine: 'laptop', harness: 'claude', thread: 'thread-a' } as const
+  await host.submit(work)
+  await host.fill.run()
+  assert.equal((await host.labels('work-a')).harness, 'codex')
+  await host.handle.post('inbox', { id: 'replay-1', text: JSON.stringify(work) })
+  await host.writer.pass()
+  assert.equal((await host.handle.posted('replay-1')).labels.refused, undefined)
+  assert.deepEqual(await host.labels('work-a').then(({ title, harness }) => [title, harness]), ['Fix the export', 'codex'])
+})
+
+test('A thread T3 says is gone is skipped for the process, a timeout is read again, and a lost token ends the run with nothing written', async (t) => {
+  const host = await startHost(t)
+  host.fake.addThread({ threadId: 'thread-b', title: 'Later', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  await host.submit({ ...agent, rid: 'work-b', kind: 'work', channel: 'work', text: 'B.', machine: 'laptop', thread: 'thread-b' })
+  host.fake.failNext({ kind: 'timeout' })
+  await host.fill.run()
+  assert.equal((await host.labels('work-b')).title, undefined, 'the timeout wrote nothing')
+  await host.fill.run()
+  assert.equal((await host.labels('work-b')).title, 'Later', 'read again on the next run')
+  assert.equal(host.fake.calls.read, 2)
+
+  await host.submit({ ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', machine: 'laptop', thread: 'thread-gone' })
+  await host.fill.run()
+  await host.fill.run()
+  assert.equal(host.fake.calls.read, 3, 'T3 said thread-gone is gone: never read again in this process')
+
+  await host.submit({ ...agent, rid: 'work-c', kind: 'work', channel: 'work', text: 'C.', machine: 'laptop', thread: 'thread-b' })
+  host.fake.failAll('not-connected')
+  await host.fill.run()
+  assert.equal((await host.labels('work-c')).title, undefined)
+  host.fake.failAll(null)
+  await host.fill.run()
+  assert.equal((await host.labels('work-c')).title, 'Later')
+})
+
+test('One run reads at most readsPerRun roots; the rest wait for the next', async (t) => {
+  const host = await startHost(t)
+  const intents: Intent[] = []
+  for (let n = 0; n < 5; n += 1) {
+    host.fake.addThread({ threadId: `thread-${n}`, title: `Item ${n}`, providerInstanceId: 'codex', environmentId: 'env-laptop' })
+    intents.push({ ...agent, rid: `work-${n}`, kind: 'work', channel: 'work', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })
+  }
+  await host.submit(...intents)
+  await host.fill.run()
+  assert.equal(host.fake.calls.read, 3)
+  await host.fill.run()
+  assert.equal(host.fake.calls.read, 5)
+  for (let n = 0; n < 5; n += 1) assert.equal((await host.labels(`work-${n}`)).title, `Item ${n}`)
+})
+
+test('A title becomes a label value: control characters and runs of space as one space, no lone surrogate, at most 256 units cut between code points; the guard holds one', () => {
+  assert.equal(titleLabel('  Fix\tthe\n\nexport \u0000 now  '), 'Fix the export now')
+  assert.equal(titleLabel('a\uD800b'), 'ab')
+  assert.equal(titleLabel('\u0001\u0002 '), null)
+  const long = `${'x'.repeat(255)}😀tail`
+  assert.equal(titleLabel(long), 'x'.repeat(255), 'the emoji would pass 256 units, so the cut comes before it')
+  assert.equal(titleLabel('y'.repeat(300))?.length, 256)
+  assert.equal(titleLabel('Rotate api_key=abc123 today'), null)
+  assert.equal(titleLabel('Read /home/someone/notes'), null)
+})
+
+test('A title the guard holds is not written; the harness still is, and the root is not read again', async (t) => {
+  const host = await startHost(t)
+  host.fake.addThread({ threadId: 'thread-a', title: 'Use password: hunter2', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  await host.submit({ ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', machine: 'laptop', harness: 'claude', thread: 'thread-a' })
+  await host.fill.run()
+  await host.fill.run()
+  assert.deepEqual(await host.labels('work-a').then(({ title, harness }) => [title, harness]), [undefined, 'codex'])
+  assert.equal(host.fake.calls.read, 1)
+})
