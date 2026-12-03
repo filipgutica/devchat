@@ -938,7 +938,8 @@ const boardClient = ({ boardUrl, signal, onAnswer = () => {} }) => {
     if (response.status === 409) return conflictAnswer({ response, method, url, where })
     if (!response.ok) {
       await response.body?.cancel()
-      throw new SyncStop(`${where} answered ${response.status}`)
+      // The status, for a caller that tells a missing resource apart from a failure (`readAppJson`).
+      throw Object.assign(new SyncStop(`${where} answered ${response.status}`), { status: response.status })
     }
     try {
       return await response.json()
@@ -1037,8 +1038,8 @@ const snapshotChannels = [todoChannel, workChannel, msgChannel]
 
 /**
  * Reads the app's `/devchat.json`: its `version` and its intent `contract`, which a release 1 app
- * (no `contract` field) has as 1. Returns null when the app does not answer as devchat, so a board
- * without the app still syncs its todos and work items, and no message write is queued for it.
+ * (no `contract` field) has as 1. Returns null when no devchat app is there (`readAppJson`), so a
+ * board without the app still syncs its todos and work items, and no message write is queued for it.
  */
 const readAppInfo = async (client) => appInfoOf(await readAppJson(client))
 
@@ -1050,13 +1051,18 @@ const appInfoOf = (info) => info && {
   ...(info.mcp === 1 ? { mcp: 1 } : {}),
 }
 
-/** The app's `/devchat.json` as it answered, or null when no devchat app answered beside the board. */
+/**
+ * The app's `/devchat.json` as it answered, or null when no devchat app is there: a `404`, or JSON
+ * that is not devchat's. Any other failure, such as a `5xx`, a timeout, or a body that is not JSON,
+ * says nothing of the app, so it throws `SyncStop`: a sync then sends nothing, since it cannot tell
+ * whether writes go through `/mcp` or Board, and keeps the snapshot and the app it holds.
+ */
 const readAppJson = async (client) => {
   let info
   try {
     info = await client.app()
   } catch (error) {
-    if (error instanceof SyncStop) return null
+    if (error instanceof SyncStop && error.status === 404) return null
     throw error
   }
   return isRecord(info) && info.app === 'devchat' ? info : null
@@ -2798,11 +2804,17 @@ const boardCheck = async ({ config, snapshot }) => {
   }
 }
 
-// The devchat app beside the board, from its `/devchat.json`. It only reports: a release 1 app, or
-// none, still serves todos and work items. A release 1 app has no `t3`, which reads as off.
+// The devchat app beside the board, from its `/devchat.json`. A release 1 app, or none, still serves
+// todos and work items; an app that fails to answer stops sync. A release 1 app has no `t3`, which reads as off.
 const appChecks = async ({ config }) => {
   const client = boardClient({ boardUrl: config.boardUrl, signal: AbortSignal.timeout(doctorTimeoutMs) })
-  const info = await readAppJson(client)
+  let info
+  try {
+    info = await readAppJson(client)
+  } catch (error) {
+    if (!(error instanceof SyncStop)) throw error
+    return [{ ok: false, line: `app: ${error.message}; sync stops, and writes wait in the outbox` }]
+  }
   const app = appInfoOf(info)
   if (!app) return [{ ok: true, line: `app: ${contractProblem(app)}, so messages wait` }]
   const t3 = isLabelValue(info.t3?.state) ? info.t3.state : 'off'

@@ -885,6 +885,43 @@ test('a refused machine check, a failed MCP call, or no answer leaves the entry 
   proxy.mcp = null
 })
 
+test('a /devchat.json that fails, unlike a 404, stops the sync: the entry stays queued, nothing goes to Board or /mcp, and the snapshot keeps its app', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const calls = playMcp()
+  await syncOk()
+  const snapshot = () => readJson(join(stateDir(), 'snapshot.json'))
+  const before = snapshot()
+  assert.equal(before.app.mcp, 1)
+  const failures = [[502, /GET \/devchat\.json answered 502/u], ['drop', /the board is unreachable/u], [{ status: 200, body: 'not json' }, /GET \/devchat\.json sent no readable JSON/u]]
+  for (const [fault, reason] of failures) {
+    proxy.fault = (req) => (req.url === '/devchat.json' ? fault : null)
+    const held = await addTodo(`Held while the app fails ${calls.length}.`)
+    assert.match(held.stdout, /: not sent yet \(.+\): the next devchat sync sends it$/mu)
+    const sync = await devchatAsync({ args: ['sync'] })
+    assert.equal(sync.status, 1)
+    assert.match(sync.stderr, reason)
+    const doctor = await devchatAsync({ args: ['doctor'] })
+    assert.match(doctor.stdout, /^FAIL app: .+; sync stops, and writes wait in the outbox$/mu)
+  }
+  assert.equal(filesIn('outbox').length, 3, 'still queued')
+  assert.deepEqual(boardPosts(), [], 'nothing went to Board')
+  assert.deepEqual(calls, [], 'nothing went to /mcp')
+  assert.deepEqual(snapshot().app, before.app, 'the snapshot keeps the app it had')
+  assert.equal(snapshot().pulledAt, before.pulledAt)
+
+  // A 404 is a board with no app: the sync reads it as none, and the snapshot then says so.
+  proxy.fault = () => null
+  proxy.app = null
+  assert.match((await devchatAsync({ args: ['sync'] })).stderr, /no devchat app answered beside this board/u)
+  assert.equal(snapshot().app, null)
+  // Once the app answers again, the queued entries go through /mcp.
+  proxy.app = mcpFixture.app
+  await syncOk()
+  assert.deepEqual([filesIn('outbox'), calls.length, boardPosts()], [[], 3, []])
+  proxy.mcp = null
+})
+
 test('doctor prints whoami when the host has mcp, the failing step when it refuses, and flags a machine name the host spells otherwise', async () => {
   joinBoard()
   proxy.app = mcpFixture.app
