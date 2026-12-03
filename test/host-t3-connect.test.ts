@@ -321,3 +321,32 @@ test('t3-connect refuses an origin that is not loopback, and a flag that disagre
   assert.deepEqual(fake.argv, [], 't3 was never run')
   assert.deepEqual(fake.paths, [], 'T3 was never asked anything')
 })
+
+test('With an app that reports no level or origin, the flags fill them in, and t3-connect refuses an origin that is not loopback or a level T3 does not take, minting nothing', async (t) => {
+  const fake = await startT3(t)
+  // An older app: /devchat.json says T3 is configured, without its level or origin.
+  const older = createServer((_request, response) => void response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ app: 'devchat', t3: { state: 'not-connected' } })))
+  older.listen(0, '127.0.0.1')
+  await once(older, 'listening')
+  t.after(() => new Promise((done) => older.close(done)))
+  const port = (older.address() as AddressInfo).port
+  const bin = await fakeBin(t)
+  for (const [flags, said] of [
+    [['--level', 'auto', '--t3-origin', 'https://t3.example.com'], /T3's origin must be http:\/\/127\.0\.0\.1:<port>/],
+    [['--level', 'auto', '--t3-origin', 'http://localhost:1'], /T3's origin must be http:\/\/127\.0\.0\.1:<port>/],
+    [['--level', 'root', '--t3-origin', fake.origin], /the level is not one T3 takes/],
+    [['--t3-origin', fake.origin], /devchat does not report T3's level: pass --level/],
+    [['--level', 'auto'], /devchat does not report T3's origin: pass --t3-origin/],
+  ] as const) {
+    const result = await run(bin, fake.origin, [...ports(port), ...flags])
+    assert.equal(result.code, 1, flags.join(' '))
+    assert.match(result.stderr, said)
+  }
+  assert.deepEqual(fake.argv, [], 't3 was never run')
+  assert.deepEqual(fake.paths, [], 'T3 was never asked anything')
+  // Both given and good: the command goes on to T3, and stops only at the app's UI route, which this stand-in lacks.
+  const filled = await run(bin, fake.origin, [...ports(port), '--level', 'auto', '--t3-origin', fake.origin])
+  assert.equal(filled.code, 1)
+  assert.match(filled.stderr, /UI route does not offer a T3 connection/)
+  assert.deepEqual(fake.events, ['t3 --version', '/'], 'it checked t3 and T3, then minted nothing')
+})

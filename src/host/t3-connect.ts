@@ -239,10 +239,11 @@ async function mintAndHandOff({ level, origin, appPort, authority, login, cleanu
     // The access token is spent: its session goes now, whatever the mint answered.
     cleanup.revokeSession()
   }
-  const code = z.object({ id: z.string().min(1).optional(), credential: z.string().min(1) }).safeParse(minted.json)
+  // T3's AuthPairingCredentialResult: the ID names the code, so a handoff that fails can revoke it.
+  const code = z.object({ id: z.string().min(1), credential: z.string().min(1) }).safeParse(minted.json)
   if (minted.status !== 200 && minted.status !== 201) throw new T3ConnectFailure('T3 refused to make an approval code')
   if (!code.success) throw new T3ConnectFailure('T3 made no approval code devchat can read')
-  if (code.data.id !== undefined) cleanup.made(code.data.id)
+  cleanup.made(code.data.id)
 
   // As `tailscale serve` forwards the browser's request, and as the page's own fetch is: the
   // checks of the UI route's `guardWrite`, after its Host and login checks.
