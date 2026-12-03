@@ -43,6 +43,8 @@
 .navigation { display: flex; flex-direction: column; gap: var(--space-4); }
 .sidebar { min-height: 0; overflow: auto; padding: var(--space-3); border-right: 1px solid var(--color-border-subtle); background: var(--color-surface); }
 .app-name { padding: var(--space-1) var(--space-2); font-weight: var(--weight-semibold); }
+/* Send work: the sidebar's one primary action, the full width of the column, above search. */
+.sidebar-send { width: 100%; }
 .navigation .navlist { width: auto; }
 .navigation .navlist a { gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
 .navigation .navlist .count { margin-left: auto; color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
@@ -121,6 +123,9 @@ main:focus { outline: none; }
 .tabbar > :is(a, button):focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(var(--focus-width) * -1); }
 .tabbar .count { color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .tabbar-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The bar's Send work: the accent's text colour marks it as the action among the views. */
+.tabbar > .tabbar-send { gap: var(--space-1); color: var(--color-nav-current-text); font-weight: var(--weight-medium); white-space: nowrap; }
+.tabbar > .tabbar-send:disabled { opacity: 0.58; cursor: not-allowed; }
 @media (forced-colors: active) { .tabbar > [aria-current="page"] { border-block-end: 2px solid Highlight; } }
 
 @media (max-width: 800px) {

@@ -237,7 +237,7 @@ export function App() {
               <div className="alert danger" role="alert"><Icon name="alert" /><WrongHostText hosts={refused.hosts} /></div>
             </main>
           ) : (
-            <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate}>
+            <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} t3={t3} offline={offline}>
               <main id="main" tabIndex={-1}>
                 {view.kind === 'needs-you' && <NeedsYouView {...shared} data={needsYou} offline={offline} onSaved={onSaved} />}
                 {view.kind === 'channel' && <ChannelView {...shared} view={view} threads={threads} offline={offline} onSaved={onSaved} />}
