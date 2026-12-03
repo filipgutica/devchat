@@ -455,10 +455,18 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
     const attempt = state.attempts[id]
     // A root's own thread on a machine T3 cannot reach now: nothing is sent or read there this run.
-    // A delivery the bridge already tried stays as it stands; a new one waits, and says why.
+    // A delivery the bridge already tried stays as it stands; a new one waits, and says why. Its
+    // earlier tries go unchecked, so a queued Send again reads `checking`, which Stop trying ends.
     if (env !== undefined) {
       const reached = await reach(env)
-      if (reached !== 'reachable') return attempt ? 'held' : reached
+      if (reached !== 'reachable') {
+        if (!attempt) return reached
+        if (attempt.tries.length > 0 && !attempt.unchecked) {
+          attempt.unchecked = true
+          await save()
+        }
+        return 'held'
+      }
     }
     // Tries whose fate is unknown: a lost answer, or a run that died after recording one. Only a
     // try's key in the `to` thread marks the delivery; otherwise it is held and never sent again on

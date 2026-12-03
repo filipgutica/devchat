@@ -1531,6 +1531,21 @@ test('Send again on a held origin delivery sends a new try to the same thread an
   assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
 })
 
+test('Send again on a held origin delivery whose machine goes offline reads checking, since no read can check the earlier try, and Stop trying ends it', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+  host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+  await host.bridge().run()
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+  host.fake.setLinks([link('env-1', 'unreachable')])
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'checking' })
+  assert.equal(await host.bridge().stop(ui(1), ui(901)), 'stopped')
+  assert.equal((await host.records())[0]?.unconfirmed, '1')
+  assert.equal(host.fake.accepted.send, 1, 'only the lost try, which T3 took: the Send again never went')
+})
+
 test('A send that times out on a machine skips its other deliveries for the rest of the run: they wait, and go next run', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   host.fake.addThread({ threadId: 't-3', title: 'Second', providerInstanceId: 'codex', environmentId: 'env-1' })
