@@ -1557,13 +1557,17 @@ test('M12: the rollback list replays a local capture, a waiting capture, and a r
 
   const output = await ok(exportRollback(host))
   assert.match(output, /^# Guidance lines replay what devchat holds into Field Guide's store\./mu)
-  const lines = output.split('\n').filter((line) => /^(?:create|retire) g-/u.test(line))
+  // The board is shared with the other tests here, so only the drill's own records' lines count.
+  const waitingRid = migratedRid({ scope: 'shared', subject: 'testing', text: waitingCapture }).rid
+  const localRid = localRidOf({ repo: drillRepo, subject: 'testing', text: localCapture })
+  const drillRids = new Set([keptRid, mergedRid, waitingRid, localRid])
+  const lines = output.split('\n').filter((line) => /^(?:create|retire) g-/u.test(line) && drillRids.has(line.split(' ')[1]))
   const creates = lines.map((line) => createLine.exec(line)).filter(Boolean).map(([, rid, where, input]) => ({ rid, where, input: JSON.parse(input) }))
   const retires = lines.map((line) => retireLine.exec(line)).filter(Boolean).map(([, rid, where, input]) => ({ rid, where, input: JSON.parse(input) }))
   assert.equal(creates.length + retires.length, lines.length, 'every guidance line has one of the two recorded forms')
   // The waiting capture comes first: export lists outbox/guide/ before local/guide/.
   assert.deepEqual(creates.map(({ where, input }) => ({ where, input })), [drillSubmissions[1], drillSubmissions[0]], 'the two creates are the submissions Field Guide replayed')
-  assert.deepEqual(creates.map(({ rid }) => rid), [migratedRid({ scope: 'shared', subject: 'testing', text: waitingCapture }).rid, localRidOf({ repo: drillRepo, subject: 'testing', text: localCapture })])
+  assert.deepEqual(creates.map(({ rid }) => rid), [waitingRid, localRid])
   assert.deepEqual(retires.map(({ rid, where, input }) => ({ rid, where, input })), [
     { rid: keptRid, where: 'shared', input: drillWithdrawal(kept) },
     { rid: mergedRid, where: 'shared', input: drillWithdrawal(mergeA) },
@@ -1583,7 +1587,7 @@ test('M12: the rollback list replays a local capture, a waiting capture, and a r
   const listDir = join(root, 'drill-lists')
   mkdirSync(join(listDir, 'checkouts', 'other-owner'), { recursive: true })
   symlinkSync(thing, join(listDir, 'checkouts', drillRepo))
-  writeFileSync(join(listDir, 'rollback-host-drill.txt'), output)
+  writeFileSync(join(listDir, 'rollback-host-drill.txt'), `${[...output.split('\n').filter((line) => line.startsWith('#')), ...lines].join('\n')}\n`)
   const fakeCli = join(root, 'fake-field-guide.mjs')
   writeFileSync(fakeCli, `import { appendFileSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2)
