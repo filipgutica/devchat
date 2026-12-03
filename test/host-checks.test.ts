@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import type { GrantView } from '@vercel/board'
 import { desiredGrants, lockProblems } from '../src/host/grants.ts'
 import { parseSelfName, parseServeStatus, planServe } from '../src/host/serve.ts'
-import { blockFlags, installSettingsSchema, listFlags, mergeSettings, rootFileProblems, settingsSchema, type Settings } from '../src/host/settings.ts'
+import { blockFlags, describeLists, installSettingsSchema, launchModelsOf, listFlags, mergeSettings, rootFileProblems, settingsSchema, type Settings } from '../src/host/settings.ts'
 import { parseUnitShow } from '../src/host/verify.ts'
 
 const settings: Settings = { login: 'user@example.com', host: 'host.example.ts.net', httpsPort: 8443, boardPort: 4100, appPort: 4101, allowlist: [], machines: {} }
@@ -146,6 +146,27 @@ test('install flags: an absent --allowlist or --machine keeps the installed valu
   assert.throws(() => listFlags({ machine: ['laptop'] }), /<name>=<T3 environment ID>/)
 })
 
+test('install flags: --launch-model sets the models Send work offers in order, a rerun without it keeps them, and an empty one goes back to the defaults', () => {
+  const { allowlist: _allowlist, machines: _machines, ...ports } = settings
+  const merge = (flags: Parameters<typeof listFlags>[0], current: Settings | null) => mergeSettings({ ...ports, ...listFlags(flags) }, current)
+  // Unset, Send work offers Claude Opus 5.5 first and Codex Sol 6.2 second (hub plan §8).
+  assert.deepEqual(launchModelsOf(merge({}, null)), ['claudeAgent/claude-opus-5-5', 'codex/gpt-6.2-sol'])
+  const set = merge({ 'launch-model': ['codex/gpt-6.2-sol', 'claudeAgent/claude-sonnet-5-5'] }, settings)
+  assert.deepEqual(set.launchModels, ['codex/gpt-6.2-sol', 'claudeAgent/claude-sonnet-5-5'])
+  assert.deepEqual(launchModelsOf(set), set.launchModels)
+  assert.deepEqual(merge({}, set), set)
+  assert.deepEqual(merge({ machine: ['laptop=env-1'] }, set).launchModels, set.launchModels)
+  const cleared = merge({ 'launch-model': [''] }, set)
+  assert.equal('launchModels' in cleared, false)
+  assert.deepEqual(launchModelsOf(cleared), ['claudeAgent/claude-opus-5-5', 'codex/gpt-6.2-sol'])
+  // The flag passes install's schema first: a model with no provider instance is refused.
+  assert.throws(() => installSettingsSchema.parse({ ...ports, ...listFlags({ 'launch-model': ['claude-opus-5-5'] }) }), /provider instance/)
+  assert.equal(settingsSchema.safeParse({ ...settings, launchModels: [] }).success, false)
+  assert.match(describeLists({ launchModels: ['codex/gpt-6.2-sol'] }), /launch models: codex\/gpt-6\.2-sol$/)
+  assert.match(describeLists({}), /launch models: kept$/)
+  assert.match(describeLists({ launchModels: [] }), /launch models: the defaults, claudeAgent\/claude-opus-5-5, codex\/gpt-6\.2-sol$/)
+})
+
 test('install flags: push, t3, and coordinator merge field by field, a rerun without them keeps them, and --t3-origin \'\' turns T3 off', () => {
   const { allowlist: _allowlist, machines: _machines, ...ports } = settings
   const merge = (flags: Parameters<typeof blockFlags>[0], current: Settings | null) => mergeSettings({ ...ports, ...blockFlags(flags) }, current)
@@ -190,7 +211,7 @@ test('settings-merge, as the root script runs it, reads app.json only when root 
   // A first install has no app.json.
   const first = await merge(join(dir, 'app.json'), { ...ports, allowlist: ['example'] })
   assert.deepEqual(JSON.parse(first.stdout), { ...ports, allowlist: ['example'], machines: {} })
-  assert.equal(first.stderr, '  allowlist: example; machines: empty; push: off; t3: none; coordinator: none\n')
+  assert.equal(first.stderr, '  allowlist: example; machines: empty; push: off; t3: none; coordinator: none; launch models: the defaults, claudeAgent/claude-opus-5-5, codex/gpt-6.2-sol\n')
   // One this account owns, or a link, is refused and named, and nothing is printed for root to write.
   const owned = join(dir, 'owned.json')
   await writeFile(owned, first.stdout)

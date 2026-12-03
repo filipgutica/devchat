@@ -22,10 +22,10 @@ const bash = (script: string, input = '') => spawnSync('bash', ['-c', script], {
 test('the install plan shows the allowlist and machine map it writes, or that it keeps the installed ones', () => {
   const { allowlist: _allowlist, machines: _machines, ...ports } = settings
   assert.match(renderPlan(installSteps({ settings: { ...settings, allowlist: ['example'], machines: { laptop: 'env-1' } }, ...sources, expose: true })),
-    /app\.json \(root:devchat 640\), allowlist: example; machines: laptop=env-1; push: kept; t3: kept; coordinator: kept$/m)
+    /app\.json \(root:devchat 640\), allowlist: example; machines: laptop=env-1; push: kept; t3: kept; coordinator: kept; launch models: kept$/m)
   assert.match(renderPlan(installSteps({ settings, ...sources, expose: true })), /allowlist: empty, so every repo is refused; machines: empty;/m)
   assert.match(renderPlan(installSteps({ settings: { ...settings, push: { enabled: true }, t3: { origin: '' } }, ...sources, expose: true })),
-    /push: on; t3: origin=cleared; coordinator: kept$/m)
+    /push: on; t3: origin=cleared; coordinator: kept; launch models: kept$/m)
   assert.match(renderPlan(installSteps({ settings: ports, ...sources, expose: true })),
     /allowlist: kept from the installed app\.json, empty on a first install; machines: kept from the installed app\.json/)
 })
