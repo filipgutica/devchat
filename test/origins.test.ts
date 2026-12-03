@@ -10,13 +10,13 @@ import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
 
 const agent = { v: 1, by: 'laptop-claude' } as const
 
-/** A board in memory with the state writer, a T3 fake, and the origin fill over them; `laptop` maps to `env-laptop`. */
-async function startHost(t: TestContext) {
+/** A board in memory with the state writer, a T3 fake, and the origin fill over them; `laptop` maps to `env-laptop`, and `machines` adds more. */
+async function startHost(t: TestContext, machines: Record<string, string> = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-origins-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: { laptop: 'env-laptop' } }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
+  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: { laptop: 'env-laptop', ...machines } }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
   const fake = createT3Fake()
   const fill = createOriginFill({ t3: fake.port, openBoard: () => handle, readsPerRun: 3 })
   const submit = async (...intents: Intent[]) => {
@@ -97,6 +97,23 @@ test('A thread T3 says is gone is skipped for the process, a timeout is read aga
   assert.equal((await host.labels('work-c')).title, 'Later')
 })
 
+test('A read T3 does not answer skips the other roots in its env for the rest of the run, so they spend none of its reads', async (t) => {
+  const host = await startHost(t, { workstation: 'env-workstation' })
+  // Todos come first in a run, so the run reads the laptop's roots before the workstation's.
+  for (let n = 0; n < 3; n += 1) host.fake.addThread({ threadId: `thread-${n}`, title: `Item ${n}`, providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  host.fake.addThread({ threadId: 'thread-w', title: 'On the workstation', providerInstanceId: 'codex', environmentId: 'env-workstation' })
+  await host.submit(
+    ...[0, 1, 2].map((n): Intent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
+    { ...agent, rid: 'work-w', kind: 'work', channel: 'work', text: 'W.', machine: 'workstation', thread: 'thread-w' },
+  )
+  host.fake.failNext({ kind: 'timeout' })
+  await host.fill.run()
+  assert.deepEqual(host.fake.targets.map(({ environmentId }) => environmentId), ['env-laptop', 'env-workstation'], 'one laptop read, then the workstation\'s')
+  assert.equal((await host.labels('work-w')).title, 'On the workstation')
+  await host.fill.run()
+  for (let n = 0; n < 3; n += 1) assert.equal((await host.labels(`todo-${n}`)).title, `Item ${n}`, 'read again on the next run')
+})
+
 test('One run reads at most readsPerRun roots; the rest wait for the next', async (t) => {
   const host = await startHost(t)
   const intents: Intent[] = []
@@ -121,14 +138,26 @@ test('A title becomes a label value: control characters and runs of space as one
   assert.equal(titleLabel('y'.repeat(300))?.length, 256)
   assert.equal(titleLabel('Rotate api_key=abc123 today'), null)
   assert.equal(titleLabel('Read /home/someone/notes'), null)
+  // The guard holds the whole title, though the cut leaves out what it holds.
+  assert.equal(titleLabel(`${'x'.repeat(250)} api_key=abc123`), null)
 })
 
-test('A title the guard holds is not written; the harness still is, and the root is not read again', async (t) => {
+test('A title the guard holds writes neither label, and the root is not read again', async (t) => {
   const host = await startHost(t)
   host.fake.addThread({ threadId: 'thread-a', title: 'Use password: hunter2', providerInstanceId: 'codex', environmentId: 'env-laptop' })
   await host.submit({ ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', machine: 'laptop', harness: 'claude', thread: 'thread-a' })
   await host.fill.run()
   await host.fill.run()
-  assert.deepEqual(await host.labels('work-a').then(({ title, harness }) => [title, harness]), [undefined, 'codex'])
+  assert.deepEqual(await host.labels('work-a').then(({ title, harness }) => [title, harness]), [undefined, 'claude'])
   assert.equal(host.fake.calls.read, 1)
+})
+
+test('Before the fill, the same rid with another harness is a reused rid, not a replay', async (t) => {
+  const host = await startHost(t)
+  const work = { ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', repo: 'example/project', machine: 'laptop', harness: 'claude', thread: 'thread-a' } as const
+  await host.submit(work)
+  await host.handle.post('inbox', { id: 'reuse-1', text: JSON.stringify({ ...work, harness: 'codex' }) })
+  await host.writer.pass()
+  assert.equal((await host.handle.posted('reuse-1')).labels.refused, 'rid')
+  assert.equal((await host.labels('work-a')).harness, 'claude')
 })

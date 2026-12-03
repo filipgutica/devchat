@@ -170,16 +170,20 @@ export const withDigest = <T extends { text: string; labels: Labels }>(post: T):
 /**
  * Whether `written`, the app's post with a rid's client ID, is `post`: the same channel, parent
  * root, and labels, its text's `digest` among them. A root's state labels change with its thread,
- * its `env` with the host's machine map, and its `title` and `harness` with what T3 says of its
- * thread (the origin fill), so none of them is compared. A deleted post keeps no labels, and a post
- * without `digest` was not written as `post`, so neither is.
+ * and its `env` with the host's machine map, so neither is compared. Nor are `title` and `harness` on
+ * a root with a `title`: the origin fill sets them together from what T3 says of its thread, so
+ * before the fill a `harness` the client did not send still marks a reused rid. A deleted post keeps
+ * no labels, and a post without `digest` was not written as `post`, so neither is.
  */
 function isWrittenAs(written: MessageView, post: PlannedPost) {
-  // Labels the app sets on a post after writing it: a root's state, `env`, the `title` and `harness`
-  // the origin fill sets, and the `pushed` that push sets (§14), the `react` the fold sets on a post the user reacted to, a root or a reply the user
+  // Labels the app sets on a post after writing it: a root's state, `env`, and the `pushed` that push
+  // sets (§14), the `title` and `harness` the origin fill sets on a root (only together, so only once
+  // it has a `title`), the `react` the fold sets on a post the user reacted to, a root or a reply the user
   // did not write, and the `fwd` the bridge sets on a message it forwarded. The user's replies take
   // no reaction, so a reaction's `react` is the one it was written with.
-  const later = (key: string) => (written.re === null && (isStateLabel(key) || ['env', 'pushed', 'title', 'harness'].includes(key)))
+  const filled = written.re === null && written.labels.title !== undefined
+  const later = (key: string) => (written.re === null && (isStateLabel(key) || key === 'env' || key === 'pushed'))
+    || (filled && (key === 'title' || key === 'harness'))
     || (key === 'react' && (written.re === null || written.labels.by !== 'user'))
     || key === 'fwd'
   const fixed = (labels: Labels) => Object.fromEntries(Object.entries(labels).filter(([key]) => !later(key)))

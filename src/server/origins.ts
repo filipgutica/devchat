@@ -18,7 +18,8 @@ const labelLimit = 256
 /**
  * A T3 thread title as a label value (`labelValue`): control characters as spaces, runs of space as
  * one, no lone surrogate, and at most 256 UTF-16 units, cut between code points. Null when nothing
- * is left, or when the server guard refuses it: the title is text from another machine.
+ * is left, or when the server guard refuses the cleaned title or its cut: the title is text from
+ * another machine, and a cut can leave out the part the guard holds.
  */
 export function titleLabel(title: string) {
   // Iterating a string yields code points, and a lone surrogate alone: one UTF-16 unit in that range.
@@ -30,7 +31,7 @@ export function titleLabel(title: string) {
     cut += point
   }
   cut = cut.trimEnd()
-  return cut === '' || guardReason(cut) !== null ? null : cut
+  return cut === '' || guardReason(cleaned) !== null || guardReason(cut) !== null ? null : cut
 }
 
 type OriginFillOptions = {
@@ -49,9 +50,11 @@ type OriginFillOptions = {
  * release, with no fold (`foldVersion` stays: the fold neither writes nor reads `title`).
  *
  * It runs after the bridge, in the loop's slot after the writer's pass, so it never writes the board
- * beside the writer. A thread T3 says is gone, or whose read names no title, is skipped for the life
- * of the process; a failure that says nothing of the thread, such as a timeout, is read again next
- * run. A failure of the connection itself ends the run. Logs name the root's rid, never the title.
+ * beside the writer. A thread T3 says is gone, or whose read names no usable title, is skipped for
+ * the life of the process, with neither label written; a failure that says nothing of the thread,
+ * such as a timeout, is read again next run. A read T3 does not answer skips the other roots in its
+ * `env` for the rest of the run, so a machine that is off cannot spend the run's reads. A failure of
+ * the connection itself ends the run. Logs name the root's rid, never the title.
  */
 export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 20 }: OriginFillOptions) {
   /** Board IDs of roots this process gave up on: the thread is gone, or T3 names no title. */
@@ -66,8 +69,11 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     console.error(`devchat: origin: ${root.labels.rid ?? root.id} gets no title: ${why}`)
   }
 
-  /** Reads one root's thread in its `env` and writes its title and harness; false when the run must end. */
-  async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView) {
+  /**
+   * Reads one root's thread in its `env` and writes its title and harness; false when the run must
+   * end. `quiet` collects the envs whose read T3 did not answer in this run.
+   */
+  async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView, quiet: Set<string>) {
     const { thread: threadId, env } = root.labels
     if (threadId === undefined || env === undefined) return true
     let thread
@@ -76,6 +82,7 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       if (error.state) return false
+      if (error.kind === 'uncertain' || error.reason === 'unanswered') quiet.add(env)
       if (error.reason === 'thread-missing') skip(root, 'T3 has no such thread on its machine')
       return true
     }
@@ -84,23 +91,27 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
       return true
     }
     const title = titleLabel(thread.title)
-    if (title === null) skip(root, 'its T3 title is empty or held by the guard')
+    if (title === null) {
+      // No harness either: the writer ignores a root's harness on a replay only once it has a title.
+      skip(root, 'its T3 title is empty or held by the guard')
+      return true
+    }
     const harness = harnessOf(thread.providerInstanceId)
-    const set = { ...(title === null ? {} : { title }), ...(root.labels.harness === harness ? {} : { harness }) }
-    if (Object.keys(set).length > 0) await setLabelsUnlessDeleted(port, root.id, { set })
+    await setLabelsUnlessDeleted(port, root.id, { set: { title, ...(root.labels.harness === harness ? {} : { harness }) } })
     return true
   }
 
   /** One run: at most `readsPerRun` roots, oldest activity last as Board lists them. */
   async function run() {
     const port = createBoardPort(openBoard())
+    const quiet = new Set<string>()
     let reads = 0
     for (const channel of originChannels) {
       for (const { message: root } of await allThreads(port, { channel, label: ['thread'] })) {
-        if (!wanted(root)) continue
+        if (!wanted(root) || quiet.has(root.labels.env ?? '')) continue
         if (reads >= readsPerRun) return
         reads += 1
-        if (!await fill(port, root)) return
+        if (!await fill(port, root, quiet)) return
       }
     }
   }
