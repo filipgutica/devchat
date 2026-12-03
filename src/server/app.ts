@@ -5,6 +5,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { extname, join, relative, sep } from 'node:path'
 import { boardMarker } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
+import { createMcpRoute, type McpRouteOptions } from './mcp-route.ts'
 import type { Push } from './push.ts'
 import type { T3State, T3Status } from './t3-port.ts'
 import { createUiRoute, type UiRouteOptions } from './ui-route.ts'
@@ -28,6 +29,12 @@ export type AppInfo = {
    */
   t3: { state: T3State; expiresAt?: string; access?: string; origin?: string }
   push: { enabled: boolean }
+  /**
+   * `1` when the app serves its MCP server at `/mcp` (hub plan §1.2), whose `post` a client's outbox
+   * flushes through; absent on an older app, whose clients post to Board's `inbox`. A discovery
+   * field: it adds no intent kind or field, so the contract stays.
+   */
+  mcp?: 1
 } & Partial<WriterStats>
 
 /**
@@ -158,14 +165,18 @@ type AppOptions = {
   ui?: Omit<UiRouteOptions, 'openBoard' | 'push'>
   /** The built web UI's directory, which the app serves at `/` (§12). */
   shell?: string
+  /** Serves devchat's MCP server at `/mcp` (hub plan §1.2), and `/devchat.json` then says `mcp: 1`. */
+  mcp?: Omit<McpRouteOptions, 'version' | 'contract' | 't3State'>
 }
 
 /**
  * The app's HTTP server: `/devchat.json`, with `ui` the UI route, and with `shell` the web UI's
  * files. It never sends a token.
  */
-export function createApp({ version, openBoard = () => board(), writerStats, t3, push, ui, shell }: AppOptions) {
+export function createApp({ version, openBoard = () => board(), writerStats, t3, push, ui, shell, mcp }: AppOptions) {
   const uiRoute = ui && createUiRoute({ ...ui, openBoard, ...(push ? { push } : {}) })
+  const t3State = () => t3?.status().state ?? 'off'
+  const mcpRoute = mcp && createMcpRoute({ ...mcp, version, contract: release.contract, t3State })
   const shellFiles: Shell = shell === undefined ? { root: '', files: new Map() } : listShell(shell)
   return createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://app.invalid')
@@ -174,6 +185,14 @@ export function createApp({ version, openBoard = () => board(), writerStats, t3,
       response.setHeader('X-Content-Type-Options', 'nosniff')
       return void uiRoute(request, response, url).catch((error: unknown) => {
         console.error('devchat: UI route failed:', error instanceof Error ? error.message : error)
+        if (!response.headersSent) response.writeHead(500)
+        response.end()
+      })
+    }
+    if (mcpRoute && url.pathname === '/mcp') {
+      response.setHeader('X-Content-Type-Options', 'nosniff')
+      return void mcpRoute(request, response).catch((error: unknown) => {
+        console.error('devchat: MCP route failed:', error instanceof Error ? error.message : error)
         if (!response.headersSent) response.writeHead(500)
         response.end()
       })
@@ -190,7 +209,7 @@ export function createApp({ version, openBoard = () => board(), writerStats, t3,
       // The state and expiry, never the UI's `reason`; with T3 configured, its level and origin too.
       const { state, expiresAt } = t3?.status() ?? { state: 'off' as const }
       const connection = { state, ...(expiresAt === undefined ? {} : { expiresAt }), ...(t3 ? { access: t3.access, origin: t3.origin } : {}) }
-      const body: AppInfo = { ...info, t3: connection, push: { enabled: push?.enabled ?? false }, ...writerStats?.() }
+      const body: AppInfo = { ...info, t3: connection, push: { enabled: push?.enabled ?? false }, ...(mcpRoute ? { mcp: 1 } : {}), ...writerStats?.() }
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
     }, (error: unknown) => {
       console.error('devchat: /devchat.json failed:', error)

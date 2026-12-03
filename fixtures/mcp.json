@@ -1,0 +1,55 @@
+{
+  "notes": "devchat's MCP server (docs/layout.md, MCP). A client flushes its outbox through POST /mcp, tools/call post, only while /devchat.json reports mcp 1; otherwise it posts to Board's inbox. The server is stateless: no initialize is needed before tools/call. Each answer is a JSON-RPC result whose structuredContent is the tool's answer. A request the machine check refuses gets the HTTP status and body of its step, never a JSON-RPC answer; a client sends nothing to Board then.",
+  "app": { "app": "devchat", "version": "1.21.0", "board": { "reachable": true }, "epoch": 1, "inboxSchedulesCanceled": 0, "contract": 4, "t3": { "state": "off" }, "push": { "enabled": false }, "mcp": 1 },
+  "path": "/mcp",
+  "headers": { "content-type": "application/json", "accept": "application/json, text/event-stream" },
+  "settings": { "login": "user@example.com", "allowlist": ["example"], "machines": { "laptop": "env-laptop", "desktop": "env-desktop" } },
+  "whoami": {
+    "request": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "whoami", "arguments": {} } },
+    "peer": "laptop",
+    "answer": { "machine": "laptop", "env": "env-laptop", "login": "user@example.com", "contract": 4, "t3": "off" }
+  },
+  "post": {
+    "request": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "post", "arguments": "<the intent, as the outbox entry's body text holds it>" } },
+    "cases": [
+      {
+        "name": "a work root whose machine the client forged: the app writes the verified machine and mv=1",
+        "peer": "laptop",
+        "intent": { "v": 1, "rid": "work-mcp-1", "kind": "work", "channel": "work", "text": "Fix the import.", "by": "laptop-claude", "repo": "example/project", "machine": "desktop", "harness": "claude" },
+        "answer": { "rid": "work-mcp-1", "applied": true, "inbox": "<the inbox post's message ID>" },
+        "rootLabels": { "rid": "work-mcp-1", "by": "laptop-claude", "repo": "example/project", "machine": "laptop", "env": "env-laptop", "harness": "claude", "mv": "1", "status": "open" }
+      },
+      {
+        "name": "a todo root from the verified machine",
+        "peer": "desktop",
+        "intent": { "v": 1, "rid": "todo-mcp-1", "kind": "todo", "channel": "todos", "text": "Rotate the key.", "by": "desktop-claude", "repo": "example/project", "machine": "desktop" },
+        "answer": { "rid": "todo-mcp-1", "applied": true, "inbox": "<the inbox post's message ID>" },
+        "rootLabels": { "rid": "todo-mcp-1", "by": "desktop-claude", "repo": "example/project", "machine": "desktop", "env": "env-desktop", "mv": "1", "status": "open" }
+      },
+      {
+        "name": "a work-lane todo names no machine, so the app adds none and no mv",
+        "peer": "laptop",
+        "intent": { "v": 1, "rid": "todo-mcp-2", "kind": "todo", "channel": "todos", "text": "Follow up on the review.", "by": "laptop-claude", "work": 1 },
+        "answer": { "rid": "todo-mcp-2", "applied": true, "inbox": "<the inbox post's message ID>" },
+        "rootLabels": { "rid": "todo-mcp-2", "by": "laptop-claude", "work": "1", "status": "open" }
+      },
+      {
+        "name": "an intent the ingest refuses: the refusal and the inbox post that carries it",
+        "peer": "laptop",
+        "intent": { "v": 1, "rid": "work-mcp-2", "kind": "work", "channel": "work", "text": "Off the allowlist.", "by": "laptop-claude", "repo": "elsewhere/project", "machine": "laptop" },
+        "answer": { "rid": "work-mcp-2", "refused": "repo", "inbox": "<the inbox post's message ID>" }
+      },
+      {
+        "name": "an intent outside the schema, such as one that carries mv: refused at the door, nothing written, so no inbox",
+        "peer": "laptop",
+        "intent": { "v": 1, "rid": "work-mcp-3", "kind": "work", "channel": "work", "text": "Claims the mark.", "by": "laptop-claude", "repo": "example/project", "machine": "laptop", "mv": "1" },
+        "answer": { "rid": "work-mcp-3", "refused": "invalid" }
+      }
+    ]
+  },
+  "refusals": [
+    { "refused": "no-peer", "status": 403, "when": "X-Forwarded-For is missing, or its last entry is no IP address" },
+    { "refused": "whois", "status": 503, "when": "tailscaled did not answer whois in time, or not as expected" },
+    { "refused": "machine", "status": 403, "when": "the peer is no tailnet node, or its name is not a key of the host's machine map" }
+  ]
+}
