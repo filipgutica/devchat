@@ -484,8 +484,9 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       // The settings hold `<provider instance>/<model>`; T3 takes them apart.
       const at = model.indexOf('/')
       const modelSelection = { instanceId: model.slice(0, at), model: model.slice(at + 1) }
-      // No `workspaceStrategy`: T3 starts it at the project's checkout (`root`, its default), since a
-      // worktree needs a `baseRef` (P8) and `t3_project_list` names no default branch.
+      // No `workspaceStrategy`: a worktree we name needs a `baseRef` (P8), and `t3_project_list` names no
+      // default branch. Without one, T3 applies the project's own default (T3 0.1.14 `launch`): a new
+      // worktree when the project's thread mode is worktree, else the project's checkout.
       const { threadId, runId, status } = await tool(t3Tools.launch, { title, projectId, modelSelection, message, clientRequestId, ...on(environmentId) }, launched)
       return { threadId, ...(runId ? { runId } : {}), ...(status ? { status } : {}) }
     },

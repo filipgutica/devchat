@@ -78,7 +78,7 @@ export type T3Project = {
 
 export type T3Port = {
   /**
-   * Starts a thread in a project, at the project's own checkout, with its first message; T3 answers
+   * Starts a thread in a project, where the project's own default puts it, with its first message; T3 answers
    * its ID and, when it says, the run (turn) the message starts and that run's status (P4).
    * `clientRequestId` dedupes a retry only within one token session, as for `send`.
    */
