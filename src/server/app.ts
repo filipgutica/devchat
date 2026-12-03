@@ -3,6 +3,7 @@ import { constants, readdirSync, realpathSync, type Dirent } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { extname, join, relative, sep } from 'node:path'
+import { servesMcp } from '../host/settings.ts'
 import { boardMarker } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
 import { createMcpRoute, type McpRouteOptions } from './mcp-route.ts'
@@ -165,7 +166,10 @@ type AppOptions = {
   ui?: Omit<UiRouteOptions, 'openBoard' | 'push'>
   /** The built web UI's directory, which the app serves at `/` (§12). */
   shell?: string
-  /** Serves devchat's MCP server at `/mcp` (hub plan §1.2), and `/devchat.json` then says `mcp: 1`. */
+  /**
+   * Serves devchat's MCP server at `/mcp` (hub plan §1.2), and `/devchat.json` then says `mcp: 1`,
+   * unless its settings turn it off or name no machine (`servesMcp`).
+   */
   mcp?: Omit<McpRouteOptions, 'version' | 'contract' | 't3State'>
 }
 
@@ -176,7 +180,7 @@ type AppOptions = {
 export function createApp({ version, openBoard = () => board(), writerStats, t3, push, ui, shell, mcp }: AppOptions) {
   const uiRoute = ui && createUiRoute({ ...ui, openBoard, ...(push ? { push } : {}) })
   const t3State = () => t3?.status().state ?? 'off'
-  const mcpRoute = mcp && createMcpRoute({ ...mcp, version, contract: release.contract, t3State })
+  const mcpRoute = mcp && servesMcp(mcp.settings) && createMcpRoute({ ...mcp, version, contract: release.contract, t3State })
   const shellFiles: Shell = shell === undefined ? { root: '', files: new Map() } : listShell(shell)
   return createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://app.invalid')

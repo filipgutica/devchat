@@ -37,8 +37,13 @@ const served = (peer: string) => ({ Host: 'devchat.example.test:8443', 'Tailscal
 type Headers = Record<string, string | string[] | undefined>
 type Rpc = { jsonrpc: '2.0'; id: number | string | null; result?: { structuredContent?: Record<string, unknown>; isError?: boolean; [key: string]: unknown }; error?: { code: number; message: string } }
 
-/** A real `vb serve` with devchat's grants, a state writer, and the app with `/mcp`, whose whois is `whois` (the fake tailnet by default). */
-async function startHost(t: TestContext, { whois = async (address: string) => tailnet[address] ?? 'unknown', hostname = 'BUILD-HOST' }: { whois?: Whois; hostname?: string } = {}) {
+/**
+ * A real `vb serve` with devchat's grants, a state writer, and the app with `/mcp`, whose whois is
+ * `whois` (the fake tailnet by default), with the host's `mcp` setting and machine `map`.
+ */
+async function startHost(t: TestContext, { whois = async (address: string) => tailnet[address] ?? 'unknown', hostname = 'BUILD-HOST', mcp, map = machines }: {
+  whois?: Whois; hostname?: string; mcp?: { enabled: boolean }; map?: Record<string, string>
+} = {}) {
   const server = await startBoardServer()
   t.after(server.stop)
   process.env.BOARD_URL = server.url
@@ -47,9 +52,9 @@ async function startHost(t: TestContext, { whois = async (address: string) => ta
   const dir = await mkdtemp(join(tmpdir(), 'devchat-mcp-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const stateFile = join(dir, 'app-state.json')
-  const writer = createStateWriter({ settings: { allowlist: settings.allowlist, machines }, stateFile })
+  const writer = createStateWriter({ settings: { allowlist: settings.allowlist, machines: map }, stateFile })
   let wakes = 0
-  const app = createApp({ version: '9.9.9', writerStats: writer.stats, mcp: { settings: { ...settings, machines }, whois, hostname, writer, onWrite: () => { wakes += 1 } } })
+  const app = createApp({ version: '9.9.9', writerStats: writer.stats, mcp: { settings: { ...settings, machines: map, ...(mcp ? { mcp } : {}) }, whois, hostname, writer, onWrite: () => { wakes += 1 } } })
   app.listen(0, '127.0.0.1')
   await once(app, 'listening')
   t.after(() => app.close())
@@ -131,6 +136,18 @@ test('mcp.json: /devchat.json says mcp 1 with the route mounted, in the shape de
   assert.ok(appInfo.safeParse(info).success)
   assert.ok(appInfo.safeParse(fixture.app).success)
   assert.deepEqual(Object.keys(info).sort(), Object.keys(fixture.app).sort())
+})
+
+test('The app serves /mcp, and /devchat.json says mcp 1, only while the host\'s mcp setting is on and its machine map names a machine', async (t) => {
+  const mounted = async (options: Parameters<typeof startHost>[1]) => {
+    const host = await startHost(t, options)
+    const info = (await host.call('/devchat.json', { method: 'GET', headers: { Host: '127.0.0.1' } })).json<Record<string, unknown>>()
+    const whoami = await host.rpc('tools/call', { name: 'whoami', arguments: {} })
+    return [info.mcp, whoami.status === 200 && whoami.json().result !== undefined]
+  }
+  assert.deepEqual(await mounted({ mcp: { enabled: true } }), [1, true])
+  assert.deepEqual(await mounted({ mcp: { enabled: false } }), [undefined, false])
+  assert.deepEqual(await mounted({ map: {} }), [undefined, false])
 })
 
 test('mcp.json: whoami names the verified machine, and each refusal step has the status the fixture names', async (t) => {

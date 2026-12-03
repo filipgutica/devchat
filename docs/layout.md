@@ -115,7 +115,7 @@ The reads `GET /api/ui/needs-you`, `channels`, `threads?channel=todos|work|msg[&
 
 ## MCP
 
-The app serves an MCP server at `POST /mcp` on the devchat origin (hub plan §1.2): Streamable HTTP, stateless, JSON answers only, with no event stream and no session ID. `GET`, `DELETE`, and any other method answer `405`. `/devchat.json` reports `mcp: 1` while the app serves it. A client needs no `initialize` before `tools/call`, and sends `Content-Type: application/json` and `Accept: application/json, text/event-stream`. `fixtures/mcp.json` pins the requests and answers.
+The app serves an MCP server at `POST /mcp` on the devchat origin (hub plan §1.2): Streamable HTTP, stateless, JSON answers only, with no event stream and no session ID. `GET`, `DELETE`, and any other method answer `405`. `/devchat.json` reports `mcp: 1` while the app serves it: while the host's `mcp` setting is on (`devchat-host install --mcp on|off`, on unless turned off) and its machine map names a machine. Otherwise `/mcp` is not served, and clients post to Board's `inbox`, each `machine` a claim. A client needs no `initialize` before `tools/call`, and sends `Content-Type: application/json` and `Accept: application/json, text/event-stream`. `fixtures/mcp.json` pins the requests and answers.
 
 Each request passes the UI route's first checks, one `Host` and the configured `Tailscale-User-Login` (`403` `wrong host` or `wrong login`). A request with `Sec-Fetch-Site`, or an `Origin` other than the devchat origin, is a browser's: `403`. Then the machine check, whose refusal is the HTTP answer, with `refused`, its step, and fixed words:
 

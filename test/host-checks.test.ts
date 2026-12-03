@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import type { GrantView } from '@vercel/board'
 import { desiredGrants, lockProblems } from '../src/host/grants.ts'
 import { parseSelfName, parseServeStatus, planServe } from '../src/host/serve.ts'
-import { blockFlags, describeLists, installSettingsSchema, launchModelsOf, listFlags, mergeSettings, rootFileProblems, settingsSchema, type Settings } from '../src/host/settings.ts'
+import { blockFlags, describeLists, installSettingsSchema, launchModelsOf, listFlags, mergeSettings, rootFileProblems, servesMcp, settingsSchema, type Settings } from '../src/host/settings.ts'
 import { parseUnitShow } from '../src/host/verify.ts'
 
 const settings: Settings = { login: 'user@example.com', host: 'host.example.ts.net', httpsPort: 8443, boardPort: 4100, appPort: 4101, allowlist: [], machines: {} }
@@ -167,7 +167,7 @@ test('install flags: --launch-model sets the models Send work offers in order, a
   assert.match(describeLists({ launchModels: [] }), /launch models: the defaults, claudeAgent\/claude-opus-5-5, codex\/gpt-6\.2-sol$/)
 })
 
-test('install flags: push, t3, and coordinator merge field by field, a rerun without them keeps them, and --t3-origin \'\' turns T3 off', () => {
+test('install flags: push, mcp, t3, and coordinator merge field by field, a rerun without them keeps them, and --t3-origin \'\' turns T3 off', () => {
   const { allowlist: _allowlist, machines: _machines, ...ports } = settings
   const merge = (flags: Parameters<typeof blockFlags>[0], current: Settings | null) => mergeSettings({ ...ports, ...blockFlags(flags) }, current)
   const full = merge({ push: 'on', 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p-1', 'coordinator-model': 'claudeAgent/claude-opus-5-5' }, settings)
@@ -180,6 +180,18 @@ test('install flags: push, t3, and coordinator merge field by field, a rerun wit
   assert.deepEqual(merge({}, full), full)
   assert.deepEqual(merge({ 't3-access': 'full-access', 'summary-time': '07:30', push: 'off' }, full),
     { ...full, push: { enabled: false }, t3: { ...full.t3, access: 'full-access' }, coordinator: { ...full.coordinator, summaryTime: '07:30' } })
+  // MCP is on unless turned off: no flag writes nothing, so an older app still reads app.json; off stays off on a rerun, and on turns it back.
+  assert.equal(full.mcp, undefined)
+  assert.equal(servesMcp({ ...full, machines: { laptop: 'env-1' } }), true)
+  const mcpOff = merge({ mcp: 'off' }, full)
+  assert.deepEqual(mcpOff, { ...full, mcp: { enabled: false } })
+  assert.equal(servesMcp({ ...mcpOff, machines: { laptop: 'env-1' } }), false)
+  assert.deepEqual(merge({}, mcpOff), mcpOff)
+  assert.deepEqual(merge({ mcp: 'on' }, mcpOff), { ...full, mcp: { enabled: true } })
+  assert.equal(servesMcp({ ...full, machines: {} }), false, 'no machine map, nothing to verify')
+  assert.match(describeLists({ mcp: { enabled: false } }), /; mcp: off;/)
+  assert.match(describeLists({}), /; mcp: kept;/)
+  assert.match(describeLists({}, 'none'), /; mcp: on;/)
   const { t3: _t3, ...withoutT3 } = full
   assert.deepEqual(merge({ 't3-origin': '' }, full), withoutT3)
   // The flags pass install's own schema first, as `devchat-host install` parses them.
@@ -194,6 +206,7 @@ test('install flags: push, t3, and coordinator merge field by field, a rerun wit
   assert.throws(() => merge({ 't3-access': 'auto' }, settings), /--t3-origin and --t3-access/)
   assert.throws(() => merge({ 'summary-time': '07:30' }, settings), /--coordinator-project and --coordinator-model/)
   assert.throws(() => blockFlags({ push: 'yes' }), /--push yes: use on or off/)
+  assert.throws(() => blockFlags({ mcp: 'yes' }), /--mcp yes: use on or off/)
   for (const flags of [{ 't3-origin': 'http://example.com:37915' }, { 't3-origin': 'https://127.0.0.1:37915' }, { 't3-origin': 'http://127.0.0.1:65536' },
     { 't3-access': 'root' }, { 'summary-time': '24:00' }, { 'summary-time': '8:00' }, { 'coordinator-model': 'claude-opus-5-5' }]) {
     assert.throws(() => merge({ 't3-origin': 'http://127.0.0.1:37915', 't3-access': 'auto', 'coordinator-project': 'p', 'coordinator-model': 'claudeAgent/m', ...flags }, null),
@@ -211,7 +224,7 @@ test('settings-merge, as the root script runs it, reads app.json only when root 
   // A first install has no app.json.
   const first = await merge(join(dir, 'app.json'), { ...ports, allowlist: ['example'] })
   assert.deepEqual(JSON.parse(first.stdout), { ...ports, allowlist: ['example'], machines: {} })
-  assert.equal(first.stderr, '  allowlist: example; machines: empty; push: off; t3: none; coordinator: none; launch models: the defaults, claudeAgent/claude-opus-5-5, codex/gpt-6.2-sol\n')
+  assert.equal(first.stderr, '  allowlist: example; machines: empty; push: off; mcp: on; t3: none; coordinator: none; launch models: the defaults, claudeAgent/claude-opus-5-5, codex/gpt-6.2-sol\n')
   // One this account owns, or a link, is refused and named, and nothing is printed for root to write.
   const owned = join(dir, 'owned.json')
   await writeFile(owned, first.stdout)

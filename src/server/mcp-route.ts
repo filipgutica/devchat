@@ -9,7 +9,7 @@ import type { Whois } from './whois.ts'
 import type { PostDecision, StateWriter } from './writer.ts'
 
 export type McpRouteOptions = {
-  settings: Pick<Settings, 'login' | 'host' | 'httpsPort' | 'machines'>
+  settings: Pick<Settings, 'login' | 'host' | 'httpsPort' | 'machines' | 'mcp'>
   /** tailscaled's answer for a peer address (`createLocalWhois`). */
   whois: Whois
   /** This host's OS host name, `os.hostname()`: the machine name for a request from the host's own node. */
