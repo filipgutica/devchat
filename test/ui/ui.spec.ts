@@ -2285,6 +2285,28 @@ test('With T3 off, a reply under a root with no thread reads Saved. No thread to
   await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved. No thread to deliver to.')
 })
 
+test('With T3 off, a reply under a root with no thread reads Saved to the board until the T3 status says off', async ({ page, host }) => {
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
+  await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
+  await host.pass()
+  await open(page, host, '#/global?tab=work&thread=work-1')
+  await composer(page, 'Answer laptop · Claude Code').fill('Use port 4101.')
+  await composer(page, 'Answer laptop · Claude Code').press('Enter')
+  await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
+  // The thread opens on its own read; the T3 status answers only once released.
+  let release = () => {}
+  const released = new Promise<void>((done) => { release = done })
+  await page.route('**/api/ui/t3', async (route) => {
+    await released
+    await route.continue()
+  })
+  await page.reload()
+  const delivery = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' }).locator('.delivery')
+  await expect(delivery).toHaveText('Saved to the board')
+  release()
+  await expect(delivery).toHaveText('Saved. No thread to deliver to.')
+})
+
 test.describe('with a coordinator set but T3 not connected', () => {
   test.use({ hostOptions: { t3: 'not-connected' } })
 

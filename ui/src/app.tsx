@@ -93,6 +93,8 @@ export function App() {
   const [repos, setRepos] = useState<string[]>([])
   const [t3Info, setT3Info] = useState<T3Info>({ state: 'off' })
   const t3 = t3Info.state
+  /** Whether the last refresh read T3's state and it said `off`; not before it answers, nor after a failed read. */
+  const [t3Off, setT3Off] = useState(false)
   const [deliveryRead, setDeliveryRead] = useState<DeliveryRead>({ deliveries: {}, resends: {} })
   const [list, setList] = useState<{ key: string; threads: ThreadSummary[] | null }>()
   /** The open thread as last read, and the stamp of that read's finish. */
@@ -142,6 +144,7 @@ export function App() {
       setNeedsYou(needs)
       setRepos(channels.repos)
       setT3Info(coordinator)
+      setT3Off(coordinator.saidOff === true)
       setList({ key: viewKey(asked.view), threads })
       if (!rid) setThread(undefined)
       setOffline(false)
@@ -149,6 +152,7 @@ export function App() {
       setLoadedAt(new Date().toISOString())
     } catch (error) {
       if (run !== latest.current) return
+      setT3Off(false)
       if (error instanceof Unreachable) {
         setOffline(true)
         return
@@ -233,7 +237,7 @@ export function App() {
   const summaries = [...(needsYou?.open ?? []), ...(needsYou?.answered ?? []), ...(threads ?? [])]
   const posts = [...summaries.flatMap(({ message, last, turn }) => [message, last, turn]), ...(thread ? [thread.value?.root, ...(thread.value?.replies ?? [])] : [])]
   const authors = [...new Set(posts.flatMap((post) => (post ? [authorName(byOf(post))] : [])))]
-  const deliveries = useMemo(() => ({ t3, states: deliveryRead.deliveries, resends: deliveryRead.resends, offline, onSaved }), [t3, deliveryRead, offline, onSaved])
+  const deliveries = useMemo(() => ({ t3, t3Off, states: deliveryRead.deliveries, resends: deliveryRead.resends, offline, onSaved }), [t3, t3Off, deliveryRead, offline, onSaved])
 
   return (
     <>
