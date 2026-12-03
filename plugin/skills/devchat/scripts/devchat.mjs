@@ -70,8 +70,14 @@ const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 const writeAtomic = (path, content) => {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  writeFileSync(temporary, content, { mode: 0o600 })
-  renameSync(temporary, path)
+  writeFileSync(temporary, content, { mode: 0o600, flag: 'wx' })
+  try {
+    renameSync(temporary, path)
+  } catch (error) {
+    // A failed rename leaves no temporary file behind; the caller sees the rename's own error.
+    rmSync(temporary, { force: true })
+    throw error
+  }
 }
 const writeJsonAtomic = (path, value) => writeAtomic(path, `${JSON.stringify(value, null, 2)}\n`)
 
@@ -363,7 +369,10 @@ export const pluginPathNotice = ({ root, version, env = process.env }) => {
   const runnable = isRunnableRoot(recordedRoot)
   if (runnable && !isNewerRelease(version, recordedVersion)) return null
   const now = runnable ? `devchat ${recordedVersion}` : 'a devchat plugin that is gone'
-  return `devchat: the sync timer runs ${now}. Tell the user to run /bin/sh ${shellQuote(launcherIn(root))} admin activate to use devchat ${version}.`
+  // The notice reaches the model's context: only a release number and a one-line path go in it.
+  const command = /[\r\n]/u.test(root) ? 'devchat admin activate from the installed devchat plugin' : `/bin/sh ${shellQuote(launcherIn(root))} admin activate`
+  const target = releaseParts(version) ? `devchat ${version}` : 'the installed devchat plugin'
+  return `devchat: the sync timer runs ${now}. Tell the user to run ${command} to use ${target}.`
 }
 
 /** `a.b.c` as three numbers, or null for any other version, such as `unknown`. */
@@ -2767,7 +2776,7 @@ const isWritable = (path) => {
  */
 const pluginPathCheck = (env) => {
   const path = pluginPathFile(env)
-  if (!existsSync(path)) return { ok: true, line: 'plugin path file: missing (the session hook or devchat setup writes it)' }
+  if (!existsSync(path)) return { ok: true, line: `plugin path file: missing, so the devchat shim and the sync timer cannot run. Run devchat setup, or /bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate` }
   const [root, version] = readFileSync(path, 'utf8').split('\n')
   if (!isRunnableRoot(root)) return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher, so the devchat shim and the sync timer cannot run it. Run /bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate` }
   const running = pluginVersion(pluginRoot)
@@ -2989,7 +2998,7 @@ const shimScript = (env) => `#!/bin/sh
 plugin_root=$(sed -n 1p ${shellQuote(pluginPathFile(env))} 2>/dev/null)
 launcher="$plugin_root/skills/devchat/scripts/devchat.sh"
 if [ -z "$plugin_root" ] || [ ! -f "$launcher" ]; then
-  printf '%s\\n' 'devchat: the plugin path file is missing or stale. Start a Claude Code or Codex session, or run devchat setup from the plugin.' >&2
+  printf '%s\\n' 'devchat: the plugin path file is missing or stale. Run devchat setup, or /bin/sh <plugin>/skills/devchat/scripts/devchat.sh admin activate, from the installed devchat plugin.' >&2
   exit 127
 fi
 exec /bin/sh "$launcher" "$@"
@@ -3528,10 +3537,20 @@ const adminExport = async ({ args, env, out }) => {
  * either direction, so the `devchat` shim and the sync timer run it. An update or a rollback runs it
  * from the plugin it installed; a session start or `setup` otherwise rewrites the file.
  */
+/** The version the plugin path file names, read from a regular file only: `missing`, or `unknown` for anything else. */
+const previousPluginVersion = (path) => {
+  try {
+    if (!statSync(path).isFile()) return 'unknown'
+    return readFileSync(path, 'utf8').split('\n')[1] || 'unknown'
+  } catch (error) {
+    return error.code === 'ENOENT' ? 'missing' : 'unknown'
+  }
+}
+
 const adminActivate = ({ args, env, out }) => {
   if (args.length > 0) throw new UsageError('usage: devchat admin activate')
   const path = pluginPathFile(env)
-  const before = existsSync(path) ? readFileSync(path, 'utf8').split('\n')[1] || 'unknown' : 'missing'
+  const before = previousPluginVersion(path)
   const version = pluginVersion(pluginRoot)
   selectPluginPath({ root: pluginRoot, version, env })
   out(`plugin path file: ${before} -> ${version} (${pluginRoot})`)
