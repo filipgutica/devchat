@@ -543,6 +543,7 @@ const joinBoard = ({ via = proxy, mode = 'readwrite', boardUrl = via.url, machin
   via.fault = () => null
   via.onRequest = () => {}
   via.app = releaseApp
+  via.mcp = null
   writeConfig({ ...readwrite, mode, machine: machineName, boardUrl })
   if (!existsSync(join(stateDir(), 'sessions'))) startSession({ key: boardSession.CLAUDE_CODE_SESSION_ID, cwd: repos.allowed })
 }
@@ -783,6 +784,125 @@ test('overlapping syncs land one post per client ID, and an older one leaves the
   assert.match(olderSync.stdout, /a newer snapshot is already in place: this sync leaves it and its receipts/u)
   assert.equal(readJson(join(stateDir(), 'snapshot.json')).applied, applied, 'the newer snapshot survives')
   assert.deepEqual(filesIn('outbox', 'sent'), [])
+})
+
+// The host's MCP server (fixtures/mcp.json, docs/layout.md MCP), played behind the proxy: it writes
+// the intent in `inbox` as the owner with the verified machine, decides it as `applyInbox` does, and
+// answers as the fixture says. The command makes each rid, so decisions are keyed by intent text:
+// `refuse` labels the inbox post refused, `door` refuses with nothing written, and `step` refuses
+// every call at that step of the machine check. Returns the JSON-RPC requests it took.
+const mcpFixture = readJson(join(repoRoot, 'fixtures/mcp.json'))
+const playMcp = ({ via = proxy, verified = machine, step = null, refuse = {}, door = {} } = {}) => {
+  const calls = []
+  const rpc = (structuredContent) => ({ status: 200, body: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent } } })
+  via.mcp = async (req, body) => {
+    const request = JSON.parse(body)
+    calls.push(request)
+    assert.deepEqual(Object.keys(request).sort(), Object.keys(mcpFixture.post.request).sort())
+    assert.equal(request.method, mcpFixture.post.request.method)
+    if (step) return { status: mcpFixture.refusals.find(({ refused }) => refused === step).status, body: { error: 'refused', refused: step } }
+    if (request.params.name === 'whoami') return rpc({ ...mcpFixture.whoami.answer, machine: verified })
+    const intent = request.params.arguments
+    if (door[intent.text]) return rpc({ rid: intent.rid, refused: door[intent.text] })
+    const { message } = await asOwner({ path: '/messages', method: 'POST', body: { channel: 'inbox', id: `mcp:${intent.rid}`, text: JSON.stringify({ ...intent, machine: verified }) } })
+    const refused = refuse[intent.text]
+    if (refused) await asOwner({ path: `/messages/${message.id}/labels`, method: 'POST', body: { set: { refused } } })
+    else await asOwner({ path: '/messages', method: 'POST', body: { channel: 'todos', id: `app:${intent.rid}`, text: intent.text, labels: { rid: intent.rid, status: 'open', host: verified, repo: intent.repo, mv: '1' } } })
+    await asOwner({ path: `/messages/${appMarker.id}/labels`, method: 'POST', body: { set: { applied: message.id } } })
+    return rpc(refused ? { rid: intent.rid, refused, inbox: message.id } : { rid: intent.rid, applied: true, inbox: message.id })
+  }
+  return calls
+}
+/** The posts the CLI sent to Board's `/messages`, an `inbox` intent or a label write. */
+const boardPosts = () => posts().filter(({ path }) => !path.startsWith('/mcp'))
+const addTodo = async (text) => {
+  const result = await devchatAsync({ args: ['todo', 'add', text] })
+  assert.equal(result.status, 0, result.stderr)
+  return { ...result, rid: ridOf(result.stdout) }
+}
+
+test('with mcp: 1 the outbox flushes through MCP post and never posts to inbox; applied and refused settle in the same sync; without mcp it posts to Board', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const calls = playMcp({ refuse: { 'Refused by the host.': 'repo' }, door: { 'Refused at the door.': 'invalid' } })
+  const applied = await addTodo('Through MCP.')
+  assert.match(applied.stdout, /: sent$/mu)
+  const refused = await addTodo('Refused by the host.')
+  assert.match(refused.stdout, /: sent$/mu)
+  const door = await addTodo('Refused at the door.')
+  assert.match(door.stdout, /: not applied: invalid; moved to outbox\/rejected\/$/mu)
+  assert.deepEqual(boardPosts(), [], 'nothing went to Board')
+  // Each post carries the queued intent exactly, as the outbox holds it, with no Origin.
+  const sent = calls.map(({ params }) => params)
+  assert.deepEqual(sent.map(({ name }) => name), ['post', 'post', 'post'])
+  assert.deepEqual(sent.map(({ arguments: { rid } }) => rid), [applied.rid, refused.rid, door.rid])
+  assert.ok(proxy.requests.filter(({ path }) => path === '/mcp').every(({ origin, accept }) => origin === undefined && accept === mcpFixture.headers.accept))
+  assert.deepEqual(filesIn('outbox'), [])
+  assert.deepEqual(filesIn('outbox', 'sent'), [], 'every decided entry settled in its own sync')
+  const rejected = filesIn('outbox', 'rejected').map((name) => readJson(join(stateDir(), 'outbox', 'rejected', name)))
+  assert.deepEqual(rejected.map(({ target, refused: reason }) => [target, reason]), [[refused.rid, 'repo'], [door.rid, undefined]])
+  const list = (await devchatAsync({ args: ['todo', 'list'] })).stdout
+  assert.match(list, new RegExp(`${applied.rid} {2}\\S+ {2}board {3}Through MCP\\.`, 'u'))
+  assert.doesNotMatch(list, new RegExp(`${refused.rid}|${door.rid}`, 'u'))
+
+  // An older host, with no mcp: the outbox posts to Board's inbox, and MCP takes nothing.
+  proxy.app = { ...mcpFixture.app, mcp: undefined }
+  const old = await addTodo('Through Board.')
+  assert.match(old.stdout, /: sent$/mu)
+  assert.equal(calls.length, 3)
+  assert.equal((await inboxPostsFor(old.rid)).length, 1)
+  proxy.mcp = null
+})
+
+test('a refused machine check, a failed MCP call, or no answer leaves the entry queued and never posts to Board', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  playMcp({ step: 'machine' })
+  const held = await addTodo('Held by the host.')
+  assert.match(held.stdout, /: not sent yet \(the host refused this machine at machine \(POST \/mcp answered 403\)\): the next devchat sync sends it$/mu)
+  playMcp({ step: 'whois' })
+  const whois = await devchatAsync({ args: ['sync'] })
+  assert.equal(whois.status, 1)
+  assert.match(whois.stderr, /devchat sync stopped: the host refused this machine at whois \(POST \/mcp answered 503\)/u)
+  playMcp({ step: 'no-peer' })
+  assert.match((await devchatAsync({ args: ['sync'] })).stderr, /at no-peer \(POST \/mcp answered 403\)/u)
+  // A tool error, a JSON-RPC error, and a dropped connection stop the run the same way.
+  proxy.mcp = () => ({ status: 200, body: { jsonrpc: '2.0', id: 1, result: { content: [], isError: true } } })
+  assert.match((await devchatAsync({ args: ['sync'] })).stderr, /the host's post failed: it could not reach its board/u)
+  proxy.mcp = () => ({ status: 200, body: { jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'x' } } })
+  assert.match((await devchatAsync({ args: ['sync'] })).stderr, /JSON-RPC error -32603/u)
+  proxy.fault = (req) => (req.url === '/mcp' ? 'drop' : null)
+  assert.match((await devchatAsync({ args: ['sync'] })).stderr, /the host's MCP server is unreachable/u)
+  proxy.fault = () => null
+  assert.equal(filesIn('outbox').length, 1, 'still queued')
+  assert.deepEqual(boardPosts(), [], 'nothing went to Board')
+  assert.deepEqual(await inboxPostsFor(held.rid), [])
+
+  // Once the host verifies this machine, the next sync sends it.
+  playMcp()
+  await syncOk()
+  assert.deepEqual([filesIn('outbox'), filesIn('outbox', 'sent')], [[], []])
+  proxy.mcp = null
+})
+
+test('doctor prints whoami when the host has mcp, the failing step when it refuses, and flags a machine name the host spells otherwise', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const mcpLine = async () => {
+    const doctor = await devchatAsync({ args: ['doctor'] })
+    return doctor.stdout.match(/^(?:ok {3}|FAIL )mcp: .*$/mu)?.[0]
+  }
+  playMcp()
+  assert.equal(await mcpLine(), `ok   mcp: whoami machine ${machine}, env env-laptop, contract 4, T3 off`)
+  playMcp({ verified: 'laptop' })
+  assert.equal(await mcpLine(), `FAIL mcp: whoami machine laptop, env env-laptop, contract 4, T3 off, but this machine's config says ${machine}: its writes carry laptop`)
+  for (const { refused, status } of mcpFixture.refusals) {
+    playMcp({ step: refused })
+    assert.equal(await mcpLine(), `FAIL mcp: the host refused this machine at ${refused} (POST /mcp answered ${status}); writes wait in the outbox`)
+  }
+  proxy.app = releaseApp
+  assert.equal(await mcpLine(), undefined, 'an older host has no mcp line')
+  proxy.mcp = null
 })
 
 test('a network error or a 5xx stops the flush until the next run', async () => {

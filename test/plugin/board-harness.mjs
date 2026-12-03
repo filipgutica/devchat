@@ -26,7 +26,8 @@ export const ownerRequest = async ({ on, path, method = 'GET', body }) => {
 
 export const startTailnetProxy = async (upstreamUrl) => {
   const upstream = new URL(upstreamUrl)
-  const state = { requests: [], fault: () => null, onRequest: () => {}, app: releaseApp }
+  // `mcp` plays the app's MCP server at `/mcp`: `(request, body) => {status, body}`, or null for none (404).
+  const state = { requests: [], fault: () => null, onRequest: () => {}, app: releaseApp, mcp: null }
   const forward = ({ req, res, body }) => {
     const headers = { host: boardHost, 'tailscale-user-login': boardLogin }
     for (const name of ['content-type', 'x-board-profile']) if (req.headers[name]) headers[name] = req.headers[name]
@@ -44,6 +45,10 @@ export const startTailnetProxy = async (upstreamUrl) => {
     // An answer the test makes itself, such as one the board gave before a change it then makes.
     if (fault?.answer) return fault.answer.then(({ status, body }) => res.writeHead(status, { 'content-type': 'application/json' }).end(body))
     if (req.url === '/devchat.json') return state.app ? res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(state.app)) : res.writeHead(404).end()
+    if (req.url === '/mcp') {
+      if (!state.mcp) return res.writeHead(404).end()
+      return Promise.resolve(state.mcp(req, body)).then(({ status, body: answer }) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(answer)))
+    }
     // A held request reaches the board only once the test resolves `until`.
     Promise.resolve(fault?.until).then(() => forward({ req, res, body }))
   }
@@ -52,7 +57,7 @@ export const startTailnetProxy = async (upstreamUrl) => {
     req.on('data', (chunk) => chunks.push(chunk))
     req.on('end', () => {
       const body = Buffer.concat(chunks).toString('utf8')
-      state.requests.push({ method: req.method, path: req.url, body, profile: req.headers['x-board-profile'] })
+      state.requests.push({ method: req.method, path: req.url, body, profile: req.headers['x-board-profile'], origin: req.headers.origin, accept: req.headers.accept })
       state.onRequest(req)
       answer({ req, res, body })
     })
