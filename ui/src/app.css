@@ -65,7 +65,16 @@ main:focus { outline: none; }
    text, cut short with an ellipsis like the text, so a long machine name never widens the row. The
    link stays the row's direct child, as the list row's focus ring and stretched target need; a grid
    puts the origin under it, with the mark and the metadata centred across both lines. */
-.rows > li:has(> .row-origin) { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1lh auto; gap: 0 var(--space-3); }
+/* Each line's track is its line height rounded up to a whole pixel (21px and 20px at the default
+   tokens), so a row is a whole number of pixels tall in every engine. A fractional row (47.98px)
+   made a long list's scroll extent fractional, which WebKit rounds, so its last row could not
+   scroll its final half pixel clear of a phone's pinned composer. The first declaration is the
+   fallback where round() is not supported. */
+.rows > li:has(> .row-origin) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3);
+  grid-template-rows: 1lh auto;
+  grid-template-rows: round(up, 1lh, 1px) round(up, calc(var(--text-xs) * var(--leading)), 1px);
+}
 .rows > li:has(> .row-check):has(> .row-origin) { grid-template-columns: auto minmax(0, 1fr) auto; }
 .rows > li:has(> .row-origin) > .row-check { grid-column: 1; grid-row: 1 / span 2; }
 /* The link's box covers both lines, its text on the first, so it spans the row's content box

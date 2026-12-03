@@ -2546,6 +2546,10 @@ test('Each todo and work row shows its origin on a muted second line, and the th
     ])
     // The row's link reads as the item's text alone; the origin is not part of its name.
     await expect(rows(page, 'Open work items in #devchat').first().getByRole('link')).toHaveAccessibleName('devchat: build the web UI')
+    // Each row is a whole number of pixels tall: a fractional one makes a long list's scroll extent
+    // fractional, and WebKit, which rounds it, then leaves the last row under a phone's pinned composer.
+    const heights = await rows(page, 'Open work items in #devchat').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height))
+    expect(heights.filter((height) => !Number.isInteger(height)), `row heights at ${width}px: ${heights.join(', ')}`).toEqual([])
     await open(page, host, '#/repo/example/devchat?tab=todos')
     await expect(origin('Open todos in #devchat')).toHaveText(['laptop', 'laptop · Claude Code', 'You · devchat'])
     await open(page, host, '#/global?tab=todos')
