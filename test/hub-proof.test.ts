@@ -135,8 +135,10 @@ test('After a demo run, every row reads the app, the board, and T3 as the live p
   assert.equal(four?.result, 'fail')
   assert.match(four?.actual ?? '', /^machine=desktop, mv=\(unset\), harness=claude, thread=thread-\d+, title=hub demo desktop$/)
   assert.deepEqual(by(5), [{ machine: 'studio', result: 'skip', actual: 'no open todo or work item without an origin on the board' }])
-  assert.equal(by(6)[0]?.result, 'pass', by(6)[0]?.actual)
-  assert.match(by(6)[0]?.actual ?? '', /^1 envelope\(s\) in thread-\d+; attempt key in 1 message\(s\)$/)
+  // The reply went on Send work's item, so rows 6 and 7 read the launch's own thread on desktop.
+  assert.equal(demo.reply?.root, demo.launch?.rid)
+  assert.deepEqual(by(6), [{ machine: 'desktop', result: 'pass', actual: `1 envelope(s) in ${demo.launch?.threadId}; attempt key in 1 message(s)` }])
+  assert.equal(by(7)[0]?.machine, 'desktop')
   assert.equal(by(7)[0]?.result, 'pass', by(7)[0]?.actual)
   assert.equal(by(8)[0]?.result, 'pass', by(8)[0]?.actual)
   assert.match(by(8)[0]?.actual ?? '', /^read on desktop: provider codex, project p-devchat, env env-desktop, root thread thread-\d+ \(recorded\)$/)
@@ -241,8 +243,8 @@ async function proveAfterDemo(t: TestContext, { answers = {}, before = async () 
   return { hub, demo, rows, row }
 }
 
-/** The thread the demo's answer went to, as the demo recorded it. */
-const originOf = (demo: DemoRecord) => demo.machines.find(({ name }) => name === demo.reply?.machine)?.work?.originThread
+/** The thread the demo's answer went to, as the demo recorded it: the one its Send work started. */
+const originOf = (demo: DemoRecord) => demo.launch?.threadId
 
 test('Row 8 compares the recorded launch thread with the root, and the project with T3\'s read: another thread or project fails, no project from T3 is unverified', async (t) => {
   const other = await proveAfterDemo(t, { record: (demo) => { if (demo.launch) demo.launch.threadId = 'thread-other' } })
@@ -271,10 +273,15 @@ test('Row 8 compares the recorded launch thread with the root, and the project w
 const rewriteOrigin = (edit: (messages: T3Message[]) => T3Message[]) => (port: HubT3, demo: DemoRecord) => rewriteRead(port, () => originOf(demo), (read) => ({ ...read, messages: edit(read.messages) }))
 const isEnvelope = (demo: DemoRecord) => ({ role, text }: T3Message) => role === 'user' && text.startsWith(envelopeLine(demo.reply?.rid ?? ''))
 
-test('Row 6 reads the origin thread the demo recorded, and takes only the exact attempt line', async (t) => {
-  // The root names another thread now than the one the demo saw it from.
-  const moved = await proveAfterDemo(t, { record: (demo) => { const work = demo.machines.find(({ name }) => name === 'desktop')?.work; if (work) work.originThread = 'thread-other' } })
+test('Row 6 reads the Send work thread the demo recorded, and takes only the exact attempt line', async (t) => {
+  // The root names another thread now than the one the demo saw the launch start.
+  const moved = await proveAfterDemo(t, { record: (demo) => { if (demo.launch) demo.launch.threadId = 'thread-other' } })
   assert.equal(moved.row(6).result, 'fail', moved.row(6).actual)
+
+  // A reply recorded on another root than the launch, as an older hub-demo.json has: nothing says which thread it went to.
+  const elsewhere = await proveAfterDemo(t, { record: (demo) => { if (demo.reply) demo.reply.root = 'demo-work-1' } })
+  assert.equal(elsewhere.row(6).result, 'fail', elsewhere.row(6).actual)
+  assert.equal(elsewhere.row(6).actual, 'the demo recorded no Send work thread for the reply\'s root demo-work-1')
 
   // The key alone on the last line, with no `devchat-attempt: ` before it.
   const hex = await proveAfterDemo(t, {
@@ -301,10 +308,25 @@ test('Row 7 takes an answer only 0 to under 120 s after the delivery T3 shows, a
   const { row } = await proveAfterDemo(t, { serve: answerAt(119) })
   assert.equal(row(7).result, 'pass', row(7).actual)
 
-  // T3 shows no delivery: row 7 has nothing to time the answer from.
+  // T3 shows no delivery: row 6 finds no envelope, and row 7 has nothing to time the answer from.
   const none = await proveAfterDemo(t, { t3: (port, demo) => rewriteOrigin((messages) => messages.filter((message) => !isEnvelope(demo)(message)))(port, demo) })
+  assert.equal(none.row(6).result, 'fail', none.row(6).actual)
   assert.equal(none.row(7).result, 'fail', none.row(7).actual)
   assert.match(none.row(7).actual, /no delivery in T3 to time it from/)
+
+  // The app shows no answer to the reply under the launch item.
+  const unanswered = await proveAfterDemo(t, {
+    serve: (app, demo) => ({
+      ...app, read: async (path) => {
+        const read = await app.read(path)
+        if (!path.startsWith(`/api/ui/thread?rid=${encodeURIComponent(demo.reply?.root ?? '')}`)) return read
+        const thread = read as { replies: { labels: Record<string, string> }[] }
+        return { ...thread, replies: thread.replies.filter(({ labels }) => labels.re !== demo.reply?.rid) }
+      },
+    }),
+  })
+  assert.equal(unanswered.row(7).result, 'fail', unanswered.row(7).actual)
+  assert.match(unanswered.row(7).actual, /^no reply with re=ui-/)
 })
 
 test('Row 10 fails when the router kept the todo for read mode or a missing session record, and a resolved todo from an earlier run does not fail it', async (t) => {
@@ -356,9 +378,9 @@ test('Row 8 reads T3 in the environment the demo recorded, and the root must nam
   const row = (n: number) => rows.find((one) => one.n === n)
   assert.equal(row(8)?.result, 'pass', row(8)?.actual)
   assert.equal(row(6)?.result, 'pass', row(6)?.actual)
-  for (const threadId of [demo.launch?.threadId, originOf(demo)]) {
-    assert.deepEqual(reads.filter((read) => read.threadId === threadId).map(({ environmentId }) => environmentId), ['env-desktop'], threadId ?? '')
-  }
+  // Row 6 and row 8 each read the launch's thread, both in desktop's recorded environment.
+  assert.equal(originOf(demo), demo.launch?.threadId)
+  assert.deepEqual(reads.filter((read) => read.threadId === demo.launch?.threadId).map(({ environmentId }) => environmentId), ['env-desktop', 'env-desktop'])
 })
 
 // desktop, first by name, offers no project (its T3 project has no repo), or its lookup throws, as a timeout does.
@@ -391,3 +413,4 @@ test(`Row 10 runs on the first readwrite machine with its lanes off that has a p
   assert.deepEqual(hub.fake.launched.filter(({ title }) => title.startsWith('hub proof gate')).map(({ environmentId, projectId }) => ({ environmentId, projectId })), [{ environmentId: 'env-laptop', projectId: 'p-devchat' }])
 })
 }
+

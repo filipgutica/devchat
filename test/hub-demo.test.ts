@@ -2,9 +2,23 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { demoFailed, launchModel, launchText, questionText, runDemo, todoText, workText, type DemoRecord } from '../scripts/hub-demo.ts'
+import { demoFailed, launchModel, launchText, runDemo, todoText, workText, type DemoRecord } from '../scripts/hub-demo.ts'
 import { createLog, HubFailure, readThread, type Serve } from '../scripts/hub-run.ts'
-import { recordWrites, startHub } from './hub-fixture.ts'
+import { recordWrites, startHub, type Hub } from './hub-fixture.ts'
+
+/** The recording's reply to the question the Send work thread's report ends with. */
+const reply = 'Yes, report the branch.'
+
+/** laptop's link reachable again, with its own repo, so Send work offers two machines other than the host. */
+function linkLaptop(hub: Hub) {
+  const links = [
+    { environmentId: 'env-desktop', label: 'desktop', status: 'reachable', access: 'full-access', expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+    { environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+  ] as const
+  hub.host.setLinks([...links])
+  hub.fake.setLinks([...links])
+  hub.fake.setProjects([{ projectId: 'p-annoterm', title: 'annoterm', repository: { canonicalKey: 'github.com/example/annoterm', owner: 'example', name: 'annoterm' } }], 'env-laptop')
+}
 
 test('The demo seeds each machine it can, reports the others with the reason, records, marks every item done through the UI, and archives its threads', async (t) => {
   const hub = await startHub(t)
@@ -13,8 +27,7 @@ test('The demo seeds each machine it can, reports the others with the reason, re
     t3: hub.t3, serve: hub.serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: 'chromium', seedTimeoutMs: 10_000, pollMs: 50,
     async record(plan) {
       assert.deepEqual(plan.todos, [{ machine: 'desktop', repo: 'example/devchat', text: todoText('desktop') }])
-      assert.deepEqual(plan.reply, { machine: 'desktop', repo: 'example/devchat', root: 'demo-work-1', text: questionText })
-      assert.deepEqual(plan.launch, { machine: 'desktop', repo: 'example/devchat', projectId: 'p-devchat', model: launchModel, text: launchText })
+      assert.deepEqual(plan.launch, { machine: 'desktop', repo: 'example/devchat', projectId: 'p-devchat', model: launchModel, text: launchText, reply })
       return recordWrites(hub, plan)
     },
   })
@@ -31,7 +44,8 @@ test('The demo seeds each machine it can, reports the others with the reason, re
   ])
   assert.deepEqual(desktop?.todo, { rid: 'demo-todo-1', repo: 'example/devchat', originThread: desktopThread })
   assert.deepEqual(desktop?.work, { rid: 'demo-work-1', repo: 'example/devchat', originThread: desktopThread })
-  assert.equal(demo.reply?.root, 'demo-work-1')
+  // The reply went on Send work's item, to the thread the launch started.
+  assert.deepEqual(demo.reply && { ...demo.reply, rid: '', sentAt: '' }, { machine: 'desktop', root: demo.launch?.rid, rid: '', sentAt: '', delivered: true, answered: true })
   assert.match(demo.reply?.rid ?? '', /^ui-/)
   assert.equal(demo.launch?.projectId, 'p-devchat')
   assert.ok(demo.launch?.threadId, 'the launch root names the thread the bridge started')
@@ -141,4 +155,45 @@ test('A cleanup search that fails is a problem that fails the run, and the roots
   assert.deepEqual(demo.cleanup?.problems, ['could not search the board for items that came late; resolve any "hub demo:" item left open in the UI'])
   // `pnpm demo:hub` exits 1 on it.
   assert.equal(demoFailed(demo), true)
+})
+
+test('With no machine other than the host seeded, the demo still replies: on Send work\'s item, once its report is back, to the thread the launch started', async (t) => {
+  // desktop's plugin writes nothing (read mode, P10), and the host has no project: no machine is seeded.
+  const hub = await startHub(t, { silent: ['desktop'] })
+  const log = createLog({ quiet: true })
+  const demo = await runDemo({ t3: hub.t3, serve: hub.serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: 'chromium', seedTimeoutMs: 300, pollMs: 50, record: (plan) => recordWrites(hub, plan) })
+  assert.deepEqual(demo.machines.filter(({ seeded }) => seeded), [])
+  assert.equal(demo.launch?.machine, 'desktop')
+  assert.equal(demo.reply?.machine, 'desktop')
+  assert.equal(demo.reply?.root, demo.launch?.rid)
+  assert.deepEqual([demo.reply?.delivered, demo.reply?.answered], [true, true])
+  // The reply reached the launch's own thread, and its answer came back under the launch item.
+  const { root, replies } = await readThread(hub.serve, demo.launch?.rid ?? '')
+  assert.equal(root.labels.thread, demo.launch?.threadId)
+  assert.ok(replies.some(({ labels }) => labels.re === demo.reply?.rid && labels.via === 't3'), JSON.stringify(replies.map(({ labels }) => labels)))
+  assert.deepEqual(demo.recording?.problems, [])
+})
+
+test('Send work goes to the first machine other than the host by name, or to the one --launch-machine names; an unknown machine or the host is refused before any thread starts', async (t) => {
+  const run = async (launchMachine?: string) => {
+    const hub = await startHub(t)
+    linkLaptop(hub)
+    const demo = await runDemo({
+      t3: hub.t3, serve: hub.serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log: createLog({ quiet: true }), browser: 'chromium', seedTimeoutMs: 10_000, pollMs: 50,
+      record: (plan) => recordWrites(hub, plan), ...(launchMachine === undefined ? {} : { launchMachine }),
+    })
+    return { hub, demo }
+  }
+  const first = await run()
+  assert.deepEqual([first.demo.launch?.machine, first.demo.launch?.env, first.demo.reply?.machine], ['desktop', 'env-desktop', 'desktop'])
+  const named = await run('laptop')
+  assert.deepEqual([named.demo.launch?.machine, named.demo.launch?.env, named.demo.launch?.projectId, named.demo.reply?.machine], ['laptop', 'env-laptop', 'p-annoterm', 'laptop'])
+  assert.equal(named.demo.reply?.root, named.demo.launch?.rid)
+
+  for (const [name, refusal] of [['nowhere', /--launch-machine names nowhere, not one of this run's machines \(desktop, laptop, studio\)/], ['studio', /--launch-machine names studio, the host: Send work goes to another machine/]] as const) {
+    const hub = await startHub(t)
+    await assert.rejects(runDemo({ t3: hub.t3, serve: hub.serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log: createLog({ quiet: true }), browser: null, seedTimeoutMs: 300, pollMs: 50, launchMachine: name }),
+      (error: unknown) => error instanceof HubFailure && refusal.test(error.message))
+    assert.deepEqual(hub.fake.launched, [], name)
+  }
 })

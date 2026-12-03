@@ -1,13 +1,13 @@
 // `pnpm demo:hub [--machines a,b] [--machine <name>=<env>]... [--model <instance/model>] [--out <dir>]
-//   [--browser chromium|webkit] [--url https://<host>:<port>] [--t3-origin http://127.0.0.1:<port>]
-//   [--no-record] [--seed-timeout <s>]`
+//   [--launch-machine <name>] [--browser chromium|webkit] [--url https://<host>:<port>]
+//   [--t3-origin http://127.0.0.1:<port>] [--no-record] [--seed-timeout <s>]`
 //
 // The hub demo (hub plan §5.1, §5.2). On the host, as the user who runs T3 Code: it mints a T3 token for
 // the run, starts one Claude thread per machine that makes a todo, a work item, and an open question
 // through the machine's own devchat plugin, waits until the board shows them, records the devchat UI
-// in a phone-size browser (reply, Send work), marks every item it made done, archives its threads,
-// revokes the token, and writes `hub-demo.json` for `pnpm proof:hub`. Nothing it prints or writes
-// holds a code or a token.
+// in a phone-size browser (Todos, Send work, and a reply on Send work's item), marks every item it
+// made done, archives its threads, revokes the token, and writes `hub-demo.json` for `pnpm proof:hub`.
+// Nothing it prints or writes holds a code or a token.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -20,9 +20,11 @@ import {
 import type { RecordPlan, RecordResult } from './hub-record.ts'
 
 export const defaultModel = 'claudeAgent/claude-opus-5-5'
-/** Send work's model and task in the recording (§5.2 step 4). */
+/** Send work's model and task in the recording. The task ends with a question, which the recording answers. */
 export const launchModel = 'codex/gpt-6.2-sol'
-export const launchText = 'Reply with your thread ID and this repo\'s HEAD commit.'
+export const launchText = 'Report this repo\'s HEAD commit, then ask me whether to also report the branch.'
+/** The recording's reply on Send work's item, once the thread's report is back. */
+export const replyText = 'Yes, report the branch.'
 export const questionText = 'A or B? I recommend B.'
 export const todoText = (machine: string) => `hub demo: todo from ${machine}`
 export const workText = (machine: string) => `hub demo: work from ${machine}`
@@ -65,9 +67,9 @@ export type DemoRecord = {
   model: string
   browser: 'chromium' | 'webkit' | null
   machines: DemoMachine[]
-  /** The answer the recording sent to a question (§5.2 step 3). */
+  /** The recording's reply on Send work's item (`root`, the launch's rid), to the thread the launch started. */
   reply?: { machine: string; root: string; rid: string; sentAt: string; delivered: boolean; answered: boolean }
-  /** Send work (§5.2 step 4): the picks, the root's rid, and the T3 thread the bridge started. */
+  /** Send work: the picks, the root's rid, and the T3 thread the bridge started. */
   launch?: { machine: string; env: string | null; repo: string; projectId: string; model: string; text: string; rid: string; threadId: string | null; sentAt: string; started: boolean; reported: boolean }
   recording?: { video: string | null; problems: string[] }
   cleanup?: { done: string[]; archived: string[]; problems: string[] }
@@ -86,6 +88,8 @@ export type DemoOptions = {
   browser: 'chromium' | 'webkit' | null
   /** The recording; none with `--no-record`. */
   record?: (plan: Omit<RecordPlan, 'url' | 'out' | 'browser' | 'log'>) => Promise<RecordResult>
+  /** The machine Send work goes to (`--launch-machine`); by default the first other than the host, by name, with a project Send work offers. */
+  launchMachine?: string
   seedTimeoutMs: number
   pollMs?: number
 }
@@ -95,7 +99,11 @@ export type DemoOptions = {
  * refuses, or whose items do not reach the board in time is not seeded, with the reason, and the run
  * goes on (P10). `hub-demo.json` is written after each phase, so a stopped run still names its threads.
  */
-export async function runDemo({ t3, serve, machines, model, out, log, browser, record, seedTimeoutMs, pollMs }: DemoOptions) {
+export async function runDemo({ t3, serve, machines, model, out, log, browser, record, launchMachine, seedTimeoutMs, pollMs }: DemoOptions) {
+  // Refused before anything starts.
+  const named = launchMachine === undefined ? undefined : machines.find(({ name }) => name === launchMachine)
+  if (launchMachine !== undefined && !named) throw new HubFailure(`--launch-machine names ${launchMachine}, not one of this run's machines (${machines.map(({ name }) => name).join(', ')})`)
+  if (named && named.env === undefined) throw new HubFailure(`--launch-machine names ${launchMachine}, the host: Send work goes to another machine`)
   const started = new Date()
   const demo: DemoRecord = { version: 1, startedAt: started.toISOString(), url: serve.url, model, browser, machines: [] }
   const save = () => writeFileSync(join(out, 'hub-demo.json'), `${JSON.stringify(demo, null, 2)}\n`)
@@ -164,25 +172,21 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
     log.step(`seeded: ${seeded.map(({ name }) => name).join(', ') || 'none'}; not seeded: ${demo.machines.filter(({ seeded: done }) => !done).map(({ name, reason }) => `${name} (${reason})`).join('; ') || 'none'}`)
     save()
 
-    // Record: the reply goes to a seeded machine other than the host; Send work to a machine other
-    // than the host with a project, another than the reply's when there is one.
+    // Record: Send work to a machine other than the host with a project Send work offers (`machines`
+    // come sorted by name), then the reply on its item, which needs no write from that machine.
     if (record) {
-      const replyTo = seeded.find(({ host, work }) => !host && work)
-      const launchTo = [...offered.keys()].map((name) => byName.get(name)).filter((machine) => machine && machine.env !== undefined)
-        .sort((a, b) => Number(a?.name === replyTo?.name) - Number(b?.name === replyTo?.name))[0]
+      const launchTo = machines.find(({ name, env }) => env !== undefined && (launchMachine === undefined || name === launchMachine) && offered.get(name)?.[0])
       const launchProject = launchTo && offered.get(launchTo.name)?.[0]
-      if (!replyTo) log.step('record: no seeded machine other than the host, so the recording answers no question')
-      if (!launchProject) log.step('record: no machine other than the host has a project Send work offers, so the recording sends no work')
+      if (!launchProject) log.step(`record: ${launchMachine ?? 'no machine other than the host'} has no project Send work offers, so the recording sends no work and no reply`)
       // A recording that fails, such as a browser that does not start, still leaves the cleanup to run.
       const recorded = await record({
         todos: seeded.flatMap(({ name, todo }) => (todo ? [{ machine: name, repo: todo.repo, text: todoText(name) }] : [])),
-        reply: replyTo?.work && { machine: replyTo.name, repo: replyTo.work.repo, root: replyTo.work.rid, text: questionText },
-        launch: launchTo && launchProject && { machine: launchTo.name, repo: launchProject.repo, projectId: launchProject.projectId, model: launchModel, text: launchText },
+        launch: launchTo && launchProject && { machine: launchTo.name, repo: launchProject.repo, projectId: launchProject.projectId, model: launchModel, text: launchText, reply: replyText },
       }).catch((error: unknown): RecordResult => ({ video: null, problems: [`the recording failed: ${error instanceof Error ? error.message.split('\n')[0] : 'failed'}`] }))
       // The writes' IDs are kept, and saved, before any log line: a step log that throws must not lose them.
       demo.recording = { video: recorded.video, problems: recorded.problems }
-      if (recorded.reply && replyTo?.work) demo.reply = { machine: replyTo.name, root: replyTo.work.rid, ...recorded.reply }
       if (recorded.launch && launchTo && launchProject) {
+        if (recorded.reply) demo.reply = { machine: launchTo.name, root: recorded.launch.rid, ...recorded.reply }
         const root = await readThread(serve, recorded.launch.rid).then(({ root: view }) => view, () => null)
         demo.launch = {
           machine: launchTo.name, env: launchTo.env ?? null, repo: launchProject.repo, projectId: launchProject.projectId, model: launchModel, text: launchText,
@@ -243,6 +247,7 @@ async function main() {
     't3-origin': { type: 'string' },
     'no-record': { type: 'boolean', default: false },
     'seed-timeout': { type: 'string', default: '300' },
+    'launch-machine': { type: 'string' },
   } })
   if (values.browser !== 'chromium' && values.browser !== 'webkit') throw new HubFailure('--browser takes chromium or webkit')
   const browser = values.browser
@@ -268,7 +273,7 @@ async function main() {
     }
     const demo = await runDemo({
       t3: token.t3, serve, machines, model: values.model, out, log, browser: record ? browser : null, seedTimeoutMs: Number(values['seed-timeout']) * 1000,
-      ...(record ? { record } : {}),
+      ...(record ? { record } : {}), ...(values['launch-machine'] === undefined ? {} : { launchMachine: values['launch-machine'] }),
     })
     if (demoFailed(demo)) process.exitCode = 1
     log.step(`wrote ${join(out, 'hub-demo.json')}${demo.recording?.video ? ` and ${demo.recording.video}` : ''}`)

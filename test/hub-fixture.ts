@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
-import { launchModel, launchText, questionText, todoText, workText } from '../scripts/hub-demo.ts'
+import { questionText, todoText, workText } from '../scripts/hub-demo.ts'
 import type { RecordPlan, RecordResult } from '../scripts/hub-record.ts'
 import { createServe, hubMachines, readThread, uiWriteRid, type HubT3 } from '../scripts/hub-run.ts'
 import { startUiHost } from '../scripts/ui-host.ts'
@@ -74,36 +74,42 @@ export async function startHub(t: TestContext, { silent = [], todoOnly = [], ans
 export type Hub = Awaited<ReturnType<typeof startHub>>
 
 /**
- * The recording's writes, as the page makes them through the UI route: the answer "Use B." to the
- * question, then Send work. Then, as the host's app and the threads would: the bridge delivers the
- * answer and starts the launch, each thread answers its turn, and the app mirrors both answers.
+ * The recording's writes, as the page makes them through the UI route: Send work, then, once the
+ * thread's report (which ends with its question) is mirrored back, the user's reply on that item.
+ * Between them, as the host's app and the thread would: the bridge starts the launch and delivers the
+ * reply to the same thread, the thread's agent answers each turn, and the app mirrors both answers.
  */
 export async function recordWrites(hub: Hub, plan: Omit<RecordPlan, 'url' | 'out' | 'browser' | 'log'>): Promise<RecordResult> {
-  assert.ok(plan.reply && plan.launch)
-  const ask = (await readThread(hub.serve, plan.reply.root)).replies.find(({ labels }) => labels.kind === 'ask')
-  const sentAt = new Date().toISOString()
-  const answer = await hub.serve.write({ kind: 'answer', rid: uiWriteRid(), root: plan.reply.root, re: ask?.labels.rid ?? '', text: 'Use B.' })
-  assert.equal(answer.status, 201)
-  const launch = await hub.serve.write({ kind: 'launch', rid: uiWriteRid(), machine: plan.launch.machine, project: plan.launch.projectId, model: launchModel, text: launchText })
+  assert.ok(plan.launch)
+  const rid = (body: unknown) => (typeof body === 'object' && body !== null && 'rid' in body && typeof body.rid === 'string' ? body.rid : '')
+  const launchSentAt = new Date().toISOString()
+  const launch = await hub.serve.write({ kind: 'launch', rid: uiWriteRid(), machine: plan.launch.machine, project: plan.launch.projectId, model: plan.launch.model, text: plan.launch.text })
   assert.equal(launch.status, 201)
   await hub.host.pass()
-  const rid = (body: unknown) => (typeof body === 'object' && body !== null && 'rid' in body && typeof body.rid === 'string' ? body.rid : '')
-  const [replyRid, launchRid] = [rid(answer.json), rid(launch.json)]
-  // Each thread's agent answers the turn the devchat message started.
-  const origin = (await readThread(hub.serve, plan.reply.root)).root.labels.thread ?? ''
-  const envelope = hub.fake.messages(origin).find(({ text }) => text.startsWith(envelopeLine(replyRid)))
+  const launchRid = rid(launch.json)
   const launched = (await readThread(hub.serve, launchRid)).root.labels.thread ?? ''
-  const first = hub.fake.messages(launched)[0]
-  for (const [threadId, runId, text] of [[origin, envelope?.runId, 'Going with B.'], [launched, first?.runId, 'Thread ID and HEAD abc1234.']] as const) {
-    assert.ok(runId, `a run in ${threadId}`)
-    hub.fake.post(threadId, 'assistant', text, { runId })
-    hub.fake.setRun(runId, 'completed')
-  }
+  await answerTurn(hub, launched, hub.fake.messages(launched)[0]?.runId, 'HEAD is abc1234. Shall I also report the branch?')
+  // The reply goes only once the launch item reads Answered: the report is on the board.
+  assert.ok((await readThread(hub.serve, launchRid)).replies.some(({ labels }) => labels.via === 't3'), 'the report is mirrored before the reply')
+  const replySentAt = new Date().toISOString()
+  const reply = await hub.serve.write({ kind: 'answer', rid: uiWriteRid(), root: launchRid, text: plan.launch.reply })
+  assert.equal(reply.status, 201)
   await hub.host.pass()
-  await hub.host.pass()
+  const replyRid = rid(reply.json)
+  const envelope = hub.fake.messages(launched).find(({ text }) => text.startsWith(envelopeLine(replyRid)))
+  await answerTurn(hub, launched, envelope?.runId, 'The branch is main.')
   return {
     video: join(hub.out, 'hub-demo.webm'), problems: [],
-    reply: { rid: replyRid, sentAt, delivered: true, answered: true },
-    launch: { rid: launchRid, sentAt, started: true, reported: true },
+    launch: { rid: launchRid, sentAt: launchSentAt, started: true, reported: true },
+    reply: { rid: replyRid, sentAt: replySentAt, delivered: true, answered: true },
   }
+}
+
+/** The thread's agent answers the turn `runId` is, its run ends, and the app mirrors the answer. */
+async function answerTurn(hub: Hub, threadId: string, runId: string | undefined, text: string) {
+  assert.ok(runId, `a run in ${threadId}`)
+  hub.fake.post(threadId, 'assistant', text, { runId })
+  hub.fake.setRun(runId, 'completed')
+  await hub.host.pass()
+  await hub.host.pass()
 }

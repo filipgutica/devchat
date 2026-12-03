@@ -1,6 +1,7 @@
-// The recording of `pnpm demo:hub` (hub plan §5.2): the real devchat UI through `tailscale serve`, in a
-// phone-size page (390×844, touch, a phone's user agent) with video. Chromium by default: WebKit needs
-// system libraries that only sudo installs on this host, so `--browser webkit` is for a host that has them.
+// The recording of `pnpm demo:hub` (hub plan §5.2, with the reply on Send work's item): the real devchat
+// UI through `tailscale serve`, in a phone-size page (390×844, touch, a phone's user agent) with video:
+// Todos, Send work, then a reply on its item. Chromium by default: WebKit needs system libraries that
+// only sudo installs on this host, so `--browser webkit` is for a host that has them.
 import { renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium, devices, webkit, type Locator, type Page, type Response } from '@playwright/test'
@@ -14,10 +15,11 @@ export type RecordPlan = {
   log: Log
   /** Each seeded machine's todo, to show its origin line in Todos. */
   todos: readonly { machine: string; repo: string; text: string }[]
-  /** The question to answer: from a machine other than the host. */
-  reply?: { machine: string; repo: string; root: string; text: string } | undefined
-  /** Send work: to a machine other than the host, in one of its repos, picked by its T3 project. */
-  launch?: { machine: string; repo: string; projectId: string; model: string; text: string } | undefined
+  /**
+   * Send work: to a machine other than the host, in one of its repos, picked by its T3 project. Once
+   * the thread's report is back, `reply` answers the question it ends with, on the same item.
+   */
+  launch?: { machine: string; repo: string; projectId: string; model: string; text: string; reply: string } | undefined
   /** How long each wait on the host may take, in ms. */
   waits?: { delivered?: number; answered?: number; started?: number; reported?: number }
 }
@@ -53,7 +55,7 @@ async function writeRid(page: Page, act: () => Promise<void>) {
   return body.rid
 }
 
-export async function recordDemo({ url, out, browser, log, todos, reply, launch, waits = {} }: RecordPlan): Promise<RecordResult> {
+export async function recordDemo({ url, out, browser, log, todos, launch, waits = {} }: RecordPlan): Promise<RecordResult> {
   const result: RecordResult = { video: null, problems: [] }
   // Its own handlers off: a Ctrl+C reaches the run's handler, which revokes the token first.
   const launched = await (browser === 'webkit' ? webkit : chromium).launch({ handleSIGINT: false, handleSIGTERM: false })
@@ -91,31 +93,8 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
       if (await old.count() > 0) await old.first().scrollIntoViewIfNeeded()
       await page.waitForTimeout(2500)
     })
-    if (reply) {
-      await step(`2–3. Needs you: answer ${reply.machine}'s question`, async () => {
-        await go('#/needs-you')
-        const card = page.locator('li', { hasText: reply.text }).filter({ hasText: reply.machine }).first()
-        await card.waitFor({ timeout: 20_000 })
-        await page.waitForTimeout(2500)
-        await card.getByRole('link', { name: /^Reply/ }).click()
-        const box = page.getByRole('textbox', { name: /^(Answer|Reply)/ }).first()
-        await box.fill('Use B.')
-        const sentAt = new Date().toISOString()
-        const rid = await writeRid(page, () => box.press('Enter'))
-        // Kept at once: the demo resolves and the proof reads it even if a wait below fails.
-        result.reply = { rid, sentAt, delivered: false, answered: false }
-        const line = () => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use B.' }).locator('.delivery')
-        const delivered = await untilText(page, line, /^Delivered|^Answered/, waits.delivered ?? 3 * minute)
-        log.step(`record: reply ${rid} ${delivered ? `reads ${(await line().first().textContent())?.trim()}` : 'was not delivered in time'}`)
-        const answered = delivered && await untilText(page, line, /^Answered/, waits.answered ?? 5 * minute)
-        if (answered) await page.getByRole('list', { name: 'Replies' }).locator('li.msg').last().scrollIntoViewIfNeeded()
-        await page.waitForTimeout(3000)
-        result.reply = { rid, sentAt, delivered, answered }
-        if (!answered) throw new Error(delivered ? 'the thread did not answer in time' : 'the reply was not delivered in time')
-      })
-    }
     if (launch) {
-      await step(`4. Send work to ${launch.machine}`, async () => {
+      await step(`2. Send work to ${launch.machine}`, async () => {
         await go(`#/repo/${launch.repo}?tab=messages`)
         // The phone's bottom bar, where a phone opens Send work; Messages' foot has a second button.
         const open = page.getByRole('navigation', { name: 'Switch view' }).getByRole('button', { name: 'Send work' })
@@ -137,11 +116,32 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
         // The root reads as written by its origin: machine, harness, and thread.
         const origin = await root().locator('.author').first().textContent().catch(() => null)
         log.step(`record: launch ${rid} ${started ? 'started' : 'did not start in time'}; origin: ${origin?.trim() ?? 'none'}`)
-        const reported = started && await untilText(page, () => page.getByRole('list', { name: 'Replies' }).locator('li.msg'), /\S/, waits.reported ?? 10 * minute)
+        // Answered: the thread's report, which ends with its question, is mirrored back under the item.
+        const reported = started && await untilText(page, () => root().locator('.delivery'), /^Answered/, waits.reported ?? 10 * minute)
         if (reported) await page.getByRole('list', { name: 'Replies' }).locator('li.msg').last().scrollIntoViewIfNeeded()
         await page.waitForTimeout(3000)
         result.launch = { rid, sentAt, started, reported }
         if (!reported) throw new Error(started ? 'the thread did not report back in time' : 'the thread did not start in time')
+      })
+    }
+    if (launch && result.launch?.reported) {
+      await step(`3. Reply on ${launch.machine}'s report`, async () => {
+        // The launch's item is still open: the reply goes to the thread Send work started.
+        const box = page.getByRole('textbox', { name: /^(Answer|Reply)/ }).first()
+        await box.fill(launch.reply)
+        const sentAt = new Date().toISOString()
+        const rid = await writeRid(page, () => box.press('Enter'))
+        // Kept at once: the demo resolves and the proof reads it even if a wait below fails.
+        result.reply = { rid, sentAt, delivered: false, answered: false }
+        const line = () => page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: launch.reply }).locator('.delivery')
+        // `Delivered to <title> on <machine>`; once the thread's turn is watched, `Delivered · …` or `Answered`.
+        const delivered = await untilText(page, line, /^Delivered|^Answered/, waits.delivered ?? 3 * minute)
+        log.step(`record: reply ${rid} ${delivered ? `reads ${(await line().first().textContent())?.trim()}` : 'was not delivered in time'}`)
+        const answered = delivered && await untilText(page, line, /^Answered/, waits.answered ?? 5 * minute)
+        if (answered) await page.getByRole('list', { name: 'Replies' }).locator('li.msg').last().scrollIntoViewIfNeeded()
+        await page.waitForTimeout(3000)
+        result.reply = { rid, sentAt, delivered, answered }
+        if (!answered) throw new Error(delivered ? 'the thread did not answer in time' : 'the reply was not delivered in time')
       })
     }
   } catch (error) {

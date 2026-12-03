@@ -348,9 +348,9 @@ async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: 
     add({ ...five, actual: failed(error), result: 'fail' })
   }
 
-  // 6, 7. The reply landed once in its origin thread, and the thread's answer came back.
+  // 6, 7. The reply on Send work's item landed once in the thread the launch started, and the thread's answer came back.
   const reply = demo?.reply
-  const six = { n: 6, check: 'Reply landed in the same thread', how: 'T3 t3_thread_read {environmentId, threadId} of the origin thread the demo recorded', expected: `one user message whose first line is ${envelopeLine(reply?.rid ?? 'ui-x')}; its attempt key once`, machine: reply?.machine ?? 'none' }
+  const six = { n: 6, check: 'Reply landed in the same thread', how: 'T3 t3_thread_read {environmentId, threadId} of the Send work thread the demo recorded', expected: `one user message whose first line is ${envelopeLine(reply?.rid ?? 'ui-x')}; its attempt key once`, machine: reply?.machine ?? 'none' }
   const seven = { n: 7, check: 'Answer came back', how: `GET /api/ui/thread?rid=${reply?.root ?? '<root>'}`, expected: `a reply with re=${reply?.rid ?? '<rid>'}, not by user, 0 to under 120 s after the delivery T3 shows`, machine: reply?.machine ?? 'none' }
   if (!reply) {
     add({ ...six, actual: demo ? 'the demo sent no reply' : noDemo, result: 'skip' })
@@ -359,12 +359,12 @@ async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: 
     /** The delivery T3 shows, when it shows exactly one: row 7 times the answer from it, and from nothing else. */
     let deliveredAt: string | null = null
     try {
-      // The thread the demo saw the root come from, not whatever the root names now.
-      const replied = demo?.machines.find(({ name }) => name === reply.machine)
-      const origin = replied?.work?.originThread
-      if (!origin) throw new HubFailure(`the demo recorded no origin thread for ${reply.root}`)
+      // The thread the demo saw the launch start, in its recorded environment, not whatever the root names now.
+      const launched = demo?.launch
+      const origin = launched?.rid === reply.root ? launched.threadId : null
+      if (!origin) throw new HubFailure(`the demo recorded no Send work thread for the reply's root ${reply.root}`)
       const { root } = await readThread(serve, reply.root)
-      const { messages } = await t3.read({ threadId: origin, limit: 100, ...on(replied?.env) })
+      const { messages } = await t3.read({ threadId: origin, limit: 100, ...on(launched?.env) })
       const envelopes = messages.filter(({ role, text }) => role === 'user' && text.split('\n', 1)[0] === envelopeLine(reply.rid))
       // The envelope's last line, exactly as the bridge writes it: `devchat-attempt: <32 hex>`.
       const last = envelopes[0]?.text.split('\n').at(-1) ?? ''
