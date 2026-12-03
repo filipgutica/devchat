@@ -31,6 +31,8 @@ type HostOptions = {
   beforeThreadRead?: () => Promise<void>
   /** Posts per channel one deliveries read scans past the cursor. */
   scanLimit?: number
+  /** Runs before each label change the bridge makes; one that throws fails the change, as a Board outage would. */
+  beforeLabel?: (change: Parameters<MemoryHandle['label']>[1]) => void
   /** Runs after each label change the bridge makes, as a crash right after it would. */
   afterLabel?: (change: Parameters<MemoryHandle['label']>[1]) => void
   /** The host's local `HH:MM` from which the morning summary is due; none without it. */
@@ -48,7 +50,7 @@ type HostOptions = {
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false }: HostOptions = {}) {
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, beforeLabel, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -76,6 +78,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     return handle.thread(...args)
   }
   const label: typeof handle.label = async (id, change) => {
+    beforeLabel?.(change)
     const labelled = await handle.label(id, change)
     afterLabel?.(change)
     return labelled
@@ -2281,4 +2284,27 @@ test('A launch whose answer named no run, after a lost answer and Send again, is
   for (let n = 0; n < 3; n += 1) await turn(host)
   const root = await host.posted(ui(1))
   assert.deepEqual((await host.handle.thread(root.id)).replies.filter(({ labels }) => labels.via === 't3').map(({ text }) => text), ['Done.'])
+})
+
+test('A launch T3 started whose root labels Board failed to set gets them on the next run, from the saved answer: never uncertain, never launched again', async (t) => {
+  let boardDown = false
+  const host = await startOriginHost(t, {
+    coordinator: false, mirror: true,
+    beforeLabel: (change) => {
+      if (boardDown && change.set?.thread !== undefined) throw new Error('Board did not answer')
+    },
+  })
+  await launchRoot(host, 1)
+  boardDown = true
+  await assert.rejects(host.bridge().run())
+  assert.equal((await host.posted(ui(1))).labels.thread, undefined)
+  assert.notEqual((await host.bridge().deliveries([ui(1)]))[ui(1)], 'uncertain')
+  boardDown = false
+  await host.bridge().run()
+  const threadId = host.fake.launched[0]?.threadId
+  assert.ok(threadId)
+  assert.equal(host.fake.calls.launch, 1)
+  const { thread, title, fwd } = (await host.posted(ui(1))).labels
+  assert.deepEqual({ thread, title, fwd }, { thread: threadId, title: 'Fix the flaky push test', fwd: threadId })
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
 })

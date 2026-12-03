@@ -82,6 +82,11 @@ const bridgeStateSchema = z.object({
     resends: z.number().int().nonnegative().default(0),
     /** T3 refused the last resend, while an earlier try is unresolved or the request stays queued. */
     refused: z.literal(true).optional(),
+    /**
+     * A launch T3 answered: the thread it started and the try it took, saved before the root's
+     * labels, so a run that failed to set them sets them from this, with no second launch.
+     */
+    started: z.object({ threadId: z.string(), runId: z.string().optional(), status: z.string().optional(), accepted: trySchema }).optional(),
   })),
   /** Each Stop trying request's rid, bound to the delivery it gave up. */
   stops: z.record(z.string(), z.string()).default({}),
@@ -622,14 +627,17 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     // Without a run, a send's watch looks for the try T3 showed; a launch's for each of its tries,
     // since T3 answers a retry with the thread an earlier try may have started (`clientRequestId`).
     const mark = async (taken: Taken) => {
-      const { accepted, runId, status } = taken
+      const { accepted, runId, status, threadId } = taken
+      const attempt = state.attempts[id]
+      const started = !target && attempt !== undefined && threadId !== undefined
+      if (started) attempt.started = { ...taken, threadId }
       if (watch) {
-        const keys = target ? [accepted.key] : (state.attempts[id]?.tries ?? [accepted]).map(({ key }) => key)
+        const keys = target ? [accepted.key] : (attempt?.tries ?? [accepted]).map(({ key }) => key)
         state.watches[id] = {
           ...watch(taken), sentAt: accepted.at, ...(runId ? { runId } : { keys }), state: status === 'queued' ? 'busy' : 'watching',
         }
-        await save()
       }
+      if (started || watch) await save()
       await setTaken(taken)
       delete state.attempts[id]
       await save()
@@ -655,6 +663,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     }
 
     const attempt = state.attempts[id]
+    // A launch T3 answered whose root a run did not label: only Board is left to write, so whether
+    // T3 reaches the machine now does not matter.
+    if (attempt?.started) return mark(attempt.started)
     // A root's own thread on a machine T3 cannot reach now: nothing is sent or read there this run.
     // A delivery the bridge already tried stays as it stands; a new one waits, and says why. Its
     // earlier tries go unchecked, so a queued Send again reads `checking`, which Stop trying ends.
