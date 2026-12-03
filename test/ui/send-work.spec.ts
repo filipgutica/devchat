@@ -234,6 +234,26 @@ test('Opened from a channel whose repo no online machine lists, Send work says s
   await expect(sheet.getByRole('radio', { checked: true, name: /desktop|studio/ })).toHaveCount(0)
 })
 
+test('Opened from a channel while one machine\'s repo list fails to load, Send work says the search is incomplete, and Try again finds the repo', async ({ page, host }) => {
+  await host.seed()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  // desktop, the one machine that lists example/annoterm, does not answer the first time.
+  let failures = 1
+  await page.route('**/api/ui/send-work/projects?machine=desktop', (route) => failures-- > 0
+    ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ refused: 't3' }) })
+    : route.continue())
+  await open(page, host, '#/repo/example/annoterm')
+  await page.getByRole('complementary', { name: 'devchat' }).getByRole('button', { name: 'Send work' }).click()
+  const sheet = sheetOf(page)
+  const repo = sheet.getByRole('combobox', { name: 'Repo' })
+  await expect(repo).toHaveAccessibleDescription('Couldn\'t check every machine for example/annoterm. Try again, or pick a machine. Try again')
+  await expect(sheet.getByRole('alert')).toContainText('Couldn\'t check every machine')
+  await expect(sheet.getByRole('radio', { checked: true, name: /desktop|studio/ })).toHaveCount(0)
+  await sheet.getByRole('button', { name: 'Try again' }).click()
+  await expect(sheet.getByRole('radio', { name: /desktop/ })).toBeChecked()
+  await expect(repo.locator('option:checked')).toHaveText('example/annoterm')
+})
+
 test.describe('with no coordinator', () => {
   test.use({ hostOptions: {} })
 
