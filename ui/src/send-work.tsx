@@ -84,6 +84,8 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
   const [model, setModel] = useState<string | null>(pendingBody?.model ?? null)
   /** The fields the last Start found missing; shown until they are filled. */
   const [missing, setMissing] = useState<{ machine?: boolean; text?: boolean }>({})
+  /** Counts the machine picks, so only the latest pick's repo read is shown. */
+  const projectsRequest = useRef(0)
   const machineGroup = useRef<HTMLFieldSetElement>(null)
   const textField = useRef<HTMLTextAreaElement>(null)
   const busy = status.status === 'busy'
@@ -120,10 +122,13 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
   }, [offerShown])
 
   async function pickMachine(name: string) {
+    const request = ++projectsRequest.current
     setMachine(name)
     setMissing((current) => ({ ...current, machine: false }))
     setProjects(undefined)
     const read = await readLaunchProjects(name)
+    // A machine picked since then has its own read: this answer, and its repo, no longer apply.
+    if (request !== projectsRequest.current) return
     setProjects({ machine: name, read })
     if (!read.ok) return setProjectId(null)
     // The repo asked for, the one already picked, or else the first: a select always holds a choice.

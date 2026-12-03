@@ -93,6 +93,29 @@ test('Send work says what is missing, explains a machine with no repo, and start
   expect(host.t3?.launched.slice(before)).toEqual([expect.objectContaining({ projectId: 'p-devchat', title: 'Tidy the notes.' })])
 })
 
+test('Send work shows the repos of the machine picked last, even when an earlier machine\'s answer comes later', async ({ page, host }) => {
+  await host.seed()
+  let release = () => {}
+  const released = new Promise<void>((resolve) => { release = resolve })
+  await page.route((url) => url.pathname.endsWith('/api/ui/send-work/projects') && url.searchParams.get('machine') === 'desktop', async (route) => {
+    await released
+    await route.continue()
+  }, { times: 1 })
+  await open(page, host, messages)
+  await page.getByRole('button', { name: 'Send work' }).click()
+  const sheet = sheetOf(page)
+  const repo = sheet.getByRole('combobox', { name: 'Repo' })
+  await sheet.getByRole('radio', { name: /desktop/ }).check()
+  await sheet.getByRole('radio', { name: /studio/ }).check()
+  await expect(repo).toHaveAccessibleDescription(/^studio has no repo devchat can use/)
+  const desktopAnswered = page.waitForResponse((response) => new URL(response.url()).searchParams.get('machine') === 'desktop')
+  release()
+  await desktopAnswered
+  await expect(sheet.getByRole('radio', { name: /studio/ })).toBeChecked()
+  await expect(repo).toBeDisabled()
+  await expect(repo).toHaveAccessibleDescription(/^studio has no repo devchat can use/)
+})
+
 test('Start uncertain warns that sending again may start a second thread; Send again starts none when T3 already did', async ({ page, host }) => {
   await host.seed()
   await open(page, host, '#/repo/example/devchat?tab=work&thread=ui-00000000-0000-4000-8000-000000000032')
