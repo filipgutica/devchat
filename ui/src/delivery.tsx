@@ -23,8 +23,20 @@ export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', states: {
 export const isUserMessage = (message: Message) => message.labels.by === 'user'
   && (message.re === null ? message.channel === 'msg' : message.labels.kind === 'answer' && (message.channel === 'msg' || message.channel === 'work'))
 
+/** The states only a delivery to the root's own thread has: not sent while its machine can't be reached, and after T3 took it. */
+type OriginState = 'offline' | 'link-expired' | WatchState
+/** Where a delivery T3 took to the root's own thread stands while the bridge watches for its answer (hub plan §3.5). */
+type WatchState = 'busy' | 'answered' | 'ended' | 'no-answer'
+const watchText: Record<WatchState, string> = {
+  busy: 'Delivered · waiting for the thread\'s turn',
+  answered: 'Answered',
+  ended: 'Delivered · the thread\'s turn ended without an answer',
+  'no-answer': 'Delivered · no answer yet',
+}
+const isWatchState = (state: DeliveryState | undefined): state is WatchState => state !== undefined && Object.hasOwn(watchText, state)
+
 /** The line each delivery state reads, but `waiting` and the states only an origin delivery has, which read by where it goes. */
-const stateText: Record<Exclude<DeliveryState, 'waiting' | 'offline' | 'link-expired'>, string> = {
+const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string> = {
   confirming: 'Waiting for T3 to confirm',
   uncertain: 'Delivery uncertain',
   sending: 'Sending again',
@@ -68,15 +80,21 @@ const originText = ({ name, machine }: { name: string; machine: string }) => ({
  * happened to it. An answer under a root with its own thread (`originTarget` of `root`, the
  * message's root) names that thread and its machine instead of the coordinator: `fwd` equal to the
  * root's thread reads Delivered, and an older answer that went to the coordinator still reads so.
- * Null for a post the bridge never forwards. Never "seen".
+ * Once delivered there, the bridge's watch of its turn can say more: waiting for the thread's turn,
+ * answered, the turn ended without an answer, or no answer yet (`watchText`). Null for a post the
+ * bridge never forwards. Never "seen".
  */
 export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 't3' | 'states'>, root: Message = message, now = Date.now()) {
   if (!isUserMessage(message)) return null
   const target = originTarget(root)
   const origin = target && originText(target)
-  if (message.labels.fwd) return origin && message.labels.fwd === target.thread ? origin.sent : 'Sent to the coordinator'
   const state = message.labels.rid === undefined ? undefined : states[message.labels.rid]
+  if (message.labels.fwd) {
+    if (!origin || message.labels.fwd !== target.thread) return 'Sent to the coordinator'
+    return isWatchState(state) ? watchText[state] : origin.sent
+  }
   if (state === 'offline' || state === 'link-expired') return origin ? origin[state] : null
+  if (isWatchState(state)) return null
   if (state && state !== 'waiting') return stateText[state]
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs
   if (origin && state) return late ? origin.late : origin.waiting

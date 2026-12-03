@@ -1,13 +1,13 @@
 import { board, type Board, type MessageView } from '@vercel/board'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, type DeliveryState } from '../shared/delivery.ts'
-import { boardMarker, channels, parseDeliveryId } from '../shared/layout.ts'
+import { boardMarker, boardTextLimit, channels, isStorable, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
-import { T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
-import { channelPages, findOwn, readWholeThread, setLabelsUnlessDeleted, withDigest } from './writer.ts'
+import { T3Error, type T3Link, type T3Message, type T3Port, type T3Run, type T3Status } from './t3-port.ts'
+import { channelPages, findOwn, isAllowlisted, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
 
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
 const messageChannels = [channels.work, channels.msg] as const
@@ -15,6 +15,31 @@ const messageChannels = [channels.work, channels.msg] as const
 /** One send of a delivery: the time just before it, and the attempt key its envelope carries. */
 const trySchema = z.object({ at: z.iso.datetime(), key: attemptKey })
 type Try = z.infer<typeof trySchema>
+
+/**
+ * Where the watch of a delivery T3 took stands (hub plan §3.3, §3.5): `watching`, its run has not
+ * finished; `busy`, its run waits behind another (`queued`); `completed`, a run saw its run complete,
+ * and the next run mirrors its answer; `answered`, its answer is on the board, mirrored or the
+ * thread's own; `ended`, its run ended without an answer to mirror; `no-answer`, 24 hours passed with
+ * no completed run.
+ */
+const watchStates = ['watching', 'busy', 'completed', 'answered', 'ended', 'no-answer'] as const
+type WatchState = typeof watchStates[number]
+const watchSchema = z.object({
+  /** The rid of the work root the delivery's message is under. */
+  root: z.string(),
+  /** The thread the delivery went to, and the machine it is on. */
+  thread: z.string(),
+  env: z.string(),
+  /** When the delivery's first try was sent: the watch reads the thread for 24 hours from then. */
+  sentAt: z.iso.datetime(),
+  /** The run the envelope started, as T3 answered the send or showed the envelope. */
+  runId: z.string().optional(),
+  /** Without `runId`: the attempt keys, by which a read finds the envelope and so its run. */
+  keys: z.array(attemptKey).optional(),
+  state: z.enum(watchStates),
+})
+type Watch = z.infer<typeof watchSchema>
 
 /**
  * The bridge's own state, beside the writer's: the `epoch` it ran under; a Board read cursor per
@@ -54,6 +79,11 @@ const bridgeStateSchema = z.object({
   })),
   /** Each Stop trying request's rid, bound to the delivery it gave up. */
   stops: z.record(z.string(), z.string()).default({}),
+  /**
+   * The origin deliveries whose answer the bridge watches for, by delivery ID (hub plan §3.3): each
+   * one T3 took under an allowlisted work root. A finished one stays a week, so its line shows.
+   */
+  watches: z.record(z.string(), watchSchema).default({}),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
 type Attempt = BridgeState['attempts'][string]
@@ -68,6 +98,10 @@ type Unreachable = 'offline' | 'link-expired'
 type Pending = BridgeState['pending'][number]
 /** The thread a send or read acts on, and the machine it is on when it is not the host's coordinator thread. */
 type Target = { threadId: string; environmentId?: string }
+/** T3 shows one of a delivery's tries: the run its envelope started, when T3 says. */
+type Found = { runId: string | undefined }
+/** What T3 says of a send it took: the run the envelope started, and that run's status then. */
+type Taken = { runId?: string | undefined; status?: string | undefined }
 
 /** The pending entry for a message whose delivery waits: what kept it, when anything did. */
 const pendingEntry = (rid: string, root: string, outcome: Outcome): Pending => ({
@@ -169,6 +203,46 @@ function originEnvelope({ id, key, message, root, replies }: { id: string; key: 
   ].join('\n')
 }
 
+/** How long the bridge reads a thread for the answer to a delivery, from its first try (hub plan §3.3). */
+const watchFor = 24 * 60 * 60 * 1000
+/** How long a finished watch stays, from its first try, so its line still shows. */
+const keepWatchFor = 7 * 24 * 60 * 60 * 1000
+/** T3 reads one run makes at most for the watches, so they never hold up the writer for long. */
+const watchReads = 20
+/** Messages per watch read: the newest ones hold a run that just finished. */
+const watchPage = 20
+/** Runs per watch read: T3's most, so a busy thread's later runs can't hide the delivery's. */
+const watchRuns = 50
+/** The run statuses with which T3 ends a run without completing it. */
+const unfinished = new Set(['failed', 'cancelled', 'interrupted', 'rolled_back'])
+
+/** The note the app writes when the server guard refuses a thread's answer, or Board could not store it. */
+export const heldAnswer = 'The thread answered, but devchat held the text. Open the thread in T3.'
+/** The line after an answer cut at Board's limit, or one T3 gave cut. */
+export const cutAnswer = 'devchat cut this answer here. Open the thread in T3 for the rest.'
+
+/**
+ * The text the app writes for a thread's answer (hub plan §3.3): the whole text, or cut so it and the
+ * cut line fit Board's 10,000 characters, between code points; T3's own cut also gets the line. The
+ * server guard checks the text whole and as written; a refusal, or text Board cannot store, writes
+ * `heldAnswer`. Null for a blank answer, which has nothing to mirror.
+ */
+export function mirrorText({ text, truncated }: Pick<T3Message, 'text' | 'truncated'>) {
+  if (text.trim() === '') return null
+  let shown = text
+  if (truncated || text.length > boardTextLimit) {
+    let end = Math.min(text.length, boardTextLimit - cutAnswer.length - 2)
+    // A high surrogate last would split a code point.
+    const last = text.charCodeAt(end - 1)
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1
+    shown = `${text.slice(0, end)}\n\n${cutAnswer}`
+  }
+  return guardReason(text) !== null || guardReason(shown) !== null || !isStorable(shown) ? heldAnswer : shown
+}
+
+/** The rid of the note that mirrors a delivery's answer: one per delivery, so no retry writes a second. */
+const mirrorRid = (id: string) => `t3-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`
+
 /** Whether a delivery ID is a morning summary's, `summary@<date>`. */
 const isSummaryId = (id: string) => parseDeliveryId(id)?.kind === 'summary'
 
@@ -202,6 +276,11 @@ type BridgeOptions = {
   readPages?: number
   /** Posts per channel one deliveries read scans past the cursor for messages a run has not reached. */
   scanLimit?: number
+  /**
+   * Mirrors a thread's answer onto the board (hub plan §3.3): the writer's `mirror`, and the host's
+   * allowlist, whose roots' deliveries are watched. Without it the bridge watches nothing.
+   */
+  mirror?: { write: StateWriter['mirror']; allowlist: readonly string[] }
 }
 
 /** The newest undeliverable records one deliveries read adds, asked for or not. */
@@ -225,7 +304,7 @@ const standingLimit = 100
  * whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
  * failure clears the attempt and is retried.
  */
-export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500 }: BridgeOptions) {
+export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500, mirror }: BridgeOptions) {
   let status: T3Status = { state: 'not-connected' }
   /**
    * The day's coordinator thread, the `to` of a record whose root names no T3 thread. Only a message
@@ -240,7 +319,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   const unusableSummaries = new Set<string>()
 
   /**
-   * Whether the record's `to` thread holds the envelope of any of these tries: a message sent into
+   * Whether the record's `to` thread holds the envelope of any of these tries, and the run it started: a message sent into
    * the thread (`role: 'user'`; the agent may quote one) whose last line carries a try's key. Only the
    * key counts, never a time, so T3's clock can't make a delivered envelope read as absent; each key is
    * random and used once. Line 1 alone proves nothing: another sender, or an older send, can repeat it.
@@ -252,7 +331,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * gives none ends at an empty page. Only an intact message matches; with no match, a message sent
    * into the thread whose text T3 cut makes the read `unknown`, since it may be a try.
    */
-  async function sentSince({ threadId, environmentId }: Target, tries: Try[]): Promise<'found' | 'absent' | 'unknown'> {
+  async function sentSince({ threadId, environmentId }: Target, tries: Try[]): Promise<Found | 'absent' | 'unknown'> {
     const keys = new Set(tries.map(({ key }) => attemptLine(key)))
     const shows = ({ role, text, truncated }: T3Message) => role === 'user' && !truncated && keys.has(text.split('\n').at(-1) ?? '')
     // A message sent into the thread whose text T3 cut may be one of the tries: without a match, the read proves nothing.
@@ -261,7 +340,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     let beforePosition: number | undefined
     for (let page = 0; page < readPages; page += 1) {
       const { messages, earlierPosition } = await t3.read({ threadId, limit: readLimit, ...(beforePosition === undefined ? {} : { beforePosition }), ...(environmentId === undefined ? {} : { environmentId }) })
-      if (messages.some(shows)) return 'found'
+      const shown = messages.find(shows)
+      if (shown) return { runId: shown.runId }
       cut ||= messages.some(({ role, truncated }) => role === 'user' && truncated)
       if (earlierPosition === null) return absent()
       const oldest = messages[0]?.position
@@ -275,10 +355,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   }
 
   /**
-   * Whether T3 shows one of the tries: `found`, `absent`, `gone` when a read confirms the thread
-   * does not exist, or `unknown` when the read failed otherwise. A lost connection throws.
+   * Whether T3 shows one of the tries: found, with the run its envelope started, `absent`, `gone`
+   * when a read confirms the thread does not exist, or `unknown` when the read failed otherwise. A
+   * lost connection throws.
    */
-  async function reconcile(target: Target, tries: Try[]): Promise<'found' | 'absent' | 'gone' | 'unknown'> {
+  async function reconcile(target: Target, tries: Try[]): Promise<Found | 'absent' | 'gone' | 'unknown'> {
     try {
       return await sentSince(target, tries)
     } catch (error) {
@@ -421,22 +502,42 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       port, state, id, record,
       text: (key) => write({ id, key, message: live.shown, root: live.root, replies: live.replies }),
       mark: (to) => setLabelsUnlessDeleted(port, message.id, { set: { fwd: to } }),
+      ...(record.env !== undefined && mirrors(live.root) ? { watch: { root: live.root.labels.rid ?? '', thread: record.to, env: record.env } } : {}),
     })
   }
+
+  /**
+   * Whether the bridge watches for the answer to a delivery under this root (hub plan §3.3): with a
+   * mirror set, a work root whose repo is on the allowlist. A thread devchat started itself is H4's.
+   */
+  const mirrors = (root: MessageView) => mirror !== undefined && root.channel === channels.work && root.labels.rid !== undefined
+    && root.labels.repo !== undefined && isAllowlisted(root.labels.repo, mirror.allowlist)
 
   /**
    * Sends the envelope of a delivery whose record is written and usable, or settles it from its
    * earlier tries: the part of a delivery a message and the morning summary share. `mark` records
    * that T3 took it (`fwd`); `text` builds the envelope for an attempt key.
    */
-  async function forward({ port, state, id, record, text, mark: setFwd }: {
+  async function forward({ port, state, id, record, text, mark: setFwd, watch }: {
     port: BoardPort; state: BridgeState; id: string; record: { id: string; to: string; env?: string }
     text: (key: string) => string; mark: (to: string) => Promise<void>
+    /** The delivery's answer is watched for once T3 takes it: its root and where it went. */
+    watch?: Pick<Watch, 'root' | 'thread' | 'env'>
   }): Promise<Outcome> {
     const { to, env } = record
     const target: Target = { threadId: to, ...(env === undefined ? {} : { environmentId: env }) }
     const save = () => writeBridgeState(stateFile, state)
-    const mark = async () => {
+    // The watch is saved before `fwd`, so no crash leaves a delivery T3 took unwatched; until the
+    // attempt goes, the watch waits, and one whose message never gets `fwd` is dropped (`runWatches`).
+    const mark = async ({ runId, status }: Taken = {}) => {
+      const tries = state.attempts[id]?.tries ?? []
+      const first = tries[0]
+      if (watch && first) {
+        state.watches[id] = {
+          ...watch, sentAt: first.at, ...(runId ? { runId } : { keys: tries.map(({ key }) => key) }), state: status === 'queued' ? 'busy' : 'watching',
+        }
+        await save()
+      }
       await setFwd(to)
       delete state.attempts[id]
       await save()
@@ -486,7 +587,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         await save()
         throw error
       })
-      if (check === 'found') return mark()
+      if (typeof check === 'object') return mark(check)
       if (check === 'gone') return gone()
       if (check === 'unknown') attempt.unchecked = true
       else delete attempt.unchecked
@@ -502,7 +603,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    */
   async function sendTry({ id, target, text, state, attempt, mark, gone, hold }: {
     id: string; target: Target; text: (key: string) => string; state: BridgeState; attempt: Attempt
-    mark: () => Promise<Outcome>; gone: () => Promise<Outcome>; hold: (attempt: Attempt) => Promise<Outcome>
+    mark: (taken: Taken) => Promise<Outcome>; gone: () => Promise<Outcome>; hold: (attempt: Attempt) => Promise<Outcome>
   }): Promise<Outcome> {
     const resent = attempt.resend === true
     if (resent) attempt.resends += 1
@@ -511,8 +612,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     delete attempt.resend
     state.attempts[id] = attempt
     await writeBridgeState(stateFile, state)
+    let taken: Taken
     try {
-      await t3.send({ ...target, message: text(sent.key), clientRequestId: id })
+      taken = await t3.send({ ...target, message: text(sent.key), clientRequestId: id })
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       noteTimeout(target, error)
@@ -540,7 +642,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     }
     // A send that went through proves the connection; the status check's `expiresAt` still holds.
     if (status.state !== 'connected') status = { state: 'connected' }
-    return mark()
+    return mark(taken)
   }
 
   /** The board's epoch, from its marker; null before one is set. */
@@ -559,7 +661,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (state !== null && state.epoch === epoch) return state
     const cursor: Record<string, string> = {}
     for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
-    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, stops: {} }
+    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, stops: {}, watches: {} }
     await writeBridgeState(stateFile, fresh)
     return fresh
   }
@@ -674,6 +776,138 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     await forward({ port, state, id, record, text: (key) => summaryEnvelope(id, key), mark: (to) => setLabelsUnlessDeleted(port, record.id, { set: { fwd: to } }) })
   }
 
+  /** When each watch was last read in this process, so each run reads the ones read least recently first. */
+  const lastRead = new Map<string, number>()
+  let reads = 0
+
+  /**
+   * Watches each origin delivery T3 took for its answer (hub plan §3.3), after the sends, so they
+   * never wait behind it. For each watch, least recently read first: a live reply by someone other
+   * than the user with `re` the delivery ID is its answer, the thread's own `work note --re` or a
+   * mirror, and nothing more is read. Otherwise, within 24 hours of its first try and while its
+   * machine is reachable, it reads the thread on that machine, at most `watchReads` reads a run in
+   * all, and follows the run the envelope started. A run seen complete is mirrored on the next run:
+   * a state writer pass runs between, and ingests any `work note --re` the thread posted before its
+   * run ended, so the thread's own answer wins. A watch whose message lost `fwd` is dropped.
+   */
+  async function runWatches(port: BoardPort, state: BridgeState) {
+    if (!mirror) return
+    const save = () => writeBridgeState(stateFile, state)
+    const at = now().getTime()
+    const stale = Object.entries(state.watches).filter(([, watch]) => at - Date.parse(watch.sentAt) >= keepWatchFor)
+    if (stale.length > 0) {
+      for (const [id] of stale) delete state.watches[id]
+      await save()
+    }
+    for (const id of lastRead.keys()) if (!(id in state.watches)) lastRead.delete(id)
+    let budget = watchReads
+    const order = Object.keys(state.watches).sort((a, b) => (lastRead.get(a) ?? -1) - (lastRead.get(b) ?? -1))
+    for (const id of order) {
+      const watch = state.watches[id]
+      // Not settled yet: the delivery's attempt goes once `fwd` is set.
+      if (!watch || id in state.attempts || watch.state === 'answered') continue
+      const settle = async (next: WatchState | null) => {
+        if (next === null) delete state.watches[id]
+        else if (watch.state === next) return
+        else watch.state = next
+        await save()
+      }
+      const message = await findOwn(port, `app:${id}`)
+      const root = await findOwn(port, `app:${watch.root}`)
+      if (!message || message.deleted || message.labels.fwd === undefined || !root || root.deleted) {
+        await settle(null)
+        continue
+      }
+      const { replies } = await readWholeThread(port, root.id)
+      if (replies.some(({ deleted, labels }) => !deleted && labels.re === id && labels.by !== 'user')) {
+        await settle('answered')
+        continue
+      }
+      if (watch.state === 'ended' || watch.state === 'no-answer') continue
+      if (at - Date.parse(watch.sentAt) >= watchFor) {
+        await settle('no-answer')
+        continue
+      }
+      if (budget === 0 || await reach(watch.env) !== 'reachable') continue
+      lastRead.set(id, reads += 1)
+      const seen = await watchRun({ watch, budget, save })
+      budget = seen.budget
+      if (seen.next === undefined) continue
+      if (seen.next !== 'mirror' || !seen.answer) {
+        await settle(seen.next === 'mirror' ? 'ended' : seen.next)
+        continue
+      }
+      const text = mirrorText(seen.answer)
+      if (text === null) {
+        await settle('ended')
+        continue
+      }
+      const { machine, harness } = root.labels
+      const written = await mirror.write({ root: watch.root, re: id, rid: mirrorRid(id), by: `${machine ?? 'devchat'}-${harness ?? 't3'}`, text })
+      if (written === 'refused') console.error(`devchat: bridge: the board refused the answer to out:${id}; it is not mirrored`)
+      await settle(written === 'refused' ? null : 'answered')
+    }
+  }
+
+  /**
+   * One watch's read of its thread, newest messages first, while `budget` reads are left: what its
+   * run's status means for the watch (`next`); none when a read failed, the run is not found yet, or
+   * the budget ran out. Its `runId` is learnt from the envelope's item when the send's answer did not
+   * give it. Once the run is complete, the read goes back until it holds the run's last assistant
+   * message: on the newest page that has any of the run's messages, unless the run goes on before
+   * that page. A watch already `completed` in an earlier run then mirrors it (`mirror`); else it
+   * becomes `completed`. A complete run with no assistant message ends the watch, also a run later.
+   * A read that fails is tried next run, and one that runs out of time skips the machine for this
+   * run. A lost connection throws.
+   */
+  async function watchRun({ watch, budget, save }: { watch: Watch; budget: number; save: () => Promise<void> }): Promise<{ budget: number; next?: WatchState | 'mirror'; answer?: T3Message }> {
+    const target: Target = { threadId: watch.thread, environmentId: watch.env }
+    const keys = new Set((watch.keys ?? []).map(attemptLine))
+    const isEnvelope = ({ role, text, truncated }: T3Message) => role === 'user' && !truncated && keys.has(text.split('\n').at(-1) ?? '')
+    const complete = (answer?: T3Message) => (watch.state !== 'completed' ? { budget, next: 'completed' as const }
+      : answer ? { budget, next: 'mirror' as const, answer } : { budget, next: 'ended' as const })
+    /** Every message read so far, oldest first. */
+    const seen: T3Message[] = []
+    let runs: T3Run[] | undefined
+    let beforePosition: number | undefined
+    while (budget > 0) {
+      budget -= 1
+      let page: Awaited<ReturnType<T3Port['read']>>
+      try {
+        page = await t3.read({ ...target, limit: watchPage, runLimit: watchRuns, ...(beforePosition === undefined ? {} : { beforePosition }) })
+      } catch (error) {
+        if (!(error instanceof T3Error) || error.state) throw error
+        noteTimeout(target, error)
+        console.error('devchat: bridge: T3 did not show a thread a delivery went to; reading it again next run')
+        return { budget }
+      }
+      runs ??= page.runs
+      seen.unshift(...page.messages)
+      const found = watch.runId === undefined ? page.messages.find(isEnvelope)?.runId : undefined
+      if (found !== undefined) {
+        watch.runId = found
+        delete watch.keys
+        await save()
+      }
+      if (watch.runId !== undefined) {
+        const status = runs?.find(({ runId }) => runId === watch.runId)?.status
+        if (status === undefined) return { budget }
+        if (status === 'queued') return { budget, next: 'busy' }
+        if (status !== 'completed') return { budget, next: unfinished.has(status) ? 'ended' : 'watching' }
+        const ours = seen.filter(({ runId }) => runId === watch.runId)
+        const answer = ours.filter(({ role }) => role === 'assistant').at(-1)
+        if (answer || (ours.length > 0 && seen[0]?.runId !== watch.runId)) return complete(answer)
+      }
+      const earlier = page.earlierPosition
+      // The thread's start, or a peer that does not move back: nothing older to read.
+      if (earlier === null || earlier === undefined || (beforePosition !== undefined && earlier >= beforePosition)) {
+        return watch.runId === undefined ? { budget } : complete()
+      }
+      beforePosition = earlier
+    }
+    return { budget }
+  }
+
   /**
    * One run. On first enable, with no state or under a new `epoch`, the cursor starts at each
    * channel's head: nothing older is forwarded, so release 1 replies get no record and pending
@@ -695,6 +929,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       await runPending(port, state, blocked)
       await runChannels(port, state, blocked)
       await runSummary(port, state)
+      await runWatches(port, state)
     } catch (error) {
       stopped(error)
     }
@@ -879,7 +1114,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   /**
    * Every held, resent, or undeliverable delivery, asked for or not: the UI asks about a bounded
    * number of messages, and these must show however old they are. Undeliverable ones are the
-   * newest `standingLimit` records with that label.
+   * newest `standingLimit` records with that label. Each watched delivery with a line of its own
+   * too: the UI asks only about messages without `fwd`.
    */
   async function standingStates(port: BoardPort, state: BridgeState, found: Record<string, DeliveryState>) {
     // The record's `undeliverable` wins over the state file: a run or a Stop trying that died after
@@ -895,6 +1131,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     for (const { rid: id, refused } of state.pending) {
       if (!refused || found[id] || !await unforwarded(port, id)) continue
       found[id] = await marked(id) ?? 'refused'
+    }
+    // A watched delivery T3 took: its line once its run waits, is answered, ended, or found no answer.
+    for (const [id, { state: watched }] of Object.entries(state.watches)) {
+      if (found[id] || watched === 'watching' || watched === 'completed' || id in state.attempts) continue
+      found[id] = watched
     }
     const { threads } = await port.threads({ channel: channels.out, label: ['undeliverable'], limit: standingLimit })
     for (const { message: record } of threads) {

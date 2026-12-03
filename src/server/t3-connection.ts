@@ -5,6 +5,7 @@ import { createBridge } from './bridge.ts'
 import { createCoordinator } from './coordinator.ts'
 import { createOriginFill } from './origins.ts'
 import { createT3Mcp } from './t3-mcp.ts'
+import type { StateWriter } from './writer.ts'
 
 type T3ConnectionOptions = {
   settings: Pick<Settings, 'allowlist' | 'machines' | 't3' | 'coordinator'>
@@ -15,6 +16,8 @@ type T3ConnectionOptions = {
   post?: Parameters<typeof createT3Mcp>[0]['post']
   /** Tests only: the board the bridge reads and writes, in place of the host's. */
   openBoard?: () => Board
+  /** The state writer's `mirror`, by which the bridge writes a thread's answer to the board (hub plan §3.3); without it, nothing is mirrored. */
+  mirror?: StateWriter['mirror']
 }
 
 /**
@@ -28,9 +31,10 @@ type T3ConnectionOptions = {
  * The daily coordinator thread and the morning summary run only when `coordinator` is set too (hub
  * plan §3.6: off, code kept). Without it the bridge still delivers each answer under a root that
  * names its T3 thread to that thread; a message whose root names none has no `to` and is not
- * delivered (`createBridge`, `coordinatorThread`).
+ * delivered (`createBridge`, `coordinatorThread`). With `mirror`, the bridge watches each such
+ * delivery under an allowlisted work root and mirrors its thread's answer.
  */
-export function createT3Connection({ settings: { allowlist, machines, t3, coordinator }, stateDir, version, post, openBoard }: T3ConnectionOptions) {
+export function createT3Connection({ settings: { allowlist, machines, t3, coordinator }, stateDir, version, post, openBoard, mirror }: T3ConnectionOptions) {
   if (!t3) return null
   const client = createT3Mcp({ origin: t3.origin, access: t3.access, tokenFile: join(stateDir, 't3.json'), version, ...(post ? { post } : {}) })
   const daily = coordinator
@@ -41,6 +45,7 @@ export function createT3Connection({ settings: { allowlist, machines, t3, coordi
     stateFile: join(stateDir, 'bridge-state.json'),
     ...(openBoard ? { openBoard } : {}),
     ...(daily && coordinator ? { coordinatorThread: daily.thread, summary: { time: coordinator.summaryTime, state: daily.summaryState } } : {}),
+    ...(mirror ? { mirror: { write: mirror, allowlist } } : {}),
   })
   const origins = createOriginFill({ t3: client, ...(openBoard ? { openBoard } : {}) })
   /** The bridge, then, while the token works, the origin fill. */

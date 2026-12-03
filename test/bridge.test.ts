@@ -8,9 +8,9 @@ import { test, type TestContext } from 'node:test'
 import type { MessageView } from '@vercel/board'
 import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
-import { createBridge } from '../src/server/bridge.ts'
+import { createBridge, cutAnswer, heldAnswer, mirrorText } from '../src/server/bridge.ts'
 import { T3Error, type T3Port } from '../src/server/t3-port.ts'
-import { createStateWriter } from '../src/server/writer.ts'
+import { createStateWriter, type StateWriter } from '../src/server/writer.ts'
 import { attemptLine, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
 import type { Intent, UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
@@ -39,11 +39,16 @@ type HostOptions = {
   readPages?: number
   /** Whether a coordinator is set; with `false` the bridge delivers only to the roots' own threads. */
   coordinator?: boolean
+  /**
+   * Whether the bridge mirrors a thread's answer (hub plan §3.3): through the writer, for the
+   * `allowlist` given or the writer's own; `write` wraps the writer's mirror, as a crash after it would.
+   */
+  mirror?: boolean | { allowlist?: string[]; write?: (write: StateWriter['mirror']) => StateWriter['mirror'] }
 }
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true }: HostOptions = {}) {
+async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-bridge-'))
@@ -76,7 +81,11 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     return labelled
   }
   const bridgeBoard = { ...handle, thread, label }
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}) })
+  const mirrored = mirror === false ? undefined : {
+    write: mirror === true || !mirror.write ? writer.mirror : mirror.write(writer.mirror),
+    allowlist: mirror === true ? ['example'] : mirror.allowlist ?? ['example'],
+  }
+  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}), ...(mirrored ? { mirror: mirrored } : {}) })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -1603,4 +1612,315 @@ test('A send that times out on a machine skips its other deliveries for the rest
   assert.deepEqual(await bridge.deliveries([ui(1), ui(3)]), { [ui(1)]: 'uncertain', [ui(3)]: 'waiting' })
   await bridge.run()
   assert.deepEqual(host.delivered('t-3'), [ui(3)])
+})
+
+/** A host that mirrors, with `work-1` from thread `t-1` on laptop, harness codex, and the user's answer `ui(1)` delivered there. */
+async function deliveredHost(t: TestContext, options: HostOptions = {}) {
+  const host = await startOriginHost(t, { coordinator: false, mirror: true, ...options })
+  const [root, ask] = originItem('work-1', 'laptop', 't-1')
+  await host.submit({ ...root, harness: 'codex' }, ask)
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes, ship it.' })
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+  const runId = host.fake.runs('t-1').at(-1)?.runId ?? ''
+  return { ...host, runId, rootLabels: async () => (await host.posted('work-1')).labels }
+}
+
+/** The posts under `work-1` that answer `ui(1)` and are not the user's. */
+const answers = async (host: Awaited<ReturnType<typeof startHost>>, re = ui(1)) => {
+  const root = await host.posted('work-1')
+  return (await host.handle.thread(root.id)).replies.filter(({ labels }) => labels.re === re && labels.by !== 'user')
+}
+
+/** One ingest loop turn after the first: the state writer's pass, then the bridge's run. */
+const turn = async (host: Awaited<ReturnType<typeof startHost>>) => {
+  await host.writer.pass()
+  await host.bridge().run()
+}
+
+test('The final message of the turn the delivery started is mirrored once, a run after T3 shows it complete: not a user message, not a later turn\'s', async (t) => {
+  const host = await deliveredHost(t)
+  host.fake.post('t-1', 'assistant', 'Looking into it.', { runId: host.runId })
+  await turn(host)
+  assert.deepEqual(await answers(host), [], 'nothing while the turn runs')
+  assert.equal((await host.rootLabels()).ask, 'answered')
+
+  host.fake.post('t-1', 'assistant', 'Shipped the draft in #12.', { runId: host.runId })
+  host.fake.post('t-1', 'user', 'Another sender, in the same turn.', { runId: host.runId })
+  host.fake.setRun(host.runId, 'completed')
+  // A later turn with its own answer, which is not the delivery's.
+  await host.fake.port.send({ threadId: 't-1', environmentId: 'env-1', message: 'Something else.', clientRequestId: 'other' })
+  const later = host.fake.runs('t-1').at(-1)?.runId ?? ''
+  host.fake.post('t-1', 'assistant', 'The later turn\'s answer.', { runId: later })
+  host.fake.setRun(later, 'completed')
+
+  await turn(host)
+  assert.deepEqual(await answers(host), [], 'complete only now: mirrored on the next run, after a writer pass')
+  await turn(host)
+  const [note, ...more] = await answers(host)
+  assert.deepEqual(more, [])
+  assert.equal(note?.text, 'Shipped the draft in #12.')
+  const { digest: _digest, ...labels } = note?.labels ?? {}
+  assert.deepEqual(labels, { rid: labels.rid, by: 'laptop-codex', kind: 'note', re: ui(1), via: 't3' })
+  // It folds as the thread's own work note --re would: the user's answer is no longer pending.
+  const root = await host.rootLabels()
+  assert.deepEqual([root.status, root.ask, root.turn], ['open', undefined, undefined])
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'answered' })
+
+  const reads = host.fake.calls.read
+  await turn(host)
+  await turn(host)
+  assert.equal(host.fake.calls.read, reads, 'answered: nothing more is read')
+  assert.equal((await answers(host)).length, 1)
+})
+
+test('A turn that waits behind another reads busy, then watching once it runs; one that fails or is cancelled ends with nothing mirrored', async (t) => {
+  for (const status of ['failed', 'cancelled']) {
+    await t.test(status, async (t) => {
+      const host = await startOriginHost(t, { coordinator: false, mirror: true })
+      await host.fake.port.send({ threadId: 't-1', environmentId: 'env-1', message: 'A turn already running.', clientRequestId: 'first' })
+      const first = host.fake.runs('t-1')[0]?.runId ?? ''
+      await host.submit(...originItem('work-1', 'laptop', 't-1'))
+      await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+      await host.bridge().run()
+      const ours = host.fake.runs('t-1')[1]
+      assert.equal(ours?.status, 'queued')
+      assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'busy' })
+
+      host.fake.setRun(first, 'completed')
+      host.fake.setRun(ours?.runId ?? '', 'running')
+      await turn(host)
+      assert.deepEqual(await host.bridge().deliveries([ui(1)]), {}, 'running: the line reads Delivered')
+
+      host.fake.post('t-1', 'assistant', 'Partial work.', { runId: ours?.runId ?? '' })
+      host.fake.setRun(ours?.runId ?? '', status)
+      await turn(host)
+      await turn(host)
+      assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'ended' })
+      assert.deepEqual(await answers(host), [])
+      const reads = host.fake.calls.read
+      await turn(host)
+      assert.equal(host.fake.calls.read, reads, 'ended: nothing more is read')
+    })
+  }
+})
+
+test('The thread\'s own work note --re wins: before the turn ends, or landing in inbox after the run saw it complete, nothing is mirrored', async (t) => {
+  await t.test('before', async (t) => {
+    const host = await deliveredHost(t)
+    await host.submit({ ...agent, rid: 'note-cli', kind: 'note', root: 'work-1', re: ui(1), text: 'Shipped, from the CLI.' })
+    const reads = host.fake.calls.read
+    await turn(host)
+    assert.equal(host.fake.calls.read, reads, 'the board shows the answer: T3 is not read')
+    assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'answered' })
+    host.fake.post('t-1', 'assistant', 'Shipped.', { runId: host.runId })
+    host.fake.setRun(host.runId, 'completed')
+    await turn(host)
+    await turn(host)
+    assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped, from the CLI.'])
+  })
+  await t.test('during', async (t) => {
+    const host = await deliveredHost(t)
+    host.fake.post('t-1', 'assistant', 'Shipped.', { runId: host.runId })
+    host.fake.setRun(host.runId, 'completed')
+    await turn(host)
+    // The thread ran the CLI before its turn ended; its intent reaches inbox only now, after the run saw the turn complete.
+    await host.handle.post('inbox', { id: 'note-cli', text: JSON.stringify({ ...agent, rid: 'note-cli', kind: 'note', root: 'work-1', re: ui(1), text: 'Shipped, from the CLI.' }) })
+    await turn(host)
+    await turn(host)
+    assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped, from the CLI.'])
+    assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'answered' })
+  })
+})
+
+test('An answer the server guard refuses is mirrored as the fixed held line; a long one is cut at 10,000 characters between code points, with the cut line', async (t) => {
+  await t.test('guard', async (t) => {
+    const host = await deliveredHost(t)
+    host.fake.post('t-1', 'assistant', 'Saved it to /home/someone/notes.txt.', { runId: host.runId })
+    host.fake.setRun(host.runId, 'completed')
+    await turn(host)
+    await turn(host)
+    assert.deepEqual((await answers(host)).map(({ text }) => text), [heldAnswer])
+  })
+  await t.test('cut', async (t) => {
+    const host = await deliveredHost(t)
+    const end = 10_000 - cutAnswer.length - 2
+    // The emoji's high surrogate falls last before the cut: the whole emoji goes.
+    const long = `${'a'.repeat(end - 1)}😀${'b'.repeat(500)}`
+    host.fake.post('t-1', 'assistant', long, { runId: host.runId })
+    host.fake.setRun(host.runId, 'completed')
+    await turn(host)
+    await turn(host)
+    const [note] = await answers(host)
+    assert.equal(note?.text, `${'a'.repeat(end - 1)}\n\n${cutAnswer}`)
+    assert.ok((note?.text.length ?? 0) <= 10_000)
+  })
+})
+
+test('mirrorText: whole, cut at the limit, cut where T3 cut it, held by the guard whole or cut, or null when blank', () => {
+  assert.equal(mirrorText({ text: 'Done.' }), 'Done.')
+  assert.equal(mirrorText({ text: 'Done, but T3 cut', truncated: true }), `Done, but T3 cut\n\n${cutAnswer}`)
+  assert.equal(mirrorText({ text: `Half a pair \uD83D`, truncated: true }), `Half a pair \n\n${cutAnswer}`)
+  assert.equal(mirrorText({ text: `${'a'.repeat(9_990)}`, }), 'a'.repeat(9_990))
+  assert.equal(mirrorText({ text: 'a'.repeat(10_001) })?.length, 10_000)
+  // The secret lies past the cut: the whole text is guarded too.
+  assert.equal(mirrorText({ text: `${'a'.repeat(10_000)} sk-${'x'.repeat(30)}` }), heldAnswer)
+  assert.equal(mirrorText({ text: 'Holds a NUL \0.' }), heldAnswer)
+  assert.equal(mirrorText({ text: ' \n ' }), null)
+})
+
+test('No answer is mirrored, and its thread is not read, for a root off the allowlist or with no repo', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false, mirror: { allowlist: ['someone-else'] } })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  const [root, ask] = originItem('work-2', 'laptop', 't-host')
+  const { repo: _repo, ...noRepo } = root
+  await host.submit({ ...noRepo, machine: 'desktop' }, { ...ask, root: 'work-2' })
+  await host.write(
+    { kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' },
+    { kind: 'answer', rid: ui(2), root: 'work-2', re: 'work-2-ask', text: 'Yes.' },
+  )
+  await host.bridge().run()
+  assert.equal(host.fake.accepted.send, 2)
+  for (const [thread, run] of [['t-1', host.fake.runs('t-1')[0]], ['t-host', host.fake.runs('t-host')[0]]] as const) {
+    host.fake.post(thread, 'assistant', 'Done.', { runId: run?.runId ?? '' })
+    host.fake.setRun(run?.runId ?? '', 'completed')
+  }
+  const reads = host.fake.calls.read
+  await turn(host)
+  await turn(host)
+  assert.equal(host.fake.calls.read, reads)
+  assert.deepEqual(await answers(host), [])
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), {})
+})
+
+test('After 24 hours with no completed turn the delivery reads no answer yet, and its thread is read no more; a CLI answer later still reads answered', async (t) => {
+  const host = await deliveredHost(t)
+  host.clock.now = new Date(host.clock.now.getTime() + day - 1)
+  await turn(host)
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
+  host.clock.now = new Date(host.clock.now.getTime() + 1)
+  const reads = host.fake.calls.read
+  await turn(host)
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'no-answer' })
+  host.fake.post('t-1', 'assistant', 'Too late.', { runId: host.runId })
+  host.fake.setRun(host.runId, 'completed')
+  await turn(host)
+  await turn(host)
+  assert.equal(host.fake.calls.read, reads, 'no read after 24 hours')
+  assert.deepEqual(await answers(host), [])
+  await host.submit({ ...agent, rid: 'note-cli', kind: 'note', root: 'work-1', re: ui(1), text: 'Done, from the CLI.' })
+  await host.bridge().run()
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'answered' })
+})
+
+test('Watch reads go to each delivery\'s machine, at most 20 a run, least recently read first; a read that times out skips the machine for the run, and an offline one is not read', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false, mirror: true })
+  const ids = Array.from({ length: 22 }, (_, n) => n + 1)
+  for (const n of ids) {
+    host.fake.addThread({ threadId: `t-${n}-x`, title: `Thread ${n}`, providerInstanceId: 'codex', environmentId: 'env-1' })
+    await host.submit(...originItem(`work-${n}`, 'laptop', `t-${n}-x`))
+    await host.write({ kind: 'answer', rid: ui(n), root: `work-${n}`, re: `work-${n}-ask`, text: 'Yes.' })
+  }
+  const watchReads = () => host.fake.targets.filter(({ call }) => call === 'read')
+  const bridge = host.bridge()
+  // The run that sends them then reads 20 of them.
+  await bridge.run()
+  assert.equal(host.fake.accepted.send, 22)
+  const first = watchReads()
+  assert.equal(first.length, 20)
+  assert.ok(first.every(({ environmentId }) => environmentId === 'env-1'))
+  await host.writer.pass()
+  await bridge.run()
+  const second = watchReads().slice(20)
+  assert.equal(second.length, 20)
+  assert.deepEqual(second.slice(0, 2).map(({ threadId }) => threadId), ['t-21-x', 't-22-x'], 'the two not read last run go first')
+
+  // A read that times out: the laptop's other watches wait for the next run.
+  host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
+  const before = watchReads().length
+  await host.writer.pass()
+  await bridge.run()
+  assert.equal(watchReads().length - before, 1)
+
+  host.fake.setLinks([link('env-1', 'unreachable')])
+  const offline = watchReads().length
+  await host.writer.pass()
+  await bridge.run()
+  assert.equal(watchReads().length, offline, 'offline: no read')
+})
+
+test('A restart neither loses the watch nor mirrors twice: a crash after the mirror is written, before the state saves, finds the answer on the board', async (t) => {
+  let crash = true
+  const host = await deliveredHost(t, {
+    mirror: {
+      write: (write) => async (input) => {
+        const written = await write(input)
+        if (crash) throw new Error('the app stopped here')
+        return written
+      },
+    },
+  })
+  host.fake.post('t-1', 'assistant', 'Shipped.', { runId: host.runId })
+  host.fake.setRun(host.runId, 'completed')
+  await turn(host)
+  await host.writer.pass()
+  await assert.rejects(host.bridge().run(), /the app stopped here/)
+  crash = false
+  await turn(host)
+  await turn(host)
+  assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped.'])
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'answered' })
+  const saved = JSON.parse(await readFile(host.stateFile, 'utf8')) as { watches: Record<string, { state: string }> }
+  assert.equal(saved.watches[ui(1)]?.state, 'answered')
+})
+
+test('A delivery whose send answer was lost, then found by its key, is watched by the run its envelope started; without one on the envelope, the watch finds it later', async (t) => {
+  await t.test('run on the envelope', async (t) => {
+    const host = await startOriginHost(t, { coordinator: false, mirror: true })
+    await host.submit(...originItem('work-1', 'laptop', 't-1'))
+    await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+    host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+    await host.bridge().run()
+    assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'uncertain' })
+    await host.bridge().run()
+    assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+    const runId = host.fake.runs('t-1')[0]?.runId ?? ''
+    const saved = JSON.parse(await readFile(host.stateFile, 'utf8')) as { watches: Record<string, { runId?: string }> }
+    assert.equal(saved.watches[ui(1)]?.runId, runId)
+    host.fake.post('t-1', 'assistant', 'Shipped.', { runId })
+    host.fake.setRun(runId, 'completed')
+    await turn(host)
+    await turn(host)
+    assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped.'])
+  })
+  await t.test('run found later', async (t) => {
+    let hideRuns = true
+    const host = await startOriginHost(t, {
+      coordinator: false, mirror: true,
+      wrap: (port) => ({
+        ...port,
+        read: async (input) => {
+          const page = await port.read(input)
+          return hideRuns ? { ...page, messages: page.messages.map(({ runId: _runId, ...message }) => message) } : page
+        },
+      }),
+    })
+    await host.submit(...originItem('work-1', 'laptop', 't-1'))
+    await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
+    host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+    await host.bridge().run()
+    await host.bridge().run()
+    assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+    const saved = JSON.parse(await readFile(host.stateFile, 'utf8')) as { watches: Record<string, { runId?: string; keys?: string[] }> }
+    assert.equal(saved.watches[ui(1)]?.runId, undefined)
+    assert.equal(saved.watches[ui(1)]?.keys?.length, 1)
+    hideRuns = false
+    const runId = host.fake.runs('t-1')[0]?.runId ?? ''
+    // Older messages push the envelope off the newest page: the watch reads back to it.
+    for (let n = 0; n < 25; n += 1) host.fake.post('t-1', 'assistant', `Step ${n}.`, { runId })
+    host.fake.setRun(runId, 'completed')
+    await turn(host)
+    await turn(host)
+    assert.deepEqual((await answers(host)).map(({ text }) => text), ['Step 24.'])
+  })
 })
