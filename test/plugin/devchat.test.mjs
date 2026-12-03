@@ -329,13 +329,21 @@ test('the hook fails open, prints nothing, and opens no socket', () => {
   assert.deepEqual(networkCalls(), [])
 })
 
+/** A plugin root the shim can run: it holds the launcher the shim checks. */
+const runnableRoot = () => {
+  const root = mkdtempSync(join(home, 'plugin-'))
+  mkdirSync(join(root, 'skills/devchat/scripts'), { recursive: true })
+  writeFileSync(join(root, 'skills/devchat/scripts/devchat.sh'), '')
+  return root
+}
+
 test('the hook rewrites the plugin path file when it is missing, its root is gone, or it names an older release, never back', () => {
   const pathFile = () => join(stateDir(), 'plugin-path')
   const { version } = readJson(join(pluginRoot, '.claude-plugin/plugin.json'))
   startSession({ key: 'k', cwd: repos.allowed })
   assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`)
 
-  const otherRoot = mkdtempSync(join(home, 'plugin-'))
+  const otherRoot = runnableRoot()
   writeFileSync(pathFile(), `${otherRoot}\n${version}\n`)
   startSession({ key: 'k', cwd: repos.allowed })
   assert.equal(readFileSync(pathFile(), 'utf8'), `${otherRoot}\n${version}\n`, 'same version and a live root: unchanged')
@@ -349,12 +357,16 @@ test('the hook rewrites the plugin path file when it is missing, its root is gon
   writeFileSync(pathFile(), `${otherRoot}\n999.0.0\n`)
   startSession({ key: 'k', cwd: repos.allowed })
   assert.equal(readFileSync(pathFile(), 'utf8'), `${otherRoot}\n999.0.0\n`)
+  // A newer release whose launcher is gone: the shim cannot run it, so the hook replaces it.
+  writeFileSync(pathFile(), `${mkdtempSync(join(home, 'plugin-'))}\n999.0.0\n`)
+  startSession({ key: 'k', cwd: repos.allowed })
+  assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`)
 })
 
 test('admin activate points the plugin path file at the plugin it runs from, in either direction, and doctor fails on an older one', () => {
   const pathFile = () => join(stateDir(), 'plugin-path')
   const { version } = readJson(join(pluginRoot, '.claude-plugin/plugin.json'))
-  const otherRoot = mkdtempSync(join(home, 'plugin-'))
+  const otherRoot = runnableRoot()
   const activate = () => {
     const run = devchat({ args: ['admin', 'activate'] })
     assert.equal(run.status, 0, run.stderr)
@@ -374,8 +386,10 @@ test('admin activate points the plugin path file at the plugin it runs from, in 
   assert.match(doctorLine(), /^ok {3}plugin path file: version 999\.0\.0$/u)
   activate()
   // A root that is gone: the shim and the timer cannot run it, so doctor fails.
-  writeFileSync(pathFile(), `${join(home, 'removed')}\n0.0.1\n`)
-  assert.match(doctorLine(), /^FAIL plugin path file: stale: .* no longer exists.*devchat admin activate/u)
+  for (const unrunnable of [join(home, 'removed'), mkdtempSync(join(home, 'plugin-'))]) {
+    writeFileSync(pathFile(), `${unrunnable}\n999.0.0\n`)
+    assert.match(doctorLine(), /^FAIL plugin path file: stale: .* has no devchat launcher.*devchat admin activate/u)
+  }
   assert.equal(devchat({ args: ['admin', 'activate', 'now'] }).status, 1)
 })
 

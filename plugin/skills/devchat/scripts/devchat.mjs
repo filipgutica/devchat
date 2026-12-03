@@ -337,18 +337,21 @@ export const recordSession = ({ key, cwd, source, subagent = false, env = proces
 const selectPluginPath = ({ root, version, env }) => writeAtomic(pluginPathFile(env), `${root}\n${version}\n`)
 
 /**
- * The session hook's write of the plugin path file: when it is missing, names a removed root, or
- * names an older release than the session's plugin. It never moves the file back, so a session
+ * The session hook's write of the plugin path file: when it is missing, names a root the shim
+ * cannot run (its launcher is gone), or names an older release than the session's plugin. It never moves the file back, so a session
  * still on an older plugin, starting again after a compaction, cannot undo an update. A version
  * that is not a release (`unknown`) is replaced when it differs.
  */
+/** Whether the shim can run the plugin at `root`: its launcher, the file the shim checks, is there. */
+const isRunnableRoot = (root) => Boolean(root) && existsSync(join(root, 'skills/devchat/scripts/devchat.sh'))
+
 export const refreshPluginPath = ({ root, version, env = process.env }) => {
   const path = pluginPathFile(env)
   if (existsSync(path)) {
     const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
     const releases = releaseParts(version) !== null && releaseParts(recordedVersion) !== null
     const behind = releases ? isNewerRelease(version, recordedVersion) : recordedVersion !== version
-    if (recordedRoot && existsSync(recordedRoot) && !behind) return false
+    if (isRunnableRoot(recordedRoot) && !behind) return false
   }
   selectPluginPath({ root, version, env })
   return true
@@ -2757,7 +2760,7 @@ const pluginPathCheck = (env) => {
   const path = pluginPathFile(env)
   if (!existsSync(path)) return { ok: true, line: 'plugin path file: missing (the session hook or devchat setup writes it)' }
   const [root, version] = readFileSync(path, 'utf8').split('\n')
-  if (!existsSync(root)) return { ok: false, line: `plugin path file: stale: ${root} no longer exists, so the devchat shim and the sync timer cannot run. Run devchat admin activate from the installed plugin` }
+  if (!isRunnableRoot(root)) return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher, so the devchat shim and the sync timer cannot run it. Run devchat admin activate from the installed plugin` }
   const running = pluginVersion(pluginRoot)
   return isNewerRelease(running, version)
     ? { ok: false, line: `plugin path file: version ${version}, older than this plugin's ${running}: the sync timer still runs it. Run devchat admin activate from this plugin` }
