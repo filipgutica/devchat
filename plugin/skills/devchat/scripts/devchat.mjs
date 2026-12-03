@@ -905,6 +905,10 @@ class SyncStop extends Error {
 const heldBrief = 'the outbox is held by a write queued for another board or epoch; run devchat sync for details'
 
 const requestTimeoutMs = 10_000
+// MCP `post` waits for the app's writer pass, so it gets longer than a board call.
+const mcpTimeoutMs = 30_000
+// The steps of the host's machine check (docs/layout.md, MCP), the only refusal words printed from its answer.
+const machineSteps = ['no-peer', 'whois', 'machine']
 
 /**
  * Board's 409 `duplicate_id` on a POST means the id is taken for good and nothing was written, and
@@ -934,7 +938,8 @@ const boardClient = ({ boardUrl, signal, onAnswer = () => {} }) => {
     if (response.status === 409) return conflictAnswer({ response, method, url, where })
     if (!response.ok) {
       await response.body?.cancel()
-      throw new SyncStop(`${where} answered ${response.status}`)
+      // The status, for a caller that tells a missing resource apart from a failure (`readAppJson`).
+      throw Object.assign(new SyncStop(`${where} answered ${response.status}`), { status: response.status })
     }
     try {
       return await response.json()
@@ -942,10 +947,40 @@ const boardClient = ({ boardUrl, signal, onAnswer = () => {} }) => {
       throw new SyncStop(`${where} sent no readable JSON`)
     }
   }
+  /**
+   * One `tools/call` to the app's MCP server, `/mcp` on the same origin (docs/layout.md, MCP), and
+   * its structured answer. The server is stateless, so no `initialize` comes first. A refusal of the
+   * machine check names its step; any other failure, a JSON-RPC error, or a tool error stops the run.
+   */
+  const tool = async (name, args) => {
+    const url = new URL('/mcp', base).href
+    const timeout = AbortSignal.timeout(mcpTimeoutMs)
+    let response
+    try {
+      response = await fetch(url, {
+        method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      })
+    } catch (error) {
+      throw new SyncStop(`the host's MCP server is unreachable (${error.cause?.code ?? error.cause?.message ?? error.name})`)
+    }
+    onAnswer()
+    const body = await response.json().catch(() => null)
+    if (!response.ok) {
+      const step = machineSteps.find((one) => one === body?.refused)
+      throw new SyncStop(step ? `the host refused this machine at ${step} (POST /mcp answered ${response.status})` : `POST /mcp answered ${response.status}`)
+    }
+    if (Number.isSafeInteger(body?.error?.code)) throw new SyncStop(`POST /mcp answered JSON-RPC error ${body.error.code}`)
+    if (body?.result?.isError === true) throw new SyncStop(`the host's ${name} failed: it could not reach its board`)
+    if (!isRecord(body?.result?.structuredContent)) throw new SyncStop('POST /mcp sent an unexpected answer')
+    return body.result.structuredContent
+  }
   return {
     get: (path) => call({ url: `${base}${path}` }),
     // The app's own description, served beside the board on the same origin.
     app: () => call({ url: new URL('/devchat.json', base).href }),
+    tool,
     post: ({ body, profile }) => call({ url: `${base}/messages`, method: 'POST', body, headers: { 'content-type': 'application/json', 'x-board-profile': profile } }),
     label: ({ id, change, profile }) => call({ url: `${base}/messages/${encodeURIComponent(id)}/labels`, method: 'POST', body: JSON.stringify(change), headers: { 'content-type': 'application/json', 'x-board-profile': profile } }),
   }
@@ -1003,21 +1038,31 @@ const snapshotChannels = [todoChannel, workChannel, msgChannel]
 
 /**
  * Reads the app's `/devchat.json`: its `version` and its intent `contract`, which a release 1 app
- * (no `contract` field) has as 1. Returns null when the app does not answer as devchat, so a board
- * without the app still syncs its todos and work items, and no message write is queued for it.
+ * (no `contract` field) has as 1. Returns null when no devchat app is there (`readAppJson`), so a
+ * board without the app still syncs its todos and work items, and no message write is queued for it.
  */
 const readAppInfo = async (client) => appInfoOf(await readAppJson(client))
 
 // The version reaches printed errors, so it must be one line: a board label value.
-const appInfoOf = (info) => info && { version: isLabelValue(info.version) ? info.version : null, contract: Number.isSafeInteger(info.contract) ? info.contract : 1 }
+// `mcp` only while the app serves `/mcp`: the outbox then flushes through its `post`.
+const appInfoOf = (info) => info && {
+  version: isLabelValue(info.version) ? info.version : null,
+  contract: Number.isSafeInteger(info.contract) ? info.contract : 1,
+  ...(info.mcp === 1 ? { mcp: 1 } : {}),
+}
 
-/** The app's `/devchat.json` as it answered, or null when no devchat app answered beside the board. */
+/**
+ * The app's `/devchat.json` as it answered, or null when no devchat app is there: a `404`, or JSON
+ * that is not devchat's. Any other failure, such as a `5xx`, a timeout, or a body that is not JSON,
+ * says nothing of the app, so it throws `SyncStop`: a sync then sends nothing, since it cannot tell
+ * whether writes go through `/mcp` or Board, and keeps the snapshot and the app it holds.
+ */
 const readAppJson = async (client) => {
   let info
   try {
     info = await client.app()
   } catch (error) {
-    if (error instanceof SyncStop) return null
+    if (error instanceof SyncStop && error.status === 404) return null
     throw error
   }
   return isRecord(info) && info.app === 'devchat' ? info : null
@@ -1296,7 +1341,7 @@ const flush = async ({ client, config, env, epoch, app, out, outcomes }) => {
     if (entry.contract !== undefined && contractProblem(app, need)) {
       return { message: `${name} is ${need.noun}, and ${contractProblem(app, need)}: nothing is sent until the host runs ${need.deploy}`, brief: need.brief }
     }
-    await sendEntry({ client, env, name, path, entry, epoch, out, outcomes })
+    await sendEntry({ client, env, name, path, entry, epoch, app, out, outcomes })
   }
   return null
 }
@@ -1319,21 +1364,49 @@ const keptLaneTodo = ({ env, name, entry, config, out, outcomes }) => {
   return true
 }
 
-// Posts one checked outbox file and records what the board did with it.
-const sendEntry = async ({ client, env, name, path, entry, epoch, out, outcomes }) => {
+/**
+ * Posts an entry's intent through the host's MCP `post` (docs/layout.md, MCP), which verifies this
+ * machine and decides the intent at once. Answers the `inbox` post that holds it, whose decision the
+ * sync reads as for a Board post, or the refusal when the host wrote nothing. Any other answer, a
+ * refused machine check among them, stops the run and the entry stays queued: it never goes to
+ * Board instead, which would make a verified write a claim again.
+ */
+const postThroughMcp = async ({ client, entry }) => {
+  const answer = await client.tool('post', parseJson(parseJson(entry.body).text))
+  if (answer.rid !== entry.target) throw new SyncStop('POST /mcp answered for another rid')
+  if (isMessageId(answer.inbox) && (answer.applied === true || isString(answer.refused))) return { inboxId: answer.inbox }
+  if (answer.inbox === undefined && isString(answer.refused) && /^[a-z][a-z-]{0,31}$/u.test(answer.refused)) return { refused: answer.refused }
+  throw new SyncStop('POST /mcp sent an unexpected answer')
+}
+
+/** Posts an entry to Board's `inbox`: the `inbox` post's ID, or `taken` when another post holds its id. */
+const postToBoard = async ({ client, entry }) => {
   const answer = await client.post({ body: entry.body, profile: entry.profile })
+  if (answer?.duplicateId) return { taken: true }
+  if (!isMessageId(answer?.message?.id)) throw new SyncStop('POST /messages sent no message ID')
+  return { inboxId: answer.message.id }
+}
+
+// Posts one checked outbox file, through the host's MCP `post` when it has one, and records what came of it.
+const sendEntry = async ({ client, env, name, path, entry, epoch, app, out, outcomes }) => {
+  const answer = app?.mcp === 1 ? await postThroughMcp({ client, entry }) : await postToBoard({ client, entry })
   // Another post holds this id on the board: this one can never be sent, and the rest of the
   // outbox can.
-  if (answer?.duplicateId) {
+  if (answer.taken) {
     rejectOutboxFile({ env, name, problem: 'already on the board', out })
     outcomes.set(name, { taken: true })
     return
   }
-  if (!isMessageId(answer?.message?.id)) throw new SyncStop('POST /messages sent no message ID')
+  // The host refused it and wrote nothing, so no `inbox` post carries the refusal for sync to read.
+  if (answer.refused) {
+    rejectOutboxFile({ env, name, problem: `the host refused it: ${answer.refused}`, out })
+    outcomes.set(name, { refused: answer.refused })
+    return
+  }
   // The sent copy keeps the board's `inbox` ID and the epoch it was sent under. It is written
   // before the queued file goes, so a crash between the two sends the file again, which the post
   // `id` turns into a replay.
-  writeJsonAtomic(join(sentDir(env), name), { ...entry, inboxId: answer.message.id, epoch, sentAt: new Date().toISOString() })
+  writeJsonAtomic(join(sentDir(env), name), { ...entry, inboxId: answer.inboxId, epoch, sentAt: new Date().toISOString() })
   ignoreMissing(() => unlinkSync(path))
   outcomes.set(name, { sent: true })
   out(`sent ${entry.target}`)
@@ -2731,16 +2804,43 @@ const boardCheck = async ({ config, snapshot }) => {
   }
 }
 
-// The devchat app beside the board, from its `/devchat.json`. It only reports: a release 1 app, or
-// none, still serves todos and work items. A release 1 app has no `t3`, which reads as off.
-const appCheck = async ({ config }) => {
+// The devchat app beside the board, from its `/devchat.json`. A release 1 app, or none, still serves
+// todos and work items; an app that fails to answer stops sync. A release 1 app has no `t3`, which reads as off.
+const appChecks = async ({ config }) => {
   const client = boardClient({ boardUrl: config.boardUrl, signal: AbortSignal.timeout(doctorTimeoutMs) })
-  const info = await readAppJson(client)
+  let info
+  try {
+    info = await readAppJson(client)
+  } catch (error) {
+    if (!(error instanceof SyncStop)) throw error
+    return [{ ok: false, line: `app: ${error.message}; sync stops, and writes wait in the outbox` }]
+  }
   const app = appInfoOf(info)
-  if (!app) return { ok: true, line: `app: ${contractProblem(app)}, so messages wait` }
+  if (!app) return [{ ok: true, line: `app: ${contractProblem(app)}, so messages wait` }]
   const t3 = isLabelValue(info.t3?.state) ? info.t3.state : 'off'
   const contract = contractProblem(app) ? `intent contract ${app.contract}, under the ${messageContract} messages need` : `intent contract ${app.contract}`
-  return { ok: true, line: `app: devchat ${app.version ?? 'of an unknown version'}, ${contract}, T3 ${t3}` }
+  const line = { ok: true, line: `app: devchat ${app.version ?? 'of an unknown version'}, ${contract}, T3 ${t3}` }
+  return app.mcp === 1 ? [line, await whoamiCheck({ config, client })] : [line]
+}
+
+/**
+ * Who the host verifies this machine to be, through its MCP `whoami`, or the step of the machine
+ * check that refused it (`no-peer`, `whois`, `machine`): writes wait while it fails. It fails, too,
+ * when the host names this machine otherwise than its config does, since writes then carry the host's name.
+ */
+const whoamiCheck = async ({ config, client }) => {
+  let who
+  try {
+    who = await client.tool('whoami', {})
+  } catch (error) {
+    if (!(error instanceof SyncStop)) throw error
+    return { ok: false, line: `mcp: ${error.message}; writes wait in the outbox` }
+  }
+  const shown = (value) => (isLabelValue(value) ? value : 'unknown')
+  const t3 = shown(who.t3)
+  const same = who.machine === config.machine
+  const line = `mcp: whoami machine ${shown(who.machine)}, env ${shown(who.env)}, contract ${Number.isSafeInteger(who.contract) ? who.contract : 'unknown'}, T3 ${t3}`
+  return { ok: same, line: same ? line : `${line}, but this machine's config says ${config.machine}: its writes carry ${shown(who.machine)}` }
 }
 
 // The sync timer `devchat setup` installs: a systemd user timer on Linux, a launchd agent on macOS.
@@ -2776,7 +2876,7 @@ const doctorChecks = async ({ env, cwd }) => {
     checks.push({ ok: false, line: `snapshot: ${error.message}` })
   }
   if (config.mode === 'off') return checks
-  return [...checks, await boardCheck({ config, snapshot }), await appCheck({ config }), timerCheck()]
+  return [...checks, await boardCheck({ config, snapshot }), ...await appChecks({ config }), timerCheck()]
 }
 
 const doctor = async ({ args, env, cwd, out }) => {

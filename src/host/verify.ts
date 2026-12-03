@@ -231,6 +231,8 @@ export const appInfo = z.object({
     state: z.enum(['off', 'connected', 'not-connected', 'mode-denied']), expiresAt: z.iso.datetime().optional(), access: t3Access.optional(), origin: t3Origin.optional(),
   }).strict(),
   push: z.object({ enabled: z.boolean() }).strict(),
+  // `1` when the app serves its MCP server at `/mcp` (hub plan §1.2).
+  mcp: z.literal(1).optional(),
 }).strict()
 
 /** `systemctl is-active` for a unit: `active`, `inactive`, `failed`, and so on, or `unknown` when it answers nothing. */

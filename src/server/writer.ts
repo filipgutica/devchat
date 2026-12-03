@@ -4,7 +4,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, type Intent, type LaunchWrite, type RefusalReason, type UserPostWrite,
+  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, refusalReasons, type Intent, type LaunchWrite, type RefusalReason, type UserPostWrite,
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
@@ -149,7 +149,7 @@ async function writeCanonical(write: () => Promise<MessageView>): Promise<Messag
     if (!(error instanceof BoardError)) throw error
     const refused = error.status === 400 ? 'invalid' : error.status === 409 && error.code === 'duplicate_id' ? 'taken' : null
     if (!refused) throw error
-    console.error(`devchat: board refused a canonical post (${error.code}): ${error.message}`)
+    console.error(`devchat: board refused a post for good (${error.code}): ${error.message}`)
     return refused
   }
 }
@@ -212,6 +212,24 @@ type WriterOptions = {
 /** What the route's T3 check found for a launch: the root's `env` from the machine map, and its repo from T3's project. */
 type LaunchChecked = { env: string; repo: string }
 
+/**
+ * The client ID of the app's own `inbox` post for an MCP `post` of `rid`. Client IDs are scoped by
+ * author, so the app's IDs share one space: a bare rid would let a caller take an ID the app needs
+ * later, such as `app:<rid>` for a canonical post or `out:<id>` for a delivery record. No other
+ * app post uses the `mcp:` prefix, and `rid`'s 196 characters leave room for it in Board's 200.
+ */
+const mcpInboxId = (rid: string) => `mcp:${rid}`
+
+/** The app's mark on an `inbox` post MCP `post` wrote: the intent's rid, the machine whois verified, and the board epoch then. */
+type VerifiedPost = { rid: string; machine: string; epoch: string | null }
+
+/**
+ * What came of an intent MCP `post` gave the app (hub plan §1.2): applied, or refused with the
+ * ingest's reason. `inbox` is the Board message ID of the app's own `inbox` post for it, when one
+ * holds the intent: a client reads its decision there as for its own posts (`applied`, `refused`).
+ */
+export type PostDecision = { rid: string; inbox: string; applied: true } | { rid: string; inbox?: string; refused: RefusalReason }
+
 /** Why the app refuses a UI write it parsed: see `writeUser`. */
 export type UserWriteRefusal = 'repo' | 'root' | 're' | 'invalid' | 'conflict'
 
@@ -223,6 +241,16 @@ export type UserWriteRefusal = 'repo' | 'root' | 're' | 'invalid' | 'conflict'
  */
 export function createStateWriter({ settings, stateFile, openBoard = () => board() }: WriterOptions) {
   let inboxSchedulesCanceled = 0
+  /**
+   * The `inbox` posts MCP `post` wrote, by the Board message ID the app's own write returned: only
+   * those roots get `mv` (hub plan §2.1). `mv` never comes from inbox text: `intentSchema` refuses
+   * it, and a client's post, even one with the same rid, has another message ID, since Board keeps
+   * the app's client IDs apart from every other author's. A mark is set only once Board accepted
+   * the app's write, in the writer's queue, so no pass sees the post before its mark. It lives only
+   * in this process: a restart before the pass that decides the post loses it, and that root then
+   * lacks `mv`, though its `machine` is the verified one the app wrote into the intent.
+   */
+  const verifiedPosts = new Map<string, VerifiedPost>()
   // The tail of the queue of passes and UI writes. A failed task still lets the next one start.
   let queue: Promise<unknown> = Promise.resolve()
   function exclusive<T>(task: () => Promise<T>): Promise<T> {
@@ -241,7 +269,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * The text and labels of the canonical post `intent` stands for. A root's routing labels are set
    * here, once; no later post or fold changes them.
    */
-  function canonicalPost(intent: PostIntent): { text: string; labels: Labels } | RefusalReason {
+  function canonicalPost(intent: PostIntent, verified: boolean): { text: string; labels: Labels } | RefusalReason {
     if (intent.kind === 'msg') {
       const kind = intent.summary === 1 ? 'summary' : undefined
       return withDigest({ text: intent.text, labels: definedLabels({ rid: intent.rid, by: intent.by, repo: intent.repo, kind }) })
@@ -260,6 +288,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
           harness: intent.harness,
           issue: intent.kind === 'work' ? intent.issue : undefined,
           work: intent.kind === 'todo' && intent.work === 1 ? '1' : undefined,
+          // `mv`: whois verified `machine` (MCP `post`), so it is no client's claim.
+          mv: verified ? '1' : undefined,
         }),
       })
     }
@@ -280,7 +310,14 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   /** Whether `written`, the app's post `app:<rid>`, is the canonical post of this very intent. A rid reused by another intent is not. */
   function isReplay(intent: PostIntent, written: MessageView, post: { text: string; labels: Labels }, target: MessageView | null) {
-    if (!('root' in intent)) return isWrittenAs(written, { channel: intent.channel, parent: null, ...post })
+    if (!('root' in intent)) {
+      // `mv` one way only. A root written with `mv` replays its intent without the mark, which lives
+      // only in this process (`verifiedPosts`): after a restart, or a pass that failed after the
+      // write, the same inbox post comes back unmarked. A root without `mv` is no replay of an
+      // intent with it: the client's claim came first, and stays one.
+      const labels = written.labels.mv === '1' && post.labels.mv === undefined ? { ...post.labels, mv: '1' } : post.labels
+      return isWrittenAs(written, { channel: intent.channel, parent: null, text: post.text, labels })
+    }
     return target !== null && isWrittenAs(written, { channel: target.channel, parent: target.id, ...post })
   }
 
@@ -339,8 +376,12 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return null
   }
 
-  /** Writes the canonical post for one `inbox` root, or says why it is refused. */
-  async function ingest(port: BoardPort, message: MessageView): Promise<RefusalReason | null> {
+  /**
+   * Writes the canonical post for one `inbox` root, or says why it is refused. `mark` is the app's
+   * own mark when this very inbox post is one MCP `post` wrote: its root gets `mv` only when the
+   * intent still has the rid and the machine the mark names.
+   */
+  async function ingest(port: BoardPort, message: MessageView, mark: VerifiedPost | undefined): Promise<RefusalReason | null> {
     if (message.re !== null) return 'reply'
     let json: unknown
     try {
@@ -352,7 +393,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (!parsed.success) return 'invalid'
     const intent = parsed.data
     if (intent.kind === 'ack') return applyAck(port, intent)
-    const post = canonicalPost(intent)
+    const verified = mark !== undefined && mark.rid === intent.rid && 'machine' in intent && intent.machine === mark.machine
+    const post = canonicalPost(intent, verified)
     if (typeof post === 'string') return post
     const target = 'root' in intent ? await findOwn(port, `app:${intent.root}`) : null
     // The decision already made: this intent's canonical post means it was applied, whatever was
@@ -375,7 +417,9 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     for await (const page of channelPages(port, channels.inbox, after)) {
       for (const message of page.messages) {
         if (message.id === marker.id || message.deleted || message.labels.refused !== undefined) continue
-        const reason = await ingest(port, message)
+        const reason = await ingest(port, message, verifiedPosts.get(message.id))
+        // The pass that decides a post uses its mark up; a pass that fails before keeps it for the next.
+        verifiedPosts.delete(message.id)
         if (reason) await port.setLabels(message.id, { set: { refused: reason } })
       }
       // Only now: every intent of the page has its canonical post and its root labels, or `refused`.
@@ -389,6 +433,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     await cancelInboxSchedules(port)
 
     const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
+    // A restored board reuses message IDs: a mark made under another epoch could name a client's post.
+    for (const [id, mark] of verifiedPosts) if (mark.epoch !== epoch) verifiedPosts.delete(id)
     const saved = await readAppState(stateFile)
     // A new epoch means a restored board: every cursor holds an old board's message IDs.
     const fresh = saved === null || saved.epoch !== epoch
@@ -410,6 +456,42 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   type UserWriteResult = { rid: string; state: Labels; replayed: boolean } | { refused: UserWriteRefusal }
+
+  /** What the app decided for its own `inbox` post `id` of `rid`, or null while no pass has. */
+  async function decisionOf(port: BoardPort, rid: string, id: string): Promise<PostDecision | null> {
+    const { refused: label } = (await port.getPost(mcpInboxId(rid))).labels
+    const refused = refusalReasons.find((reason) => reason === label)
+    if (refused) return { rid, inbox: id, refused }
+    const applied = (await findOwn(port, appMarker.id))?.labels.applied
+    return applied !== undefined && BigInt(id) <= BigInt(applied) ? { rid, inbox: id, applied: true } : null
+  }
+
+  /**
+   * MCP `post` (hub plan §1.2): writes `intent` into `inbox` as the app, with `mcp:<rid>` as its
+   * client ID (`mcpInboxId`) and a `digest` label, marks it with `machine` when whois verified it,
+   * runs one pass, and answers the decision. Board answers a repeat of the app's own client ID with
+   * the post that landed, whatever its text (Board 0.56.1, `docs/04-reference/02-board.md`, `post`),
+   * so a retry writes nothing twice and answers the first decision; a `digest` that differs means an
+   * earlier `post` of the rid with another intent, and refuses it `rid` with nothing marked. A client's
+   * own `inbox` post with the same rid is another post (`verifiedPosts`); the pass decides between
+   * the two as for any reused rid. It runs in the writer's queue, so it never interleaves with a
+   * pass. It can overlap the bridge's run after a pass, as a UI write does.
+   */
+  async function postIntent({ intent, machine }: { intent: Intent; machine: string | null }): Promise<PostDecision> {
+    const port = createBoardPort(openBoard())
+    const { rid } = intent
+    const { text, labels } = withDigest<{ text: string; labels: Labels }>({ text: JSON.stringify(intent), labels: {} })
+    const message = await writeCanonical(() => port.post(channels.inbox, { id: mcpInboxId(rid), text, labels }))
+    if (message === 'invalid') return { rid, refused: 'invalid' }
+    if (message === 'taken' || message.labels.digest !== labels.digest) return { rid, refused: 'rid' }
+    const decided = await decisionOf(port, rid, message.id)
+    if (decided) return decided
+    if (machine !== null) verifiedPosts.set(message.id, { rid, machine, epoch: (await findOwn(port, boardMarker.id))?.labels.epoch ?? null })
+    await runPass()
+    const decision = await decisionOf(port, rid, message.id)
+    if (!decision) throw new Error('the pass did not decide the app\'s inbox post')
+    return decision
+  }
 
   /** The live root a UI write goes under, in one of `channels`, or null. */
   async function userWriteRoot(port: BoardPort, rootRid: string, allowed: readonly string[]) {
@@ -581,6 +663,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     /** Runs another UI write, such as a guidance write, in the same queue, so it never interleaves with a pass or a post. */
     serialize: <T>(task: () => Promise<T>) => exclusive(task),
     mirror: (input: Parameters<typeof mirrorAnswer>[0]) => exclusive(() => mirrorAnswer(input)),
+    post: (input: Parameters<typeof postIntent>[0]) => exclusive(() => postIntent(input)),
     stats: () => ({ inboxSchedulesCanceled }),
   }
 }

@@ -1,5 +1,6 @@
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
@@ -9,6 +10,7 @@ import { guardReason } from './guard.ts'
 import { createIngestLoop } from './ingest-loop.ts'
 import { createPush } from './push.ts'
 import { createT3Connection } from './t3-connection.ts'
+import { createLocalWhois } from './whois.ts'
 import { createStateWriter } from './writer.ts'
 
 // The app runs as the service account on loopback only; `tailscale serve` is its one way in.
@@ -32,6 +34,8 @@ const server = createApp({
     settings, guard: guardReason, writer, onWrite: () => void loop.wake(),
     ...(t3 ? { bridge: t3.bridge, sendWork: t3.sendWork, t3: { status: t3.bridge.status, access: t3.client.access, connect: t3.client.connect } } : {}),
   },
+  // The MCP server (hub plan §1.2): a client's machine verified through tailscaled's whois.
+  mcp: { settings, whois: createLocalWhois(), hostname: hostname(), writer, onWrite: () => void loop.wake() },
 })
 server.listen(settings.appPort, '127.0.0.1')
 await once(server, 'listening')

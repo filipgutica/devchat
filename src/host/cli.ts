@@ -25,7 +25,7 @@ const usage = `usage: devchat-host <command> [options]
   install     set up the devchat host with one sudo prompt (prints every step first)
               --login <tailnet login> --host <name>.ts.net [--https-port 8443]
               [--board-port 4100] [--app-port 4101] [--allowlist <owner,...>]
-              [--machine <name>=<T3 environment ID>]... [--push on|off]
+              [--machine <name>=<T3 environment ID>]... [--push on|off] [--mcp on|off]
               [--t3-origin http://127.0.0.1:<port>] [--t3-access <level>]
               [--coordinator-project <id>] [--coordinator-model <instance>/<model>] [--summary-time <HH:MM>]
               [--launch-model <instance>/<model>]... [--node <path>] [--no-expose] [--dry-run]
@@ -33,7 +33,8 @@ const usage = `usage: devchat-host <command> [options]
               --machine, or --launch-model clears it, and --t3-origin '' turns the T3 connection
               off. Levels: read-only, approval-required, auto-accept-edits, auto, full-access. The
               summary time defaults to 08:00. Send work offers the --launch-model models in order,
-              claudeAgent/claude-opus-5-5 then codex/gpt-6.2-sol when none is set.
+              claudeAgent/claude-opus-5-5 then codex/gpt-6.2-sol when none is set. --mcp (default on)
+              serves /mcp, which verifies each machine's name, while the machine map names any.
   verify      run the release 1 trust checks from your own account, without sudo
               --login <tailnet login> --host <name>.ts.net [ports as install] [--no-expose]
   status      show the services and what the app reports   [--app-port 4101] [--wait <seconds>]
@@ -67,6 +68,7 @@ const settingFlags = {
   allowlist: { type: 'string' },
   machine: { type: 'string', multiple: true },
   push: { type: 'string' },
+  mcp: { type: 'string' },
   't3-origin': { type: 'string' },
   't3-access': { type: 'string' },
   'coordinator-project': { type: 'string' },
@@ -88,7 +90,7 @@ async function ask(question: string) {
 
 type SettingValues = {
   login?: string; host?: string; 'https-port'?: string; 'board-port'?: string; 'app-port'?: string
-  allowlist?: string; machine?: string[]; push?: string; 't3-origin'?: string; 't3-access'?: string
+  allowlist?: string; machine?: string[]; push?: string; mcp?: string; 't3-origin'?: string; 't3-access'?: string
   'coordinator-project'?: string; 'coordinator-model'?: string; 'summary-time'?: string; 'launch-model'?: string[]
 }
 

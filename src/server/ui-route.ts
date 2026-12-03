@@ -77,17 +77,18 @@ const launchRefusals: Record<LaunchRefusal, [number, string]> = {
   t3: [503, 'T3 did not answer'],
 }
 
-const json = (response: ServerResponse, status: number, body: unknown) => void response
+export const json = (response: ServerResponse, status: number, body: unknown) => void response
   .writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
   .end(JSON.stringify(body))
 
 /** A header's one value, or undefined when it is missing or sent more than once. */
-const header = (request: IncomingMessage, name: string) => {
+export const header = (request: IncomingMessage, name: string) => {
   const values = request.headersDistinct[name]
   return values?.length === 1 ? values[0] : undefined
 }
 
-async function readBody(request: IncomingMessage) {
+/** A request's body as text, or null past 64 KiB. */
+export async function readBody(request: IncomingMessage) {
   let size = 0
   const chunks: Buffer[] = []
   for await (const chunk of request as AsyncIterable<Buffer>) {
@@ -203,6 +204,29 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
 }
 
 /**
+ * The first check of every request the tailnet sends the app's routes, the UI route's and `/mcp`:
+ * `tailscale serve` is the only way in, and it forwards the client's `Host` unchanged, `<host>:<https
+ * port>`, or `<host>` on 443, and sets `Tailscale-User-Login`. So a request must carry exactly that
+ * `Host` and the configured login, each once; only the dev host also takes its `loopbackAliases`
+ * (see `UiRouteOptions`). Answers the refusal, or null when the request passes.
+ */
+export function tailnetGate({ settings, loopbackAliases = [] }: { settings: Pick<Settings, 'login' | 'host' | 'httpsPort'>; loopbackAliases?: readonly string[] }) {
+  if (loopbackAliases.length > 0 && !['127.0.0.1', 'localhost'].includes(settings.host.toLowerCase())) {
+    throw new Error(`loopbackAliases need a loopback host, 127.0.0.1 or localhost, not ${settings.host}`)
+  }
+  const port = settings.httpsPort === 443 ? '' : `:${settings.httpsPort}`
+  /** The `Host` values the route takes: the one host, and in the dev host its loopback aliases too. */
+  const authorities = [settings.host, ...loopbackAliases].map((name) => `${name.toLowerCase()}${port}`)
+  const wrongHost = loopbackAliases.length > 0 ? { error: 'wrong host', hosts: authorities } : { error: 'wrong host' }
+  return (request: IncomingMessage): { status: number; body: object } | null => {
+    const host = header(request, 'host')
+    if (host === undefined || !authorities.includes(host)) return { status: 403, body: wrongHost }
+    if (header(request, 'tailscale-user-login')?.toLowerCase() !== settings.login) return { status: 403, body: { error: 'wrong login' } }
+    return null
+  }
+}
+
+/**
  * The UI route (§12): the browser's one way to write, and the reads its views need, under
  * `/api/ui/`. `tailscale serve` is the only way in, and it forwards the browser's `Host` unchanged:
  * `<host>:<https port>`, or `<host>` on 443. So every request must carry exactly that `Host` and the
@@ -220,13 +244,7 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
  * an attacker), and the client CLI holds no code that calls this route.
  */
 export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bridge, push, t3, sendWork, loopbackAliases = [] }: UiRouteOptions) {
-  if (loopbackAliases.length > 0 && !['127.0.0.1', 'localhost'].includes(settings.host.toLowerCase())) {
-    throw new Error(`loopbackAliases need a loopback host, 127.0.0.1 or localhost, not ${settings.host}`)
-  }
-  const port = settings.httpsPort === 443 ? '' : `:${settings.httpsPort}`
-  /** The `Host` values the route takes: the one host, and in the dev host its loopback aliases too. */
-  const authorities = [settings.host, ...loopbackAliases].map((name) => `${name.toLowerCase()}${port}`)
-  const wrongHost = loopbackAliases.length > 0 ? { error: 'wrong host', hosts: authorities } : { error: 'wrong host' }
+  const gate = tailnetGate({ settings, loopbackAliases })
 
   /**
    * The checks every write passes after the Host and login: a same-origin request from the devchat
@@ -460,9 +478,8 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
 
   /** Answers a request under `/api/ui/`. */
   return async (request: IncomingMessage, response: ServerResponse, url: URL) => {
-    const host = header(request, 'host')
-    if (host === undefined || !authorities.includes(host)) return json(response, 403, wrongHost)
-    if (header(request, 'tailscale-user-login')?.toLowerCase() !== settings.login) return json(response, 403, { error: 'wrong login' })
+    const refused = gate(request)
+    if (refused) return json(response, refused.status, refused.body)
     const name = url.pathname.slice('/api/ui/'.length)
     if (name === 'posts') {
       if (request.method !== 'POST') return void response.writeHead(405, { Allow: 'POST' }).end()

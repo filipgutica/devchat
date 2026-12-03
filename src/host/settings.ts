@@ -62,6 +62,11 @@ const summaryTime = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'HH:MM, 
 
 /** Push notifications (§14): off unless enabled. */
 const push = z.object({ enabled: z.boolean() }).strict()
+/**
+ * The MCP server at `/mcp` (hub plan §1.2): on unless turned off, and served only with a machine
+ * map. Off, clients post to Board's `inbox` again, each `machine` a claim (hub plan §9 P9).
+ */
+const mcp = z.object({ enabled: z.boolean() }).strict()
 /** The app's T3 connection (§13): where T3 listens and the access level it asks for. */
 const t3 = z.object({ origin: t3Origin, access: t3Access }).strict()
 /**
@@ -95,6 +100,7 @@ export const installSettingsSchema = z.object({
   machines: machines.optional(),
   // A field each flag sets; install merges it into the installed block (`mergeSettings`).
   push: push.optional(),
+  mcp: mcp.optional(),
   t3: z.object({ origin: t3Origin.or(z.literal('')).optional(), access: t3Access.optional() }).strict().optional(),
   coordinator: coordinator.partial().strict().optional(),
   // `--launch-model`, repeatable: an empty list clears the installed models, so the defaults apply.
@@ -108,6 +114,7 @@ export const settingsSchema = installSettingsSchema.extend({
   allowlist: allowlist.default([]),
   machines: machines.default({}),
   push: push.optional(),
+  mcp: mcp.optional(),
   t3: t3.optional(),
   coordinator: coordinator.optional(),
   /** The models Send work offers, in order; without it, `defaultLaunchModels`. */
@@ -115,6 +122,9 @@ export const settingsSchema = installSettingsSchema.extend({
 }).strict()
 
 export type Settings = z.infer<typeof settingsSchema>
+
+/** Whether the app serves `/mcp`: the setting is not off, and the machine map names a machine whois can verify. */
+export const servesMcp = (settings: Pick<Settings, 'mcp' | 'machines'>) => settings.mcp?.enabled !== false && Object.keys(settings.machines).length > 0
 
 /** The models Send work offers: the host's `launchModels`, or the defaults. */
 export const launchModelsOf = ({ launchModels }: Pick<Settings, 'launchModels'>): readonly string[] => launchModels ?? defaultLaunchModels
@@ -137,22 +147,25 @@ export function listFlags({ allowlist, machine, 'launch-model': launchModel }: {
 }
 
 /**
- * The `push`, `t3`, and `coordinator` blocks from install's flags, each with only the fields its
- * flags set. `--t3-origin ''` clears the T3 connection.
+ * The `push`, `mcp`, `t3`, and `coordinator` blocks from install's flags, each with only the fields
+ * its flags set. `--t3-origin ''` clears the T3 connection.
  */
 export function blockFlags(values: {
-  push?: string | undefined; 't3-origin'?: string | undefined; 't3-access'?: string | undefined
+  push?: string | undefined; mcp?: string | undefined; 't3-origin'?: string | undefined; 't3-access'?: string | undefined
   'coordinator-project'?: string | undefined; 'coordinator-model'?: string | undefined; 'summary-time'?: string | undefined
 }) {
   const defined = <T extends object>(block: T) => {
     const fields = Object.fromEntries(Object.entries(block).filter(([, value]) => value !== undefined))
     return Object.keys(fields).length === 0 ? undefined : fields
   }
-  if (values.push !== undefined && values.push !== 'on' && values.push !== 'off') throw new Error(`--push ${values.push}: use on or off`)
+  for (const flag of ['push', 'mcp'] as const) {
+    if (values[flag] !== undefined && values[flag] !== 'on' && values[flag] !== 'off') throw new Error(`--${flag} ${values[flag]}: use on or off`)
+  }
   const t3 = defined({ origin: values['t3-origin'], access: values['t3-access'] })
   const coordinator = defined({ projectId: values['coordinator-project'], model: values['coordinator-model'], summaryTime: values['summary-time'] })
   return {
     ...(values.push === undefined ? {} : { push: { enabled: values.push === 'on' } }),
+    ...(values.mcp === undefined ? {} : { mcp: { enabled: values.mcp === 'on' } }),
     ...(t3 ? { t3 } : {}),
     ...(coordinator ? { coordinator } : {}),
   }
@@ -171,8 +184,9 @@ export function mergeSettings(update: InstallSettings, current: Settings | null)
   if (coordinator && (coordinator.projectId === undefined || coordinator.model === undefined)) {
     throw new Error('set the coordinator with both --coordinator-project and --coordinator-model')
   }
-  const { push: _push, t3: _t3, coordinator: _coordinator, launchModels: _launchModels, ...rest } = update
+  const { push: _push, mcp: _mcp, t3: _t3, coordinator: _coordinator, launchModels: _launchModels, ...rest } = update
   const push = update.push ?? current?.push
+  const mcp = update.mcp ?? current?.mcp
   // An empty `--launch-model` leaves none, so Send work offers the defaults.
   const launchModels = update.launchModels ?? current?.launchModels
   return settingsSchema.parse({
@@ -181,6 +195,7 @@ export function mergeSettings(update: InstallSettings, current: Settings | null)
     machines: update.machines ?? current?.machines,
     ...(launchModels && launchModels.length > 0 ? { launchModels } : {}),
     ...(push ? { push } : {}),
+    ...(mcp ? { mcp } : {}),
     ...(t3 ? { t3 } : {}),
     ...(coordinator ? { coordinator } : {}),
   })
@@ -191,7 +206,7 @@ export function mergeSettings(update: InstallSettings, current: Settings | null)
  * 'kept'`, what a missing flag means) and its run (`'none'`, the merged settings).
  */
 export function describeLists(
-  { allowlist, machines, push, t3, coordinator, launchModels }: Pick<InstallSettings, 'allowlist' | 'machines' | 'push' | 't3' | 'coordinator' | 'launchModels'>,
+  { allowlist, machines, push, mcp, t3, coordinator, launchModels }: Pick<InstallSettings, 'allowlist' | 'machines' | 'push' | 'mcp' | 't3' | 'coordinator' | 'launchModels'>,
   absent: 'kept' | 'none' = 'kept',
 ) {
   const kept = 'kept from the installed app.json, empty on a first install'
@@ -201,9 +216,10 @@ export function describeLists(
   const fields = (block: object | undefined) => (block === undefined ? absent
     : Object.entries(block).map(([key, value]) => `${key}=${String(value) || 'cleared'}`).join(', '))
   const pushed = push === undefined ? (absent === 'kept' ? 'kept' : 'off') : push.enabled ? 'on' : 'off'
+  const served = mcp === undefined ? (absent === 'kept' ? 'kept' : 'on') : mcp.enabled ? 'on' : 'off'
   const defaults = `the defaults, ${defaultLaunchModels.join(', ')}`
   const models = launchModels === undefined ? (absent === 'kept' ? 'kept' : defaults) : launchModels.join(', ') || defaults
-  return `allowlist: ${list}; machines: ${map}; push: ${pushed}; t3: ${fields(t3)}; coordinator: ${fields(coordinator)}; launch models: ${models}`
+  return `allowlist: ${list}; machines: ${map}; push: ${pushed}; mcp: ${served}; t3: ${fields(t3)}; coordinator: ${fields(coordinator)}; launch models: ${models}`
 }
 
 export const defaultPorts = { httpsPort: 8443, boardPort: 4100, appPort: 4101 } as const

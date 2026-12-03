@@ -1076,6 +1076,21 @@
         "by": "agent"
       },
       "refused": "invalid"
+    },
+    {
+      "name": "mv in an intent is invalid: only the app sets it, on a root MCP post wrote with the machine whois verified",
+      "intent": {
+        "v": 1,
+        "rid": "work-mv",
+        "kind": "work",
+        "channel": "work",
+        "text": "Claims the mark.",
+        "by": "agent",
+        "repo": "example/project",
+        "machine": "laptop",
+        "mv": "1"
+      },
+      "refused": "invalid"
     }
   ]
 }
