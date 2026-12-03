@@ -1102,7 +1102,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (!attempt) return 'refused'
     if (attempt.resend) return 'queued'
     if (attempt.request === request) return 'used'
-    if (!attempt.held) return 'refused'
+    // T3 answered a try with the thread it started: the next run finishes the root from that answer.
+    if (!attempt.held || attempt.started) return 'refused'
     attempt.request = request
     attempt.resend = true
     await writeBridgeState(stateFile, state)
@@ -1127,6 +1128,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    */
   const isStoppable = (state: BridgeState, delivery: string) => {
     const attempt = state.attempts[delivery]
+    // A launch T3 started is not given up: the next run sets its root's labels from the saved answer.
+    if (attempt?.started) return false
     return attempt?.refused === true || (attempt?.held === true && attempt.resend !== true) || (attempt?.resend === true && attempt.unchecked === true)
       || state.pending.some(({ rid, refused }) => rid === delivery && refused)
   }
@@ -1172,6 +1175,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (labels.undeliverable === 'given-up') return unconfirmed ? 'given-up-unconfirmed' : 'given-up'
     if (labels.undeliverable !== undefined) return unconfirmed ? 'unconfirmed' : 'undeliverable'
     const attempt = state.attempts[id]
+    // T3 started the launch's thread; only the root's labels wait for the next run.
+    if (attempt?.started) return 'confirming'
     if (attempt?.refused) return attempt.refusal ?? 'refused'
     if (attempt?.resend) return attempt.unchecked ? 'checking' : 'sending'
     if (attempt?.held) return 'uncertain'

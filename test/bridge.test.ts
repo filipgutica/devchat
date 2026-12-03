@@ -2309,6 +2309,32 @@ test('A launch T3 started whose root labels Board failed to set gets them on the
   assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
 })
 
+test('After a lost answer and Send again, a launch T3 started whose root labels Board failed to set reads confirming; Stop trying and Send again are refused until the next run sets them', async (t) => {
+  let boardDown = false
+  const host = await startOriginHost(t, {
+    coordinator: false, mirror: true,
+    beforeLabel: (change) => {
+      if (boardDown && change.set?.thread !== undefined) throw new Error('Board did not answer')
+    },
+  })
+  await launchRoot(host, 1)
+  host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
+  await host.bridge().run()
+  assert.equal(await host.bridge().resend(ui(1), ui(900)), 'resend')
+  boardDown = true
+  await assert.rejects(host.bridge().run())
+  assert.equal((await host.posted(ui(1))).labels.thread, undefined)
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'confirming' }, 'not uncertain: T3 answered with the thread')
+  assert.equal(await host.bridge().stop(ui(1), ui(901)), 'refused', 'a started launch is not given up')
+  assert.equal(await host.bridge().resend(ui(1), ui(902)), 'refused', 'nor launched again')
+  boardDown = false
+  await host.bridge().run()
+  const threadId = host.fake.launched[0]?.threadId
+  assert.ok(threadId)
+  assert.equal((await host.posted(ui(1))).labels.thread, threadId)
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
+})
+
 test('A launch T3 refuses for its model pauses as model-unavailable, also after Send again, is retried each run, and Stop trying ends it', async (t) => {
   const host = await startOriginHost(t, { coordinator: false })
   await launchRoot(host, 1)
