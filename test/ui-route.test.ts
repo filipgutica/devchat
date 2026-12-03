@@ -1624,7 +1624,7 @@ test('On a board with no guidance yet, the Guidance read lists guide/global with
  * the allowlist, one with no repo, and one on GitLab under an allowlisted owner; `desktop` is the host itself with no project (P10); `server`
  * is offline, and the link to `spare` expired.
  */
-async function startSendWorkHost(t: TestContext) {
+async function startSendWorkHost(t: TestContext, { bridge }: { bridge?: NonNullable<Parameters<typeof createApp>[0]['ui']>['bridge'] } = {}) {
   const machines = { laptop: 'env-1', desktop: 'env-host', server: 'env-2', spare: 'env-3' }
   const fake = createT3Fake()
   const link = (environmentId: string, status: 'reachable' | 'unreachable' | 'expired') => ({ environmentId, label: environmentId, status, access: 'full-access', expiresAt: '2099-01-01T00:00:00.000Z' })
@@ -1637,7 +1637,7 @@ async function startSendWorkHost(t: TestContext) {
     { projectId: 'p-4', title: 'Mirror', repository: { canonicalKey: 'gitlab.com/example/project', owner: 'example', name: 'project' } },
   ], 'env-1')
   const sendWork = createSendWork({ t3: fake.port, settings: { machines, allowlist: ['example'] } })
-  const host = await startHost(t, { sendWork, machines })
+  const host = await startHost(t, { sendWork, machines, ...(bridge ? { bridge } : {}) })
   const launch = (fields: Record<string, unknown> = {}) => ({ kind: 'launch', rid: uiRid(), machine: 'laptop', project: 'p-1', model: 'codex/gpt-6.2-sol', text: 'Fix the flaky push test.', ...fields })
   return { ...host, fake, launch }
 }
@@ -1694,6 +1694,18 @@ test('A launch write posts the user\'s work root with machine, env, repo, harnes
   const conflict = await host.write({ ...body, text: 'Another text.' })
   assert.deepEqual([conflict.status, conflict.json().refused], [409, 'conflict'])
   assert.equal((await host.messages('work')).length, 1)
+})
+
+test('A launch has the bridge start its state before the work root is posted, so a run after it never skips the root', async (t) => {
+  const roots: number[] = []
+  let posted = async () => 0
+  const host = await startSendWorkHost(t, { bridge: {
+    resend: async () => 'refused', stop: async () => 'refused', deliveries: async () => ({}), resends: async () => ({}),
+    ensureState: async () => { roots.push(await posted()) },
+  } })
+  posted = async () => (await host.messages('work')).length
+  assert.equal((await host.write(host.launch())).status, 201)
+  assert.deepEqual(roots, [0])
 })
 
 test('A launch is refused, and nothing written, for an unknown machine, an unreachable one, a project not in the machine\'s list now, an off-allowlist or non-GitHub repo, another model, or unguarded text', async (t) => {
