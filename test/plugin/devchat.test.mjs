@@ -329,7 +329,7 @@ test('the hook fails open, prints nothing, and opens no socket', () => {
   assert.deepEqual(networkCalls(), [])
 })
 
-test('the hook rewrites the plugin path file only when the version or root changed', () => {
+test('the hook rewrites the plugin path file when it is missing, its root is gone, or it names an older release, never back', () => {
   const pathFile = () => join(stateDir(), 'plugin-path')
   const { version } = readJson(join(pluginRoot, '.claude-plugin/plugin.json'))
   startSession({ key: 'k', cwd: repos.allowed })
@@ -345,6 +345,10 @@ test('the hook rewrites the plugin path file only when the version or root chang
     startSession({ key: 'k', cwd: repos.allowed })
     assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`, stale)
   }
+  // A newer release, as after an update while this session runs the older plugin: kept.
+  writeFileSync(pathFile(), `${otherRoot}\n999.0.0\n`)
+  startSession({ key: 'k', cwd: repos.allowed })
+  assert.equal(readFileSync(pathFile(), 'utf8'), `${otherRoot}\n999.0.0\n`)
 })
 
 test('admin activate points the plugin path file at the plugin it runs from, in either direction, and doctor fails on an older one', () => {
@@ -369,6 +373,9 @@ test('admin activate points the plugin path file at the plugin it runs from, in 
   writeFileSync(pathFile(), `${otherRoot}\n999.0.0\n`)
   assert.match(doctorLine(), /^ok {3}plugin path file: version 999\.0\.0$/u)
   activate()
+  // A root that is gone: the shim and the timer cannot run it, so doctor fails.
+  writeFileSync(pathFile(), `${join(home, 'removed')}\n0.0.1\n`)
+  assert.match(doctorLine(), /^FAIL plugin path file: stale: .* no longer exists.*devchat admin activate/u)
   assert.equal(devchat({ args: ['admin', 'activate', 'now'] }).status, 1)
 })
 

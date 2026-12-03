@@ -330,16 +330,27 @@ export const recordSession = ({ key, cwd, source, subagent = false, env = proces
 }
 
 /**
- * Writes the plugin path file that the `devchat` shim reads: line 1 is the plugin root, line 2
- * its version. Rewrites it when it is missing, names another version, or names a removed root.
+ * Writes the plugin path file that the `devchat` shim and the sync timer read: line 1 is the plugin
+ * root, line 2 its version. `setup` and `admin activate` select a plugin this way, in either
+ * direction.
+ */
+const selectPluginPath = ({ root, version, env }) => writeAtomic(pluginPathFile(env), `${root}\n${version}\n`)
+
+/**
+ * The session hook's write of the plugin path file: when it is missing, names a removed root, or
+ * names an older release than the session's plugin. It never moves the file back, so a session
+ * still on an older plugin, starting again after a compaction, cannot undo an update. A version
+ * that is not a release (`unknown`) is replaced when it differs.
  */
 export const refreshPluginPath = ({ root, version, env = process.env }) => {
   const path = pluginPathFile(env)
   if (existsSync(path)) {
     const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
-    if (recordedVersion === version && recordedRoot && existsSync(recordedRoot)) return false
+    const releases = releaseParts(version) !== null && releaseParts(recordedVersion) !== null
+    const behind = releases ? isNewerRelease(version, recordedVersion) : recordedVersion !== version
+    if (recordedRoot && existsSync(recordedRoot) && !behind) return false
   }
-  writeAtomic(path, `${root}\n${version}\n`)
+  selectPluginPath({ root, version, env })
   return true
 }
 
@@ -2746,7 +2757,7 @@ const pluginPathCheck = (env) => {
   const path = pluginPathFile(env)
   if (!existsSync(path)) return { ok: true, line: 'plugin path file: missing (the session hook or devchat setup writes it)' }
   const [root, version] = readFileSync(path, 'utf8').split('\n')
-  if (!existsSync(root)) return { ok: true, line: `plugin path file: stale: ${root} no longer exists` }
+  if (!existsSync(root)) return { ok: false, line: `plugin path file: stale: ${root} no longer exists, so the devchat shim and the sync timer cannot run. Run devchat admin activate from the installed plugin` }
   const running = pluginVersion(pluginRoot)
   return isNewerRelease(running, version)
     ? { ok: false, line: `plugin path file: version ${version}, older than this plugin's ${running}: the sync timer still runs it. Run devchat admin activate from this plugin` }
@@ -3106,7 +3117,7 @@ const pluginPathStep = (env) => {
     describe: `write ${path}: plugin root and version`,
     path,
     preflight: () => destinationProblem({ path }),
-    run: () => refreshPluginPath({ root: pluginRoot, version: pluginVersion(pluginRoot), env }),
+    run: () => selectPluginPath({ root: pluginRoot, version: pluginVersion(pluginRoot), env }),
   }
 }
 
@@ -3510,7 +3521,7 @@ const adminActivate = ({ args, env, out }) => {
   const path = pluginPathFile(env)
   const before = existsSync(path) ? readFileSync(path, 'utf8').split('\n')[1] || 'unknown' : 'missing'
   const version = pluginVersion(pluginRoot)
-  writeAtomic(path, `${pluginRoot}\n${version}\n`)
+  selectPluginPath({ root: pluginRoot, version, env })
   out(`plugin path file: ${before} -> ${version} (${pluginRoot})`)
   return 0
 }
