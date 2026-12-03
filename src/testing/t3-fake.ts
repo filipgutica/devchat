@@ -1,4 +1,4 @@
-import { T3Error, type T3Message, type T3Port, type T3Status } from '../server/t3-port.ts'
+import { T3Error, type T3Link, type T3Message, type T3Port, type T3Project, type T3Status } from '../server/t3-port.ts'
 
 type Failure = { kind: 'definite'; state?: T3Status['state'] } | { kind: 'lost' } | { kind: 'timeout' } | { kind: 'missing' }
 /** `ok` lets one call through, so a failure queued after it lands on a later call. */
@@ -9,16 +9,25 @@ type Queued = Failure | { kind: 'ok' }
  * `clientRequestId` already seen replays only within one token session: `changeNamespace()` stands
  * for a re-approval, after which the same ID makes a new message. It counts every call, and
  * separately the actions T3 performed (`accepted`), so a test can tell a resend from a lost answer.
+ *
+ * Each thread lives on one machine: the host's (`hostEnvironment`), or the one a launch or
+ * `addThread` named. A call with another `environmentId` finds no such thread, as T3 answers there.
+ * `targets` records the `environmentId` of each launch, send, and read, in order.
  */
-export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageSize?: number; now?: () => Date } = {}) {
+export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvironment = 'env-host' }: { pageSize?: number; now?: () => Date; hostEnvironment?: string } = {}) {
   const threads = new Map<string, T3Message[]>()
   const requests = new Map<string, string>()
-  const calls = { launch: 0, send: 0, read: 0, status: 0 }
+  const calls = { launch: 0, send: 0, read: 0, status: 0, links: 0, projects: 0 }
+  const targets: { call: 'launch' | 'send' | 'read'; threadId?: string; environmentId: string | undefined }[] = []
+  /** The machine each thread lives on: the host's when none was named. */
+  const homes = new Map<string, string>()
+  let links: T3Link[] = []
+  const projectLists = new Map<string, T3Project[]>()
   const accepted = { launch: 0, send: 0 }
   /** Each launch T3 performed, as it was asked for: the project, the title, and the first message. */
   const launched: { threadId: string; projectId: string; title: string; message: string }[] = []
-  /** Each thread's project and title, as `t3_thread_list` shows them. */
-  const meta = new Map<string, { projectId: string; title: string }>()
+  /** Each thread's project, title, and provider instance, as `t3_thread_list` and a read show them. */
+  const meta = new Map<string, { projectId: string; title: string; providerInstanceId: string }>()
   let namespace = 1
   /** Thread IDs count launches, so a deleted thread's ID is never used again. */
   let launches = 0
@@ -49,6 +58,11 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     return message
   }
 
+  /** The machine a call acts on: the host's own without `environmentId`. */
+  const machine = (environmentId: string | undefined) => environmentId ?? hostEnvironment
+  /** Whether the thread lives on the machine the call names; a thread elsewhere is not found there. */
+  const on = (threadId: string, environmentId: string | undefined) => !threads.has(threadId) || homes.get(threadId) === machine(environmentId)
+
   /** Runs `act` once per `clientRequestId` in this session, as T3 does. */
   function once(clientRequestId: string, act: () => string) {
     const key = `${namespace}:${clientRequestId}`
@@ -60,8 +74,9 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
   }
 
   const port: T3Port = {
-    async launch({ title, projectId, message, clientRequestId }) {
+    async launch({ title, projectId, model, message, clientRequestId, environmentId }) {
       calls.launch += 1
+      targets.push({ call: 'launch', environmentId })
       const failed = failure()
       if (failed && failed.kind !== 'lost') throw thrown(failed)
       const threadId = once(clientRequestId, () => {
@@ -69,7 +84,8 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
         launches += 1
         const id = `thread-${launches}`
         threads.set(id, [])
-        meta.set(id, { projectId, title })
+        homes.set(id, machine(environmentId))
+        meta.set(id, { projectId, title, providerInstanceId: model.split('/', 1)[0] ?? model })
         add(id, 'user', message)
         launched.push({ threadId: id, projectId, title, message })
         return id
@@ -77,10 +93,12 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
       if (failed) throw thrown(failed)
       return { threadId }
     },
-    async send({ threadId, message, clientRequestId }) {
+    async send({ threadId, message, clientRequestId, environmentId }) {
       calls.send += 1
+      targets.push({ call: 'send', threadId, environmentId })
       const failed = failure()
       if (failed && failed.kind !== 'lost') throw thrown(failed)
+      if (!on(threadId, environmentId)) throw missing(threadId)
       const messageId = once(clientRequestId, () => {
         accepted.send += 1
         return add(threadId, 'user', message).id
@@ -88,16 +106,33 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
       if (failed) throw thrown(failed)
       return { messageId }
     },
-    async read({ threadId, limit, beforePosition }) {
+    async read({ threadId, limit, beforePosition, environmentId }) {
       calls.read += 1
+      targets.push({ call: 'read', threadId, environmentId })
       const failed = failure()
       // A read acts on nothing: a lost answer is a refusal, a timeout stays uncertain.
       if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
       const all = threads.get(threadId)
-      if (!all) throw missing(threadId)
+      if (!all || !on(threadId, environmentId)) throw missing(threadId)
       const list = all.filter((message) => beforePosition === undefined || message.position < beforePosition)
       const messages = list.slice(-Math.min(limit, pageSize))
-      return { messages, earlierPosition: messages.length === list.length ? null : messages[0]?.position ?? null }
+      const shown = meta.get(threadId)
+      return {
+        messages, earlierPosition: messages.length === list.length ? null : messages[0]?.position ?? null,
+        ...(shown ? { thread: { title: shown.title, providerInstanceId: shown.providerInstanceId } } : {}),
+      }
+    },
+    async links() {
+      calls.links += 1
+      const failed = failure()
+      if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
+      return { environmentId: hostEnvironment, links: links.map((link) => ({ ...link })) }
+    },
+    async projects({ environmentId }) {
+      calls.projects += 1
+      const failed = failure()
+      if (failed) throw thrown(failed.kind === 'lost' ? { kind: 'definite' } : failed)
+      return (projectLists.get(machine(environmentId)) ?? []).map((project) => ({ ...project }))
     },
     async status() {
       calls.status += 1
@@ -111,6 +146,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
     calls,
     accepted,
     launched,
+    targets,
     /** Every message of a thread, oldest first. */
     messages: (threadId: string) => [...(threads.get(threadId) ?? [])],
     /**
@@ -126,6 +162,19 @@ export function createT3Fake({ pageSize = 100, now = () => new Date() }: { pageS
         return shown && shown.projectId === projectId && shown.title.includes(titleContains) ? [{ threadId, title: shown.title }] : []
       })
     },
+    /**
+     * A thread T3 already has, as one a session started on its own: on the host, or on the machine
+     * `environmentId` names, with its title and provider instance (`claudeAgent`, `codex`).
+     */
+    addThread: ({ threadId, title, providerInstanceId, environmentId, projectId = 'project' }: { threadId: string; title: string; providerInstanceId: string; environmentId?: string; projectId?: string }) => {
+      threads.set(threadId, [])
+      homes.set(threadId, machine(environmentId))
+      meta.set(threadId, { projectId, title, providerInstanceId })
+    },
+    /** The machines the host's T3 links to, as `links()` lists them. */
+    setLinks: (list: T3Link[]) => { links = list.map((link) => ({ ...link })) },
+    /** The projects on a machine: the host's own without `environmentId`. */
+    setProjects: (list: T3Project[], environmentId?: string) => { projectLists.set(machine(environmentId), list) },
     /** A message from the thread's agent, or another sender, in a thread. */
     post: (threadId: string, role: T3Message['role'], text: string) => add(threadId, role, text),
     /**
