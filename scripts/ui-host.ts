@@ -145,9 +145,14 @@ export async function startUiHost({
   }
   const push = await createPush({ enabled: pushOn, file: join(stateDir, 'push.json'), send })
   const bridgeStateFile = join(stateDir, 'bridge-state.json')
+  /** How far the bridge's clock runs from the real one: the seed sends one delivery a day early, so its watch has run out. */
+  let clockShift = 0
   const bridge = t3 && createBridge({
     t3: t3Port,
     stateFile: bridgeStateFile,
+    now: () => new Date(Date.now() + clockShift),
+    // A thread's answer comes back through the writer, as on the host (hub plan §3.3).
+    mirror: { write: writer.mirror, allowlist },
     async coordinatorThread(date) {
       if (goneThread) return goneThread
       const thread = coordinator.get(date) ?? await seedThread(`devchat coordinator ${date}`, `coordinator@${date}`)
@@ -240,6 +245,56 @@ export async function startUiHost({
     upstream.end(body)
   }
 
+  /** Posts an agent's intent in `inbox`, as the tailnet login; a pass applies it. */
+  async function submit(intent: Intent) {
+    const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: 'inbox', text: JSON.stringify(intent), id: intent.rid } })
+    if (response.status !== 201) throw new Error(`inbox post failed: ${response.status} ${response.body}`)
+  }
+
+  /**
+   * Four work items from T3 threads on desktop, each with a question the user answered, so the
+   * bridge delivers each answer and watches its turn (hub plan §3.5): one sent a day early, whose
+   * watch ran out with no answer; one whose turn waits behind a turn already running; one whose turn
+   * completes, so the app mirrors its final message; and one whose turn fails.
+   */
+  async function seedWatches() {
+    const agent = { v: 1, by: 'desktop-codex', machine: 'desktop', harness: 'codex', repo: 'example/devchat' } as const
+    const items = [
+      { n: 21, thread: '1f4c8a2e-7b3d-4e9a-8c51-6d2e0b7f3a14', title: 'Check how long a board restore takes', ask: 'Time the restore on the old drive too?', answer: 'Yes, both drives.' },
+      { n: 22, thread: '2a5d9b3f-8c4e-4fab-9d62-7e3f1c8a4b25', title: 'Upgrade the board to Board 0.57', ask: 'Upgrade now, or after the release?', answer: 'After the release.' },
+      { n: 23, thread: '3b6eac40-9d5f-40bc-ae73-8f402d9b5c36', title: 'Fix the flaky push test', ask: 'Wait for the subscription write in the test?', answer: 'Yes, wait for it.' },
+      { n: 24, thread: '4c7fbd51-ae60-41cd-bf84-90513eac6d47', title: 'Trim the export size', ask: 'Drop the deleted posts from the export?', answer: 'Keep them, but compress.' },
+    ]
+    const rid = (n: number) => `ui-00000000-0000-4000-8000-0000000000${n}`
+    for (const { n, thread, title, ask } of items) {
+      fake.addThread({ threadId: thread, title, providerInstanceId: 'codex', environmentId: 'env-desktop' })
+      await submit({ ...agent, rid: `seed-work-${n}`, kind: 'work', channel: 'work', text: title, thread })
+      await submit({ v: 1, by: agent.by, rid: `seed-ask-${n}`, kind: 'ask', root: `seed-work-${n}`, text: ask })
+    }
+    await pass()
+    const [old, busy, done, failed] = items
+    if (!old || !busy || !done || !failed) return
+    // Sent a day early: the next pass finds its watch over, with no answer.
+    clockShift = -day
+    await writer.writeUser({ kind: 'answer', rid: rid(old.n), root: `seed-work-${old.n}`, re: `seed-ask-${old.n}`, text: old.answer })
+    await pass()
+    clockShift = 0
+    // A turn already running in the thread, so the delivery's waits behind it.
+    await fake.port.send({ threadId: busy.thread, environmentId: 'env-desktop', message: 'Run the release checks first.', clientRequestId: 'seed-busy' })
+    for (const { n, answer } of [busy, done, failed]) {
+      await writer.writeUser({ kind: 'answer', rid: rid(n), root: `seed-work-${n}`, re: `seed-ask-${n}`, text: answer })
+    }
+    await pass()
+    const runOf = (thread: string) => fake.runs(thread).at(-1)?.runId ?? ''
+    fake.post(done.thread, 'assistant', 'The push test now waits for the subscription write before it checks the push. It passed 50 runs in a row; the fix is in example/devchat#14.', { runId: runOf(done.thread) })
+    fake.setRun(runOf(done.thread), 'completed')
+    fake.post(failed.thread, 'assistant', 'Compressing the export…', { runId: runOf(failed.thread) })
+    fake.setRun(runOf(failed.thread), 'failed')
+    // One pass sees the turn complete; the next, after a writer pass, mirrors its final message.
+    await pass()
+    await pass()
+  }
+
   return {
     url: `http://${authority}/`,
     /** The page's address at each name the app takes. */
@@ -253,10 +308,7 @@ export async function startUiHost({
     owner: board(),
     pass,
     /** Posts an agent's intent in `inbox`, as the tailnet login; a pass applies it. */
-    async submit(intent: Intent) {
-      const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: 'inbox', text: JSON.stringify(intent), id: intent.rid } })
-      if (response.status !== 201) throw new Error(`inbox post failed: ${response.status} ${response.body}`)
-    },
+    submit,
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
      * todos in #global and a project channel, among them the user's own, a resolved todo, every
@@ -268,8 +320,10 @@ export async function startUiHost({
      * earlier send keeps timing out (checking, with Stop trying), and the rest
      * sent to the coordinator, one with its reply. Answers in work threads go to each root's own T3
      * thread (hub plan §3.5): one delivered on desktop, one waiting while the host's link to laptop
-     * has expired, and one waiting while server is offline. It seeds the
-     * guidance records of `seedGuidance` too.
+     * has expired, and one waiting while server is offline; and on desktop, as the bridge watches
+     * each turn, one whose turn waits behind another, one answered with the turn's final message,
+     * which the app mirrored, one whose turn failed, and one with no answer after 24 hours. It seeds
+     * the guidance records of `seedGuidance` too.
      */
     async seed() {
       if (bridge) {
@@ -401,6 +455,7 @@ export async function startUiHost({
         goneThread = undefined
         await bridge.resend('ui-00000000-0000-4000-8000-000000000012', 'ui-00000000-0000-4000-8000-000000000013')
         await pass()
+        await seedWatches()
       }
     },
     /**
