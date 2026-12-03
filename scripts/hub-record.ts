@@ -72,7 +72,7 @@ export async function recordDemo({ url, out, browser, log, todos, reply, launch,
       await run()
     } catch (error) {
       result.problems.push(`${name}: ${error instanceof Error ? error.message.split('\n')[0] : 'failed'}`)
-      log.step(`record: ${name} stopped: ${result.problems.at(-1)}`)
+      log.step(`record: stopped: ${result.problems.at(-1)}`)
     }
   }
   try {
