@@ -918,7 +918,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * first run, whenever it comes, skips only what came before that start, and a message the app took
    * since always goes, whatever the clock says. Null, with nothing saved, while the epoch has no
    * cutover: its file cannot be read, or the epoch changed while the app runs. A fixed file starts the
-   * state on the next run; a new epoch, at the app's next start, which records its cutover.
+   * state on the next run; a new epoch, at the app's next start, which records its cutover. A restore
+   * changes the epoch only with the app stopped; a change under a running app is unsupported, and a
+   * run already under way may still send what the restored board took.
    */
   async function loadState(epoch: string | null, boundary: Cutover | null) {
     const state = await readBridgeState(stateFile)
