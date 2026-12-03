@@ -1338,7 +1338,7 @@ for (const coordinator of [false, true]) {
       'For context, the question it answers:',
       'Question on work-1?',
       '',
-      `Answer with devchat work note work-1 --re ${ui(1)} "<text>"; use --ask only for a new question. Run devchat work done work-1 when the work is complete.`,
+      'Answer in this thread. devchat shows your final message to the user. Use `devchat work note --ask` only for a new question, and `devchat work done` to close the item when the work is complete.',
       '',
       attemptLine(key),
     ])
