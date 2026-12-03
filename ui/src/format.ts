@@ -30,7 +30,6 @@ export function dayLabel(iso: string) {
 
 /** The name an avatar's initials come from: the profile, `by`, or "You" for the user's own. */
 export const authorName = (by: string) => (by === 'user' ? 'You' : by)
-export const isAgent = (by: string) => by !== 'user'
 export const byOf = (message: Message) => message.labels.by ?? 'unknown'
 
 const nameParts = (name: string) => name.split(/[^A-Za-z0-9]+/).filter(Boolean)

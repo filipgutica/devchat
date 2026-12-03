@@ -61,7 +61,7 @@ const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string>
 }
 
 /** An answer under a root that names no T3 thread, which the bridge reported nothing for: it stays on the board. */
-export const noThreadText = 'Saved. No thread to deliver to.'
+const noThreadText = 'Saved. No thread to deliver to.'
 
 /**
  * The thread an answer under this root goes to when the root names its own T3 thread (hub plan
