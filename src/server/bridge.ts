@@ -149,7 +149,7 @@ const summaryEnvelope = (id: string, key: string) => [
  * wrote it; an agent's question never did, so the guard checks it here, whole and as quoted, and a
  * refused one is left out for a fixed line.
  */
-export function originEnvelope({ id, key, message, root, replies }: { id: string; key: string; message: MessageView; root: MessageView; replies: MessageView[] }) {
+function originEnvelope({ id, key, message, root, replies }: { id: string; key: string; message: MessageView; root: MessageView; replies: MessageView[] }) {
   const re = message.labels.re
   const question = (re === undefined ? undefined : replies.find((reply) => reply.labels.rid === re)) ?? root
   const quoted = question.text.length > quoteLimit ? `${question.text.slice(0, quoteLimit)}…` : question.text
