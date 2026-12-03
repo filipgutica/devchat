@@ -31,9 +31,16 @@ export type T3Status = { state: Exclude<T3State, 'off'>; expiresAt?: string; rea
 /**
  * One message in a T3 thread, as `read` returns it. `role: 'user'` is a message sent into the thread,
  * an envelope among them; `assistant` is the thread's agent, which may quote an envelope. `truncated`:
- * T3 cut the text, or gave none, so it may not end as the message did.
+ * T3 cut the text, or gave none, so it may not end as the message did. `runId`: the turn (run) the
+ * message belongs to, when T3 says: an envelope and the answer to it share one (P4).
  */
-export type T3Message = { id: string; position: number; role: 'user' | 'assistant'; text: string; createdAt: string; truncated?: true }
+export type T3Message = { id: string; position: number; role: 'user' | 'assistant'; text: string; createdAt: string; truncated?: true; runId?: string }
+
+/**
+ * One of a thread's newest runs (turns), as a read lists them (P4): its ID and T3's status for it,
+ * such as `queued`, `running`, `completed`, `failed`, or `cancelled`.
+ */
+export type T3Run = { runId: string; status: string }
 
 /**
  * What a read says about the thread itself: its title and the provider instance it runs on, such as
@@ -61,14 +68,15 @@ export type T3Port = {
    * Sends a message to a thread. `clientRequestId` dedupes a retry only within one token session
    * (P4 Q4), so the bridge never relies on it across a reconnect.
    */
-  send(input: { threadId: string; message: string; clientRequestId: string; environmentId?: string }): Promise<{ messageId: string }>
+  send(input: { threadId: string; message: string; clientRequestId: string; environmentId?: string }): Promise<{ messageId: string; runId?: string; status?: string }>
   /**
    * Up to `limit` messages of a thread, oldest first: the newest ones, or with `beforePosition` the
    * newest before it. `earlierPosition`, as T3 gives it: the `beforePosition` that reads the next older
    * page, null when nothing older is left, missing when the peer does not say. A page can be empty
-   * and still have older messages before it. `thread`: its title and provider, when T3 says.
+   * and still have older messages before it. `thread`: its title and provider, when T3 says. `runs`:
+   * the thread's newest runs, up to `runLimit` (T3's default is 10), when T3 lists them.
    */
-  read(input: { threadId: string; limit: number; beforePosition?: number; environmentId?: string }): Promise<{ messages: T3Message[]; earlierPosition?: number | null; thread?: T3Thread }>
+  read(input: { threadId: string; limit: number; beforePosition?: number; environmentId?: string; runLimit?: number }): Promise<{ messages: T3Message[]; earlierPosition?: number | null; thread?: T3Thread; runs?: T3Run[] }>
   /** The host's own environment ID and the machines its T3 links to. */
   links(): Promise<{ environmentId: string; links: T3Link[] }>
   /** The projects on a machine: the host's own without `environmentId`. */

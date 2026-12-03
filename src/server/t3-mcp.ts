@@ -279,9 +279,15 @@ const toolResult = z.object({
   structuredContent: z.unknown().optional(),
 })
 const launched = z.object({ threadId: z.string().min(1) })
-const sent = z.object({ messageId: z.string().min(1) })
+/** `runId` and `status` (P4): the turn the message starts or waits for; optional, so a peer that leaves them out still sends. */
+const sent = z.object({ messageId: z.string().min(1), runId: z.string().min(1).nullish(), status: z.string().nullish() })
 const readPage = z.object({
-  items: z.array(z.object({ itemId: z.string(), position: z.number().int(), type: z.string(), text: z.string().nullable(), textTruncated: z.boolean(), updatedAt: z.string() })),
+  items: z.array(z.object({
+    itemId: z.string(), position: z.number().int(), type: z.string(), text: z.string().nullable(), textTruncated: z.boolean(), updatedAt: z.string(),
+    runId: z.string().min(1).nullish(),
+  })),
+  /** The thread's newest runs, newest first (P4); missing from a peer that does not list them. */
+  recentRuns: z.array(z.object({ runId: z.string().min(1), status: z.string() })).optional(),
   /** Null when nothing is older than the page; missing from peers that only read forward. */
   earlierPosition: z.number().int().nullable().optional(),
   /** The thread's own fields (P4: 36 of them); only its title and provider are read, and only when both are there. */
@@ -482,23 +488,26 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     },
     async send({ threadId, message, clientRequestId, environmentId }) {
       // `queue`: never steer or restart the coordinator's turn in progress.
-      const { messageId } = await tool(t3Tools.send, { threadId, message, mode: 'queue', clientRequestId, ...on(environmentId) }, sent)
-      return { messageId }
+      const { messageId, runId, status } = await tool(t3Tools.send, { threadId, message, mode: 'queue', clientRequestId, ...on(environmentId) }, sent)
+      return { messageId, ...(runId ? { runId } : {}), ...(status ? { status } : {}) }
     },
-    async read({ threadId, limit, beforePosition, environmentId }) {
-      const { items, earlierPosition, thread } = await tool(t3Tools.read, {
-        threadId, view: 'messages', limit, maxCharsPerItem: 20_000, ...(beforePosition === undefined ? {} : { beforePosition }), ...on(environmentId),
+    async read({ threadId, limit, beforePosition, environmentId, runLimit }) {
+      const { items, earlierPosition, thread, recentRuns } = await tool(t3Tools.read, {
+        threadId, view: 'messages', limit, maxCharsPerItem: 20_000, ...(beforePosition === undefined ? {} : { beforePosition }),
+        ...(runLimit === undefined ? {} : { runLimit }), ...on(environmentId),
       }, readPage)
       const fields = threadFields.safeParse(thread)
-      const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt }): T3Message => ({
+      const messages = items.map(({ itemId, position, type, text, textTruncated, updatedAt, runId }): T3Message => ({
         id: itemId, position, role: type === 'user_message' ? 'user' : 'assistant', text: text ?? '', createdAt: updatedAt,
         // An envelope's attempt key is its last line, which a cut text may have lost.
         ...(text === null || textTruncated ? { truncated: true as const } : {}),
+        ...(runId ? { runId } : {}),
       }))
       return {
         messages: messages.sort((a, b) => a.position - b.position),
         ...(earlierPosition === undefined ? {} : { earlierPosition }),
         ...(fields.success ? { thread: { title: fields.data.title, providerInstanceId: fields.data.providerInstanceId } } : {}),
+        ...(recentRuns ? { runs: recentRuns.map(({ runId, status }) => ({ runId, status })) } : {}),
       }
     },
     async links() {
