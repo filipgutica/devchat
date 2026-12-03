@@ -44,7 +44,8 @@ export const uiWriteRid = () => `ui-${randomUUID()}`
  * (`mintCode`), then exchanged by the app's own approval (`createT3Mcp().connect`) into `t3.json` in a
  * mode-700 directory of this run. Its session is labeled with a per-run tag (`clientName`), and
  * `close` revokes it by that tag alone (`createCleanup`), with the minting session and any unused
- * code, then wipes the directory. `close` is synchronous, runs once, and also runs on SIGINT and
+ * code, then wipes the directory, each step tried whatever the one before it did, and answers every
+ * problem. `close` is synchronous, runs once, and also runs on SIGINT and
  * SIGTERM, which then end the process with 130 or 143. A signal while T3 is issuing the token waits
  * until the issue settles (each request is bounded), so the session T3 makes is there to revoke.
  * Nothing here prints a code or a token.
@@ -83,12 +84,26 @@ export async function openRunToken({ origin, version, run, stateHome = process.e
     if (issue.issuing) issue.signal ??= signal
     else stop(signal)
   }
+  /** One cleanup step: a throw, such as `t3` gone from PATH, is its problem and never skips the steps after it. */
+  const attempt = (step: () => readonly string[], problem: (why: string) => string) => {
+    try {
+      return [...step()]
+    } catch (error) {
+      return [problem(error instanceof T3ConnectFailure ? error.message : 'it failed')]
+    }
+  }
   function close() {
     if (closed) return closed
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
-    closed = [...minting.finish(), ...token.finish()]
-    rmSync(dir, { recursive: true, force: true })
+    closed = [
+      ...attempt(minting.finish, (why) => `could not clean up the minting session labeled ${mintTag} (${why}); check t3 auth session list and t3 auth pairing list`),
+      ...attempt(token.finish, (why) => `could not revoke the run token's session labeled ${tokenTag} (${why}); revoke it with t3 auth session revoke`),
+      ...attempt(() => {
+        rmSync(dir, { recursive: true, force: true })
+        return []
+      }, () => `could not wipe ${dir}; remove it by hand`),
+    ]
     return closed
   }
   process.on('SIGINT', onSignal)

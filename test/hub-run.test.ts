@@ -118,9 +118,9 @@ test('A mint T3 refuses leaves no session, no code, and no directory, and says s
 /**
  * A script run as the host user would, against the fake T3: a fake app stands in for devchat through
  * `--url` (its `/devchat.json`, and empty UI reads), and `--machine` gives the map. `stateHome` is
- * where the run's directory goes; `onSpawn` gets the child and the output directory.
+ * where the run's directory goes; `onSpawn` gets the child, the output directory, and the fake `t3`'s directory on PATH.
  */
-async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake: Awaited<ReturnType<typeof startT3>>, onSpawn?: (child: ReturnType<typeof spawn>, out: string) => void) {
+async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake: Awaited<ReturnType<typeof startT3>>, onSpawn?: (child: ReturnType<typeof spawn>, out: string, bin: string) => void) {
   const reads: Record<string, unknown> = {
     '/devchat.json': { version: '1.22.0', contract: 4, mcp: 1, t3: { state: 'connected', origin: fake.origin } },
     '/api/ui/send-work/projects': { projects: [] },
@@ -146,7 +146,7 @@ async function runScript(t: TestContext, script: 'hub-demo' | 'hub-proof', fake:
   let stderr = ''
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
-  onSpawn?.(child, out)
+  onSpawn?.(child, out, bin)
   const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null]
   const written = await Promise.all((await readdir(out)).map(async (name) => `${name}:\n${await readFile(join(out, name), 'utf8')}`))
   return { code, signal, stdout, stderr, files: written.join('\n'), names: await readdir(out), stateHome }
@@ -196,6 +196,25 @@ for (const script of ['hub-demo', 'hub-proof'] as const) {
     assertNoSecret(fake, { stdout: `${result.stdout}${result.files}`, stderr: result.stderr })
   })
 }
+
+test('A t3 gone from PATH after the token is issued still wipes the run\'s directory, reports the revoke it could not do, and never says the token is revoked', async (t) => {
+  // T3 answers the run's first tool call with HTTP 500, so the run goes to its cleanup.
+  const fake = await startT3(t, { mcpSessions: true, mcp: 'fail' })
+  fake.sessions.set('session-app', { label: 'devchat' })
+  let bin = ''
+  // The token is issued; then `t3` is gone, so each revoke throws, not just fails.
+  fake.onRequest = async (path) => {
+    if (path === '/mcp') await rm(join(bin, 't3'))
+  }
+  const result = await runScript(t, 'hub-demo', fake, (_child, _out, dir) => { bin = dir })
+  assert.equal(result.code, 1, result.stderr)
+  assert.deepEqual(await readdir(result.stateHome), [])
+  assert.match(result.stdout, /run token: the cleanup did not finish:\n.*could not revoke the run token's session labeled devchat-hub-demo-[0-9a-f]{16} \(t3 is not on PATH/s)
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /revoked, and its directory wiped|the run token is revoked/)
+  // The token's session is still there for the user to revoke, as the problem says.
+  assert.deepEqual(hubSessions(fake).length, 1)
+  assertNoSecret(fake, { stdout: `${result.stdout}${result.files}`, stderr: result.stderr })
+})
 
 test('Ctrl+C while T3 is still issuing the token waits for the issue to settle, then revokes the session T3 made', async (t) => {
   const fake = await startT3(t, { mcpSessions: true })
