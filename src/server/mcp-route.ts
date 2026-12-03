@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { z } from 'zod'
-import type { Settings } from '../host/settings.ts'
+import { machineKey, type Settings } from '../host/settings.ts'
 import { intentSchema, rid, type Intent } from '../shared/layout.ts'
 import type { T3State } from './t3-port.ts'
 import { header, json, readBody, tailnetGate } from './ui-route.ts'
@@ -108,7 +108,7 @@ export function createMcpRoute({ settings, whois, hostname, writer, version, con
     // The host's own entry belongs to the host's node alone: Tailscale keeps MagicDNS names unique,
     // but not apart from the host's OS host name, so a peer named like it is not the host.
     if (!answer.self && name === hostname.toLowerCase()) return { refused: 'machine' }
-    const machine = Object.keys(settings.machines).find((key) => key.toLowerCase() === name)
+    const machine = machineKey(settings.machines, name)
     return machine === undefined ? { refused: 'machine' } : { machine }
   }
 

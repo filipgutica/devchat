@@ -6,7 +6,7 @@ import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, type D
 import { boardMarker, boardTextLimit, channels, isStorable, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
-import { launchTitle } from './origins.ts'
+import { launchTitle, originEnv } from './origins.ts'
 import { linkState, T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
 import { channelPages, findOwn, isAllowlisted, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
 
@@ -99,6 +99,12 @@ const bridgeStateSchema = z.object({
    * one T3 took under an allowlisted work root. A finished one stays a week, so its line shows.
    */
   watches: z.record(z.string(), watchSchema).default({}),
+  /**
+   * When this state first ran under a release that derives a root's `env` from the machine map
+   * (`originEnv`). A user's message from before then, under a root whose `env` is derived, is never
+   * delivered: it was written when devchat had nowhere to send it, and reads `unsent`.
+   */
+  since: z.iso.datetime().optional(),
 })
 type BridgeState = z.infer<typeof bridgeStateSchema>
 type Attempt = BridgeState['attempts'][string]
@@ -128,15 +134,6 @@ const pendingEntry = (rid: string, root: string, outcome: Outcome): Pending => (
   ...(outcome === 'model-unavailable' ? { refusal: outcome } : {}),
   ...(outcome === 'offline' || outcome === 'link-expired' ? { unreachable: outcome } : {}),
 })
-
-/**
- * The T3 thread a message under this root is answered in (hub plan §3.1): the root's own `thread`,
- * on the machine its `env` names. Null when the root lacks either, as a message root in `msg` does.
- */
-const originOf = (root: MessageView) => {
-  const { thread, env } = root.labels
-  return thread !== undefined && env !== undefined ? { thread, env } : null
-}
 
 /**
  * Whether a post is a work root the user's Send work made, which the bridge starts as a T3 thread
@@ -322,6 +319,8 @@ type BridgeOptions = {
    * allowlist, whose roots' deliveries are watched. Without it the bridge watches nothing.
    */
   mirror?: { write: StateWriter['mirror']; allowlist: readonly string[] }
+  /** The host's machine map: a root with `machine` and `thread` but no `env` is delivered to the machine it names (`originEnv`). */
+  machines?: Readonly<Record<string, string>>
 }
 
 /** The newest undeliverable records one deliveries read adds, asked for or not. */
@@ -345,7 +344,26 @@ const standingLimit = 100
  * whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
  * failure clears the attempt and is retried.
  */
-export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500, mirror }: BridgeOptions) {
+export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), readLimit = 100, readPages = 50, scanLimit = 500, mirror, machines = {} }: BridgeOptions) {
+  /**
+   * The T3 thread a message under this root is answered in (hub plan §3.1): the root's own `thread`,
+   * on the machine its `env` names, or for an older root without `env`, the machine map's entry for
+   * its `machine` (`originEnv`). Null when the root lacks either, as a message root in `msg` does.
+   */
+  const originOf = (root: MessageView) => {
+    const { thread } = root.labels
+    const env = originEnv(root.labels, machines)
+    return thread !== undefined && env !== undefined ? { thread, env } : null
+  }
+
+  /**
+   * Whether `message` was written before this release's first run (`since`) under a root whose
+   * `env` is derived: then devchat had nowhere to send it, so it is never sent now (`unsent`). The
+   * user sends it again.
+   */
+  const predates = (since: string | undefined, message: MessageView, root: MessageView) => since !== undefined
+    && root.labels.env === undefined && originOf(root) !== null && Date.parse(message.createdAt) < Date.parse(since)
+
   let status: T3Status = { state: 'not-connected' }
   /**
    * The day's coordinator thread, the `to` of a record whose root names no T3 thread. Only a message
@@ -415,9 +433,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * The delivery record for this message, written once with a new nonce: `env` is set when its `to`
    * is the root's own thread, read from the record (`to` equals its `thread`), so an existing record
    * keeps the target it was written with. Null when the record cannot be used; `untargeted` when no
-   * record exists and the message has nowhere to go: its root names no thread and no coordinator is set.
+   * record exists and the message has nowhere to go: its root names no thread and no coordinator is set;
+   * `unsent` when no record exists and the message `predates` this release under a derived `env`.
    */
-  async function recordFor(port: BoardPort, id: string, message: MessageView, root: MessageView) {
+  async function recordFor(port: BoardPort, id: string, message: MessageView, root: MessageView, since: string | undefined) {
     const existing = await findOwn(port, `out:${id}`)
     if (existing) {
       const { to, thread, env } = existing.labels
@@ -425,10 +444,13 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       return usable ? { id: existing.id, to, ...(to === thread && env !== undefined ? { env } : {}), undeliverable: existing.labels.undeliverable !== undefined } : null
     }
     if (!targeted(root, message)) return 'untargeted'
+    if (predates(since, message, root)) return 'unsent'
     const origin = originOf(root)
     const date = localDate(now())
     const to = origin ? origin.thread : await dayThread(date)
-    const { repo, machine, env, thread, dest } = root.labels
+    // The record keeps the `env` it was sent to, derived or not, so a later run sends to the same machine.
+    const { repo, machine, thread, dest } = root.labels
+    const env = origin?.env ?? root.labels.env
     const { channel, ...record } = deliveryRecord({
       id,
       kind: message === root ? 'order' : 'answer',
@@ -539,8 +561,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     if (!live) return 'settled'
     const id = message.labels.rid ?? ''
     if (live.shown === live.root && isLaunchRoot(live.root)) return launch(port, state, live.root)
-    const record = await recordFor(port, id, live.shown, live.root)
-    if (record === 'untargeted') return 'settled'
+    const record = await recordFor(port, id, live.shown, live.root, state.since)
+    if (record === 'untargeted' || record === 'unsent') return 'settled'
     if (!record) {
       console.error(`devchat: bridge: out:${id} is not a record the app can use; message ${id} is not forwarded`)
       return 'settled'
@@ -778,10 +800,17 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   async function loadState(port: BoardPort) {
     const epoch = await boardEpoch(port)
     const state = await readBridgeState(stateFile)
-    if (state !== null && state.epoch === epoch) return state
+    if (state !== null && state.epoch === epoch) {
+      // The first run of the release that derives `env`: what came before it is `unsent`.
+      if (state.since === undefined) {
+        state.since = now().toISOString()
+        await writeBridgeState(stateFile, state)
+      }
+      return state
+    }
     const cursor: Record<string, string> = {}
     for (const channel of messageChannels) cursor[channel] = (await port.readChannel(channel, { limit: 1 })).cursor
-    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, stops: {}, watches: {} }
+    const fresh: BridgeState = { epoch, cursor, pending: [], attempts: {}, stops: {}, watches: {}, since: now().toISOString() }
     await writeBridgeState(stateFile, fresh)
     return fresh
   }
@@ -1194,19 +1223,31 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   const isMessageRecord = (record: MessageView) =>
     !record.deleted && record.channel === channels.out && record.re === null && record.labels.kind !== 'summary'
 
-  /** The asked messages' states from their records and attempts; answers the ones that have neither. */
+  /**
+   * The asked messages' states from their records and attempts; answers the ones that have neither.
+   * A message with no record that `predates` this release under a derived `env` reads `unsent`.
+   */
   async function askedStates(port: BoardPort, state: BridgeState, rids: string[], found: Record<string, DeliveryState>) {
     const unrecorded: string[] = []
     for (const id of rids) {
-      if (!await unforwarded(port, id)) continue
+      const message = await findOwn(port, `app:${id}`)
+      if (message === null || message.deleted || message.labels.fwd !== undefined) continue
       // A record alone says nothing about this epoch: only its label, an attempt, a pending retry,
       // or a place past the cursor shows the bridge still has the message.
       const record = await findOwn(port, `out:${id}`)
       const usable = record !== null && isMessageRecord(record)
       if (usable && (record.labels.undeliverable !== undefined || id in state.attempts)) found[id] = recordedState(id, record.labels, state)
+      else if (record === null && await isUnsent(port, state, message)) found[id] = 'unsent'
       else unrecorded.push(id)
     }
     return unrecorded
+  }
+
+  /** Whether a message the bridge has no record of `predates` this release under a derived `env`; reads its root only when its time could. */
+  async function isUnsent(port: BoardPort, state: BridgeState, message: MessageView) {
+    if (state.since === undefined || Date.parse(message.createdAt) >= Date.parse(state.since)) return false
+    const root = message.re === null ? message : (await port.readThread(message.re, { limit: 1 })).message
+    return isCandidate(message) && predates(state.since, message, root)
   }
 
   /**

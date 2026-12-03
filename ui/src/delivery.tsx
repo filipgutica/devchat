@@ -56,16 +56,24 @@ const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string>
   'given-up': 'Stopped: T3 refused this send',
   // Stopped while an earlier try was unresolved: a refused resend, or a check that kept failing.
   'given-up-unconfirmed': 'Stopped trying; delivery could not be confirmed',
+  // Written before devchat could send to its root's thread; the bridge never sends it.
+  unsent: 'Not sent: sent before devchat could deliver it. Send it again.',
 }
+
+/** An answer under a root that names no T3 thread, which the bridge reported nothing for: it stays on the board. */
+export const noThreadText = 'Saved. No thread to deliver to.'
 
 /**
  * The thread an answer under this root goes to when the root names its own T3 thread (hub plan
- * §3.1, as the bridge reads it: `env` and `thread`), with the thread's name and the root's machine.
- * Null for any other root, whose messages go to the coordinator.
+ * §3.1, as the bridge reads it: `thread`, and `env` or a `machine` the host's map names), with the
+ * thread's name and the root's machine. Null for any other root, whose messages go to the
+ * coordinator. The page has no machine map, so a root whose `machine` the map lacks reads as an
+ * origin here too; the bridge reports nothing for its answers when no coordinator is set.
  */
 export function originTarget(root: Message) {
   const { thread, env, machine, title } = root.labels
-  return thread && env ? { thread, name: threadName({ thread, title }), machine: machine ?? env } : null
+  const on = machine ?? env
+  return thread && on ? { thread, name: threadName({ thread, title }), machine: on } : null
 }
 
 /**
@@ -117,8 +125,9 @@ function launchText(root: Message, state: DeliveryState | undefined, t3: T3State
  * state the bridge reports reads as `stateText` says. A message the bridge took up but has not sent
  * for 10 minutes is not delivered. Only a message the bridge took up can read as not delivered: one
  * from before it was on never will. Otherwise a message in `msg` is saved, or waits while the
- * coordinator is not connected; an answer in a work thread shows a line only once something
- * happened to it. An answer under a root with its own thread (`originTarget` of `root`, the
+ * coordinator is not connected; an answer in a work thread with nothing to show reads Saved. No
+ * thread to deliver to. when its root names no thread, else Saved to the board, so it never shows
+ * no line. One written before devchat could send it (`unsent`) says to send it again. An answer under a root with its own thread (`originTarget` of `root`, the
  * message's root) names that thread and its machine instead of the coordinator: `fwd` equal to the
  * root's thread reads Delivered, and an older answer that went to the coordinator still reads so.
  * Once delivered there, the bridge's watch of its turn can say more: waiting for the thread's turn,
@@ -146,7 +155,9 @@ export function deliveryText(message: Message, { t3, states }: Pick<Deliveries, 
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs
   if (origin && state) return late ? origin.late : origin.waiting
   if (late) return 'Not delivered to the coordinator'
-  if (message.channel !== 'msg') return null
+  // An answer in a work thread always says where it stands: with nothing reported and no thread on its
+  // root, it has nowhere to go; otherwise it is on the board.
+  if (message.channel !== 'msg') return state === undefined && !root.labels.thread ? noThreadText : 'Saved to the board'
   if (t3 === 'off' || t3 === 'connected') return 'Saved to the board'
   return 'Coordinator not connected'
 }

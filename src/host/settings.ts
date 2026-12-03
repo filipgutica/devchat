@@ -126,6 +126,15 @@ export type Settings = z.infer<typeof settingsSchema>
 /** Whether the app serves `/mcp`: the setting is not off, and the machine map names a machine whois can verify. */
 export const servesMcp = (settings: Pick<Settings, 'mcp' | 'machines'>) => settings.mcp?.enabled !== false && Object.keys(settings.machines).length > 0
 
+/**
+ * The key of the machine map that names `name`, ignoring case, as whois names a node and a client
+ * names its host either way; undefined when none does.
+ */
+export function machineKey(machines: Readonly<Record<string, string>>, name: string) {
+  const wanted = name.toLowerCase()
+  return Object.keys(machines).find((key) => key.toLowerCase() === wanted)
+}
+
 /** The models Send work offers: the host's `launchModels`, or the defaults. */
 export const launchModelsOf = ({ launchModels }: Pick<Settings, 'launchModels'>): readonly string[] => launchModels ?? defaultLaunchModels
 

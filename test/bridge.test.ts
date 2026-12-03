@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -57,9 +57,10 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   t.after(() => rm(dir, { recursive: true, force: true }))
   const clock = { now: new Date('2026-12-02T12:00:00Z') }
   const now = () => clock.now
+  // `desktop` is the host itself; `server` is a machine the host's T3 has no link to.
+  const machines = { laptop: 'env-1', desktop: 'env-host', server: 'env-2' }
   const writer = createStateWriter({
-    // `desktop` is the host itself; `server` is a machine the host's T3 has no link to.
-    settings: { allowlist: ['example'], machines: { laptop: 'env-1', desktop: 'env-host', server: 'env-2' } },
+    settings: { allowlist: ['example'], machines },
     stateFile: join(dir, 'app-state.json'),
     openBoard: () => handle,
   })
@@ -88,7 +89,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     write: mirror === true || !mirror.write ? writer.mirror : mirror.write(writer.mirror),
     allowlist: mirror === true ? ['example'] : mirror.allowlist ?? ['example'],
   }
-  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}), ...(mirrored ? { mirror: mirrored } : {}) })
+  const bridge = () => createBridge({ t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => bridgeBoard, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}), ...(mirrored ? { mirror: mirrored } : {}), machines })
   const submit = async (...intents: Intent[]) => {
     for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
     await writer.pass()
@@ -1435,6 +1436,69 @@ test('Without a coordinator, nothing is delivered for a root without env or thre
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(5)])
   assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2), ui(3), ui(4)]), {})
   for (const rid of [ui(1), ui(2), ui(3), ui(4)]) assert.equal((await host.posted(rid)).labels.fwd, undefined, rid)
+})
+
+// A root from before the host's machine map (release 1.4.0) has `machine` and `thread` but no `env`;
+// so does one whose machine the map spells in another case, which these tests use to make one.
+
+test('A root with machine and thread but no env goes to the machine the map names, ignoring case: the record keeps that env, an offline machine waits, and the turn is watched', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false, mirror: true })
+  await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
+  const root = await host.posted('work-1')
+  assert.equal(root.labels.env, undefined, 'the writer set no env: the map has no LAPTOP')
+  host.fake.setLinks([link('env-1', 'unreachable')])
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes, ship it.' })
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [])
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'offline' })
+  // The next run reads the record it wrote: it must still go to env-1, not to the host's coordinator.
+  host.fake.setLinks([link('env-1')])
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [{ threadId: 't-1', environmentId: 'env-1' }])
+  const [record] = await host.records()
+  assert.equal(record?.env, 'env-1')
+  assert.equal(record?.machine, 'LAPTOP')
+  assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+  assert.match(host.fake.messages('t-1')[0]?.text ?? '', /^\[devchat delivery\] id=.+\nThe user answered in devchat:/, 'the origin envelope, not the coordinator\'s')
+  const { watches } = JSON.parse(await readFile(host.stateFile, 'utf8')) as { watches: Record<string, { env: string; thread: string }> }
+  assert.deepEqual([watches[ui(1)]?.thread, watches[ui(1)]?.env], ['t-1', 'env-1'])
+})
+
+test('A reply under a root without env from before this release first ran is never sent and reads unsent; a later reply goes', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'LAPTOP', 't-1'))
+  // The state file an earlier release wrote: no `since`. The reply waits past the cursor, as one does while T3 is down.
+  const old = JSON.parse(await readFile(host.stateFile, 'utf8')) as Record<string, unknown>
+  delete old.since
+  await writeFile(host.stateFile, JSON.stringify(old))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'test' })
+  // This release first runs just after the reply.
+  host.clock.now = new Date(Date.parse((await host.posted(ui(1))).createdAt) + 1)
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [], 'the old reply is not sent')
+  assert.deepEqual(await host.records(), [], 'and gets no record')
+  assert.deepEqual(await host.bridge().deliveries([ui(1)]), { [ui(1)]: 'unsent' })
+  // Another run, and a restart, still send nothing for it.
+  await host.bridge().run()
+  assert.deepEqual(sends(host), [])
+
+  await new Promise((done) => setTimeout(done, 5))
+  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'test again' })
+  await host.bridge().run()
+  assert.deepEqual(host.delivered('t-1'), [ui(2)])
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(1)]: 'unsent' })
+})
+
+test('The pre-release rule holds only for a derived env: an older reply under a root with its own env still goes', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  await host.submit(...originItem('work-1', 'laptop', 't-1'))
+  const old = JSON.parse(await readFile(host.stateFile, 'utf8')) as Record<string, unknown>
+  delete old.since
+  await writeFile(host.stateFile, JSON.stringify(old))
+  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Sent while T3 was down.' })
+  host.clock.now = new Date(Date.parse((await host.posted(ui(1))).createdAt) + 1)
+  await host.bridge().run()
+  assert.deepEqual(host.delivered('t-1'), [ui(1)])
 })
 
 test('Without a coordinator, a message past the cursor whose root names no thread reads no state, not waiting; one with a thread waits', async (t) => {

@@ -167,6 +167,7 @@ export async function startUiHost({
     now: () => new Date(Date.now() + clockShift),
     // A thread's answer comes back through the writer, as on the host (hub plan §3.3).
     mirror: { write: writer.mirror, allowlist },
+    machines,
     async coordinatorThread(date) {
       if (goneThread) return goneThread
       const thread = coordinator.get(date) ?? await seedThread(`devchat coordinator ${date}`, `coordinator@${date}`)
@@ -175,7 +176,7 @@ export async function startUiHost({
     },
   })
   /** With `t3`, the origin fill: a root's title and harness from its T3 thread, once the token works. */
-  const origins = t3 && createOriginFill({ t3: t3Port })
+  const origins = t3 && createOriginFill({ t3: t3Port, machines })
   /** With `t3`, Send work: the seed's machines, their links, and each machine's projects in the fake. */
   const sendWork = t3 ? createSendWork({ t3: t3Port, settings: { machines, allowlist } }) : undefined
 
