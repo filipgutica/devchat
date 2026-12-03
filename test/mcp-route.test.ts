@@ -19,16 +19,18 @@ import { appMarker } from '../src/shared/layout.ts'
 import { startBoardServer } from '../src/testing/index.ts'
 
 const settings = { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443, allowlist: ['example'] }
-const machines = { laptop: 'env-laptop', desktop: 'env-desktop', 'build-host': 'env-host' }
-/** Each tailnet address of the fake tailnet, and what tailscaled says of it. */
+const machines = { laptop: 'env-laptop', desktop: 'env-desktop', 'build-host': 'env-host', Studio: 'env-studio' }
+/** Each tailnet address of the fake tailnet, and the machine name tailscaled gives it. */
 const tailnet: Record<string, WhoisAnswer> = {
-  '100.64.0.1': { hostname: 'laptop', self: false },
-  '100.64.0.2': { hostname: 'DESKTOP', self: false },
-  // The host's own node: tailscaled names it by its tailnet name, its plugin by the OS host name.
-  '100.64.0.3': { hostname: 'build-host-tailnet', self: true },
-  '100.64.0.9': { hostname: 'phone', self: false },
+  '100.64.0.1': { name: 'laptop', self: false },
+  '100.64.0.2': { name: 'desktop', self: false },
+  // The host's own node: tailscaled names it by its machine name, its plugin by the OS host name.
+  '100.64.0.3': { name: 'build-host-tailnet', self: true },
+  // MagicDNS names are lowercase; the map spells this one otherwise.
+  '100.64.0.4': { name: 'studio', self: false },
+  '100.64.0.9': { name: 'phone', self: false },
 }
-const peers = { laptop: '100.64.0.1', desktop: '100.64.0.2', host: '100.64.0.3', phone: '100.64.0.9' }
+const peers = { laptop: '100.64.0.1', desktop: '100.64.0.2', host: '100.64.0.3', studio: '100.64.0.4', phone: '100.64.0.9' }
 /** What `tailscale serve` sends with a client's request: its `Host`, the login, and the peer it took the connection from. */
 const served = (peer: string) => ({ Host: 'devchat.example.test:8443', 'Tailscale-User-Login': 'user@example.com', 'X-Forwarded-For': peer, 'Content-Type': 'application/json' })
 
@@ -158,12 +160,12 @@ for (const { name, peer, intent, answer, rootLabels } of fixture.post.cases) {
   })
 }
 
-test('whoami names the machine whois verifies: a mapped peer, a Hostinfo name in another case, and the host\'s own node by its OS host name', async (t) => {
+test('whoami names the machine whois verifies: a mapped peer, a machine name the map spells in another case, and the host\'s own node by its OS host name', async (t) => {
   const host = await startHost(t)
   const whoami = async (peer: string) => (await host.tool('whoami', {}, served(peer))).structuredContent
   assert.deepEqual(await whoami(peers.laptop), { machine: 'laptop', env: 'env-laptop', login: 'user@example.com', contract: 4, t3: 'off' })
-  // tailscaled says DESKTOP; the map's own spelling is what the app names.
-  assert.equal((await whoami(peers.desktop))?.machine, 'desktop')
+  // tailscaled says studio; the map's own spelling is what the app names.
+  assert.equal((await whoami(peers.studio))?.machine, 'Studio')
   // The host's own node: its tailnet name is in no map key, its OS host name is, in another case.
   assert.equal((await whoami(peers.host))?.machine, 'build-host')
 })
@@ -321,7 +323,7 @@ test('A root post wrote keeps mv when a later process re-reads the same inbox po
   assert.equal((await host.rootLabels('work-restart')).mv, '1')
 })
 
-test('The LocalAPI whois: the socket path, Host header, and query tailscaled takes; the self rule; 404 as unknown; a deadline', async (t) => {
+test('The LocalAPI whois: the socket path, Host header, and query tailscaled takes; the machine name from Node.Name, never Hostinfo; the self rule; 404 as unknown; a deadline', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'devchat-whois-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const socketPath = join(dir, 'tailscaled.sock')
@@ -333,7 +335,12 @@ test('The LocalAPI whois: the socket path, Host header, and query tailscaled tak
     if (req.headers.host !== 'local-tailscaled.sock') return void res.writeHead(403).end('invalid localapi request')
     const url = new URL(req.url ?? '/', 'http://local-tailscaled.sock')
     if (url.pathname === '/localapi/v0/status') return void res.writeHead(200).end(JSON.stringify({ Self: { ID: 'nSELF', HostName: 'build-host-tailnet' }, Peer: {} }))
-    const node = { '100.64.0.3': { StableID: 'nSELF', Hostinfo: { Hostname: 'build-host-tailnet' } }, 'fd7a:115c:a1e0::1': { StableID: 'nPEER', Hostinfo: { Hostname: 'laptop' } } }[url.searchParams.get('addr') ?? '']
+    const node = {
+      '100.64.0.3': { StableID: 'nSELF', Name: 'build-host-tailnet.example.ts.net.', Hostinfo: { Hostname: 'build-host-tailnet' } },
+      'fd7a:115c:a1e0::1': { StableID: 'nPEER', Name: 'laptop.example.ts.net.', Hostinfo: { Hostname: 'laptop' } },
+      // A second node that reports the laptop's host name: tailscaled gives it a machine name of its own.
+      '100.64.0.5': { StableID: 'nOTHER', Name: 'laptop-1.example.ts.net.', Hostinfo: { Hostname: 'laptop' } },
+    }[url.searchParams.get('addr') ?? '']
     if (url.pathname !== '/localapi/v0/whois' || !node) return void res.writeHead(404).end('no match for IP:port')
     res.writeHead(200).end(JSON.stringify({ Node: { ID: 1, ...node, Key: 'nodekey:x' }, UserProfile: { LoginName: 'user@example.com' }, CapMap: {} }))
   })
@@ -341,11 +348,17 @@ test('The LocalAPI whois: the socket path, Host header, and query tailscaled tak
   await once(fake, 'listening')
   t.after(() => fake.close())
   const whois = createLocalWhois({ socketPath, timeoutMs: 200 })
-  assert.deepEqual(await whois('100.64.0.3'), { hostname: 'build-host-tailnet', self: true })
-  assert.deepEqual(await whois('fd7a:115c:a1e0::1'), { hostname: 'laptop', self: false })
+  assert.deepEqual(await whois('100.64.0.3'), { name: 'build-host-tailnet', self: true })
+  assert.deepEqual(await whois('fd7a:115c:a1e0::1'), { name: 'laptop', self: false })
+  assert.deepEqual(await whois('100.64.0.5'), { name: 'laptop-1', self: false })
   assert.equal(await whois('100.64.0.200'), 'unknown')
   assert.deepEqual(seen.slice(0, 2), ['local-tailscaled.sock /localapi/v0/whois?addr=100.64.0.3', 'local-tailscaled.sock /localapi/v0/status?peers=false'])
   assert.equal(seen[2], 'local-tailscaled.sock /localapi/v0/whois?addr=fd7a%3A115c%3Aa1e0%3A%3A1')
+  // Through the route: the node that reports the laptop's host name is not the laptop.
+  const host = await startHost(t, { whois })
+  const refused = await host.rpc('tools/call', { name: 'whoami', arguments: {} }, served('100.64.0.5'))
+  assert.deepEqual([refused.status, refused.json<object>()], [403, { error: machineRefusals.machine[1], refused: 'machine' }])
+  assert.equal((await host.tool('whoami', {}, served('fd7a:115c:a1e0::1'))).structuredContent?.machine, 'laptop')
   hang = true
   await assert.rejects(whois('100.64.0.3'))
   await assert.rejects(createLocalWhois({ socketPath: join(dir, 'missing.sock') })('100.64.0.3'))

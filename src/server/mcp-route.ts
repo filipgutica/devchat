@@ -80,8 +80,8 @@ const namesMachine = (intent: Intent): intent is Extract<Intent, { kind: 'todo' 
  * the address it took the connection from, replacing any the client sent (Tailscale 1.104.5,
  * `ipn/ipnlocal/serve.go`, `addProxyForwardedHeaders`); a proxy that appends instead leaves the real
  * peer last too. tailscaled's whois names the node;
- * and its `Hostinfo.Hostname`, or this host's `hostname` when the node is the host's own, must be a
- * key of the host's machine map, ignoring case. Refusals are fixed words (`machineRefusals`), never
+ * and its machine name, the first label of its MagicDNS name (`createLocalWhois`), or this host's
+ * `hostname` when the node is the host's own, must be a key of the host's machine map, ignoring case. Refusals are fixed words (`machineRefusals`), never
  * the request's or tailscaled's text. A browser request is refused too: a page has no use here.
  *
  * This is a provenance check, not a security boundary. Any tailnet client of the login can still
@@ -104,7 +104,7 @@ export function createMcpRoute({ settings, whois, hostname, writer, version, con
       return { refused: 'whois' }
     }
     if (answer === 'unknown') return { refused: 'machine' }
-    const name = (answer.self ? hostname : answer.hostname).toLowerCase()
+    const name = (answer.self ? hostname : answer.name).toLowerCase()
     const machine = Object.keys(settings.machines).find((key) => key.toLowerCase() === name)
     return machine === undefined ? { refused: 'machine' } : { machine }
   }
