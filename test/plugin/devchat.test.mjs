@@ -886,18 +886,22 @@ test('a refused machine check, a failed MCP call, or no answer leaves the entry 
 })
 
 test('a /devchat.json that fails, unlike a 404, stops the sync: the entry stays queued, nothing goes to Board or /mcp, and the snapshot keeps its app', async () => {
+  // The last sync read a contract 2 app, so the todos below carry no origin and need no app:
+  // read as no app, they would go to Board's inbox as claims.
   joinBoard()
-  proxy.app = mcpFixture.app
-  const calls = playMcp()
   await syncOk()
   const snapshot = () => readJson(join(stateDir(), 'snapshot.json'))
   const before = snapshot()
-  assert.equal(before.app.mcp, 1)
+  assert.equal(before.app.contract, 2)
+  // The host now serves /mcp, but its /devchat.json fails.
+  proxy.app = mcpFixture.app
+  const calls = playMcp()
   const failures = [[502, /GET \/devchat\.json answered 502/u], ['drop', /the board is unreachable/u], [{ status: 200, body: 'not json' }, /GET \/devchat\.json sent no readable JSON/u]]
-  for (const [fault, reason] of failures) {
+  for (const [index, [fault, reason]] of failures.entries()) {
     proxy.fault = (req) => (req.url === '/devchat.json' ? fault : null)
-    const held = await addTodo(`Held while the app fails ${calls.length}.`)
-    assert.match(held.stdout, /: not sent yet \(.+\): the next devchat sync sends it$/mu)
+    await addTodo(`Held while the app fails ${index}.`)
+    assert.deepEqual(boardPosts(), [], 'nothing went to Board')
+    assert.deepEqual(snapshot().app, before.app, 'the snapshot keeps the app it had')
     const sync = await devchatAsync({ args: ['sync'] })
     assert.equal(sync.status, 1)
     assert.match(sync.stderr, reason)
@@ -905,20 +909,16 @@ test('a /devchat.json that fails, unlike a 404, stops the sync: the entry stays 
     assert.match(doctor.stdout, /^FAIL app: .+; sync stops, and writes wait in the outbox$/mu)
   }
   assert.equal(filesIn('outbox').length, 3, 'still queued')
-  assert.deepEqual(boardPosts(), [], 'nothing went to Board')
   assert.deepEqual(calls, [], 'nothing went to /mcp')
-  assert.deepEqual(snapshot().app, before.app, 'the snapshot keeps the app it had')
   assert.equal(snapshot().pulledAt, before.pulledAt)
 
-  // A 404 is a board with no app: the sync reads it as none, and the snapshot then says so.
+  // A 404 is a board with no app: the sync goes on without one, and the todos go to Board's inbox.
   proxy.fault = () => null
   proxy.app = null
-  assert.match((await devchatAsync({ args: ['sync'] })).stderr, /no devchat app answered beside this board/u)
-  assert.equal(snapshot().app, null)
-  // Once the app answers again, the queued entries go through /mcp.
-  proxy.app = mcpFixture.app
   await syncOk()
-  assert.deepEqual([filesIn('outbox'), calls.length, boardPosts()], [[], 3, []])
+  assert.equal(snapshot().app, null)
+  assert.deepEqual(filesIn('outbox'), [])
+  assert.equal(boardPosts().length, 3)
   proxy.mcp = null
 })
 
