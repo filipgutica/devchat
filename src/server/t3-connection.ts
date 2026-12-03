@@ -26,8 +26,9 @@ type T3ConnectionOptions = {
  * loop's first run does.
  *
  * The daily coordinator thread and the morning summary run only when `coordinator` is set too (hub
- * plan §3.6: off, code kept). Without it the bridge delivers nothing: no coordinator thread means no
- * `to` for a record, so a run checks the connection and stops (`createBridge`, `coordinatorThread`).
+ * plan §3.6: off, code kept). Without it the bridge still delivers each answer under a root that
+ * names its T3 thread to that thread; a message whose root names none has no `to` and is not
+ * delivered (`createBridge`, `coordinatorThread`).
  */
 export function createT3Connection({ settings: { allowlist, machines, t3, coordinator }, stateDir, version, post, openBoard }: T3ConnectionOptions) {
   if (!t3) return null

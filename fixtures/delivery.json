@@ -88,6 +88,42 @@
       }
     },
     {
+      "name": "an answer to its origin: to is the root's own thread, sent in its env",
+      "input": {
+        "id": "ui-00000000-0000-4000-8000-000000000003",
+        "kind": "answer",
+        "src": "ui-00000000-0000-4000-8000-000000000003",
+        "root": "work-1",
+        "re": "ask-1",
+        "date": "2026-12-01",
+        "to": "thread-worker",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "repo": "example/project",
+        "machine": "laptop",
+        "env": "env-1",
+        "thread": "thread-worker"
+      },
+      "record": {
+        "id": "out:ui-00000000-0000-4000-8000-000000000003",
+        "channel": "out",
+        "text": "devchat delivery.",
+        "labels": {
+          "rid": "ui-00000000-0000-4000-8000-000000000003",
+          "kind": "answer",
+          "src": "ui-00000000-0000-4000-8000-000000000003",
+          "root": "work-1",
+          "re": "ask-1",
+          "date": "2026-12-01",
+          "to": "thread-worker",
+          "nonce": "0123456789abcdef0123456789abcdef",
+          "repo": "example/project",
+          "machine": "laptop",
+          "env": "env-1",
+          "thread": "thread-worker"
+        }
+      }
+    },
+    {
       "name": "a morning summary: no src, root, or re",
       "input": {
         "id": "summary@2026-12-01",
