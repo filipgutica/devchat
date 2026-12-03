@@ -76,11 +76,12 @@ export const threadName = ({ thread, title }: { thread: string; title?: string |
 /**
  * Where a todo or work item came from, from its root's labels (contract 4): the machine, the
  * harness's name, and the T3 thread's name (`threadName`), each part only
- * when the root has it. The user's own item reads "You · devchat", and a root with none of the parts
- * "Origin not recorded".
+ * when the root has it. A root with none of the parts reads "Origin not recorded". The user's own
+ * item reads "You · devchat", unless Send work started it on a machine: then it reads as that
+ * machine's.
  */
 export function originLine({ by, machine, harness, thread, title }: Record<string, string | undefined>) {
-  if (by === 'user') return 'You · devchat'
+  if (by === 'user' && machine === undefined) return 'You · devchat'
   const name = harness && isHarness(harness) ? harnessNames[harness] : undefined
   const shown = thread && threadName({ thread, title })
   const parts = [machine, name, shown].filter(Boolean)

@@ -9,6 +9,7 @@ import { setupBoard } from '../src/host/grants.ts'
 import { createApp } from '../src/server/app.ts'
 import { createBridge } from '../src/server/bridge.ts'
 import { createOriginFill } from '../src/server/origins.ts'
+import { createSendWork } from '../src/server/send-work.ts'
 import { approvalCode, T3ConnectError } from '../src/server/t3-mcp.ts'
 import { T3Error, type T3Link } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
@@ -80,7 +81,9 @@ export async function startUiHost({
   await setupBoard(board(), login, () => {})
   const stateDir = await mkdtemp(join(directory, 'app-'))
   // The seed's machines, so a root from any gets `env`, and with `t3` its thread's title and its answers' delivery.
-  const writer = createStateWriter({ settings: { allowlist, machines: { desktop: 'env-desktop', laptop: 'env-laptop', server: 'env-server' } }, stateFile: join(stateDir, 'app-state.json') })
+  // `studio` is the host itself, whose T3 has no project devchat may show (P10).
+  const machines = { desktop: 'env-desktop', laptop: 'env-laptop', server: 'env-server', studio: 'env-host' }
+  const writer = createStateWriter({ settings: { allowlist, machines }, stateFile: join(stateDir, 'app-state.json') })
   // The coordinator: one T3 thread a day, as S2.2 will start it with the brief.
   const fake = createT3Fake()
   /** What every T3 call fails with, until the UI connects again. */
@@ -104,6 +107,8 @@ export async function startUiHost({
   const refusing = new Set<string>()
   /** Threads where every send and read times out, so a check of an earlier send never finishes. */
   const stalled = new Set<string>()
+  /** Launches T3 performs whose answer is then lost, by `clientRequestId`: Send work reads Start uncertain. */
+  const lostLaunches = new Set<string>()
   /** The machines the host's T3 links to, which `seed` sets. */
   let links: T3Link[] = []
   const t3Port: typeof fake.port = {
@@ -116,6 +121,12 @@ export async function startUiHost({
     async read(input) {
       if (stalled.has(input.threadId)) throw new T3Error('the read timed out', { kind: 'uncertain' })
       return fake.port.read(input)
+    },
+    async launch(input) {
+      const launched = await fake.port.launch(input)
+      // Once: Send again then gets T3's answer, which names the same thread (one token session).
+      if (lostLaunches.delete(input.clientRequestId)) throw new T3Error('the answer was lost', { kind: 'uncertain' })
+      return launched
     },
     // Apart from the fake's queued failures, which the seed aims at one send each: every run that
     // has an answer for another machine lists the links first.
@@ -162,6 +173,8 @@ export async function startUiHost({
   })
   /** With `t3`, the origin fill: a root's title and harness from its T3 thread, once the token works. */
   const origins = t3 && createOriginFill({ t3: t3Port })
+  /** With `t3`, Send work: the seed's machines, their links, and each machine's projects in the fake. */
+  const sendWork = t3 ? createSendWork({ t3: t3Port, settings: { machines, allowlist } }) : undefined
 
   // The front server listens first: the app's route needs its port, which is the page's origin.
   const front = createServer((req, res) => void forward(req, res))
@@ -196,6 +209,7 @@ export async function startUiHost({
     ui: {
       settings: { login, host, httpsPort: frontPort, allowlist }, guard: guard ? guardReason : undefined, writer, onWrite: wake, loopbackAliases,
       ...(bridge ? { bridge, t3: { status: bridge.status, access: 'auto' as const, connect } } : {}),
+      ...(sendWork ? { sendWork } : {}),
     },
   })
   app.listen(0, '127.0.0.1')
@@ -292,6 +306,47 @@ export async function startUiHost({
     fake.setRun(runOf(failed.thread), 'failed')
     // One pass sees the turn complete; the next, after a writer pass, mirrors its final message.
     await pass()
+    await pass()
+  }
+
+  /**
+   * Send work (hub plan §3.4, §3.5): the projects on each machine, so the sheet shows desktop with
+   * repos, studio (the host) with none, laptop's link expired, and server offline; a work item started on desktop
+   * whose first turn reported back; one whose launch answer was lost (Start uncertain); and a reply
+   * whose thread is gone, which offers Start a new thread with this.
+   */
+  async function seedSendWork() {
+    if (!sendWork) return
+    fake.setProjects([
+      { projectId: 'p-devchat', title: 'devchat', repository: { canonicalKey: 'github.com/example/devchat', owner: 'example', name: 'devchat' } },
+      { projectId: 'p-annoterm', title: 'annoterm', repository: { canonicalKey: 'github.com/example/annoterm', owner: 'example', name: 'annoterm' } },
+      { projectId: 'p-tools', title: 'tools', repository: { canonicalKey: 'github.com/other/tools', owner: 'other', name: 'tools' } },
+    ], 'env-desktop')
+    // The host's own T3 has a folder with no git repo, so Send work offers no repo there.
+    fake.setProjects([{ projectId: 'p-notes', title: 'notes' }])
+    const launch = async (n: number, text: string) => {
+      const write = { kind: 'launch' as const, rid: `ui-00000000-0000-4000-8000-0000000000${n}`, machine: 'desktop', project: 'p-devchat', model: 'codex/gpt-6.2-sol', text }
+      const result = await writer.launch(write, () => sendWork.check(write))
+      if ('refused' in result) throw new Error(`the seed's launch was refused: ${result.refused}`)
+      return write.rid
+    }
+    await launch(31, 'Reply with your thread ID and this repo\'s HEAD commit.')
+    await pass()
+    const threadId = fake.launched.at(-1)?.threadId ?? ''
+    const runId = fake.runs(threadId)[0]?.runId ?? ''
+    fake.post(threadId, 'assistant', `Thread ${threadId}. HEAD is f3216ee, "feat: mirror a T3 thread's answer onto the board (#41)".`, { runId })
+    fake.setRun(runId, 'completed')
+    await pass()
+    await pass()
+    lostLaunches.add(await launch(32, 'Bump Board to 0.57 and run the board tests.'))
+    await pass()
+    // A work item whose thread was deleted before the user's answer reached it.
+    fake.addThread({ threadId: '5d8a0c62-bf71-42de-a395-a1624fbd7e58', title: 'Tidy the export folder', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })
+    await submit({ v: 1, by: 'desktop-claude', rid: 'seed-work-33', kind: 'work', channel: 'work', text: 'Tidy the export folder', repo: 'example/devchat', machine: 'desktop', harness: 'claude', thread: '5d8a0c62-bf71-42de-a395-a1624fbd7e58' })
+    await submit({ v: 1, by: 'desktop-claude', rid: 'seed-ask-33', kind: 'ask', root: 'seed-work-33', text: 'Delete exports older than 90 days?' })
+    await pass()
+    fake.removeThread('5d8a0c62-bf71-42de-a395-a1624fbd7e58')
+    await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000033', root: 'seed-work-33', re: 'seed-ask-33', text: 'Yes, and keep the newest ten whatever their age.' })
     await pass()
   }
 
@@ -458,6 +513,7 @@ export async function startUiHost({
         await bridge.resend('ui-00000000-0000-4000-8000-000000000012', 'ui-00000000-0000-4000-8000-000000000013')
         await pass()
         await seedWatches()
+        await seedSendWork()
       }
     },
     /**

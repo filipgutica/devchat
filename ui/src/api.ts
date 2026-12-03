@@ -1,6 +1,6 @@
 import type { DeliveryState } from '../../src/shared/delivery.ts'
 import type { T3State } from '../../src/server/t3-port.ts'
-import type { UserWrite } from '../../src/shared/layout.ts'
+import type { Harness, UserWrite } from '../../src/shared/layout.ts'
 
 /** A board post as the UI route answers it; the fields the UI reads. */
 export type Message = {
@@ -220,6 +220,20 @@ const refusals: Record<string, string> = {
   stop: 'Not stopped: this message is no longer paused or waiting on a check.',
 }
 
+/**
+ * What each Send work refusal tells the user, by the route's `refused` (docs/layout.md "UI route").
+ * None quotes T3: the route answers in fixed words.
+ */
+const launchRefusals: Record<string, string> = {
+  machine: 'Not started: that machine is no longer in the host\'s machine map. Pick another.',
+  offline: 'Not started: the machine went offline. Pick another, or try again when it\'s back.',
+  'link-expired': 'Not started: the host\'s link to the machine expired. Link it again in T3 Code on the host.',
+  project: 'Not started: the repo is no longer in that machine\'s T3 projects. Pick the repo again.',
+  repo: 'Not started: that repo\'s owner is not on the host\'s allowlist.',
+  model: 'Not started: that model is no longer offered. Pick another.',
+  conflict: 'Not started: an earlier send of this work may already be on the board. Check the Work tab, then send again.',
+}
+
 /** Sends one UI write (§12, docs/layout.md "UI route"). The browser adds `Origin` and `Sec-Fetch-Site`. */
 export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
   const kept = body.kind === 'react' ? 'Your answer' : 'Your text'
@@ -239,6 +253,11 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
     const state = typeof body === 'object' && body !== null && 'state' in body && typeof body.state === 'string' ? body.state : undefined
     return { ok: true, ...(state ? { state } : {}) }
   }
+  const launch = body.kind === 'launch'
+  if (launch && (response.status === 503 || response.status === 404)) {
+    const why = response.status === 404 ? 'T3 is off on this host' : 'T3 didn\'t answer'
+    return { ok: false, settled: false, message: `Not started: ${why}. ${kept} is kept; retry to send it once.` }
+  }
   if (response.status === 503) {
     return { ok: false, settled: false, message: `Not sent: devchat's text guard isn't loaded, so it refuses every write until the host is fixed. ${kept} is kept; retry then.` }
   }
@@ -252,7 +271,7 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
   }
   // A Stop trying the bridge refuses is not a Send again: its own words.
   const refused = body.kind === 'stop' && reason.refused === 'delivery' ? 'stop' : reason.refused
-  const message = (refused && refusals[refused]) ?? `Not saved: devchat refused this write (${response.status}).`
+  const message = (refused && (launch ? launchRefusals : refusals)[refused]) ?? `Not saved: devchat refused this write (${response.status}).`
   return { ok: false, settled: settles.has(response.status), message }
 }
 
@@ -408,4 +427,34 @@ export async function sendGuideWrite(body: GuideWriteBody): Promise<GuideOutcome
   const message = (answer.refused === 'text' ? textRefusal(answer.error ?? '') : answer.refused && guideRefusals[answer.refused])
     ?? `Not saved: devchat refused this write (${response.status}).`
   return { ok: false, settled: settles.has(response.status) || response.status === 404, message, ...refused, ...record }
+}
+
+/** A machine Send work can start a thread on, and whether T3 reaches it now (`GET /api/ui/send-work`). */
+export type LaunchMachine = { name: string; state: 'reachable' | 'offline' | 'link-expired' }
+/** A model Send work offers, `<provider instance>/<model>`, and the harness it runs in. */
+export type LaunchModel = { model: string; harness: Harness }
+/** A T3 project on a machine whose repo may appear on the board (`GET /api/ui/send-work/projects`). */
+export type LaunchProject = { projectId: string; title: string; repo: string }
+/** A Send work read: its value, or why not, with the route's `refused` when it gave one. */
+export type LaunchRead<T> = { ok: true; value: T } | { ok: false; refused: string | undefined }
+
+/** One Send work read. Unlike `read`, a refusal is an answer the sheet shows in place, not a page error. */
+async function readLaunch<T>(path: string): Promise<LaunchRead<T>> {
+  let response: Response
+  try {
+    response = await fetch(`/api/ui/${path}`, { headers: { Accept: 'application/json' }, cache: 'no-store' })
+  } catch {
+    return { ok: false, refused: 'unreachable' }
+  }
+  if (response.ok) return { ok: true, value: await response.json() as T }
+  if (isUnreachable(response.status)) return { ok: false, refused: 'unreachable' }
+  return { ok: false, refused: (await refusalOf(response)).refused }
+}
+
+/** The machines of the host's map, each with its state, and the launch models, in order. */
+export const readSendWork = () => readLaunch<{ machines: LaunchMachine[]; models: LaunchModel[] }>('send-work')
+/** The projects Send work can start a thread in on a machine. */
+export const readLaunchProjects = async (machine: string): Promise<LaunchRead<LaunchProject[]>> => {
+  const read = await readLaunch<{ projects: LaunchProject[] }>(`send-work/projects?machine=${encodeURIComponent(machine)}`)
+  return read.ok ? { ok: true, value: read.value.projects } : read
 }

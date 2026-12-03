@@ -1246,6 +1246,18 @@ async function messagePosts(host: UiHost) {
   return all.filter((message) => !message.deleted)
 }
 
+/**
+ * Messages the coordinator from Needs you's composer, the one place a message without a thread is
+ * written now that Messages starts threads with Send work, then shows #global's messages.
+ */
+async function messageCoordinator(page: Page, host: UiHost, text: string) {
+  await open(page, host, '#/needs-you')
+  await composer(page, 'Message the coordinator').fill(text)
+  await composer(page, 'Message the coordinator').press('Enter')
+  await expectDraft(composer(page, 'Message the coordinator'), '')
+  await open(page, host, '#/global?tab=messages')
+}
+
 test('With no coordinator, Needs you is a composer that saves a message to the board, and Messages says only that it is saved', async ({ page, host }) => {
   await open(page, host)
   await expect(page.getByText('Nothing needs you. Agents ask here when they need an answer. You can also message the coordinator.')).toBeVisible()
@@ -1266,17 +1278,16 @@ test('With no coordinator, Needs you is a composer that saves a message to the b
 test.describe('with a coordinator', () => {
   test.use({ hostOptions: { t3: 'connected' } })
 
-  test('A message from the Messages tab is saved, then sent to the coordinator once the bridge forwards it', async ({ page, host }) => {
+  test('A message to the coordinator is saved, then sent to it once the bridge forwards it', async ({ page, host }) => {
     // The bridge's first run finds T3 connected.
     await host.pass()
-    await open(page, host, '#/repo/example/one?tab=messages')
+    await open(page, host, '#/needs-you')
     await expect(page.locator('.composer-hint')).toHaveText('The coordinator gets it from the board.')
-    await composer(page, 'Message #one').fill('Pick up the sync timer todo.')
-    await composer(page, 'Message #one').press('Enter')
-    const list = rows(page, 'Open messages in #one')
+    await messageCoordinator(page, host, 'Pick up the sync timer todo.')
+    const list = rows(page, 'Open messages in #global')
     await expect(list.locator('.delivery')).toHaveText(['Saved to the board'])
     const [message] = await messagePosts(host)
-    expect(message?.labels).toMatchObject({ by: 'user', repo: 'example/one' })
+    expect(message?.labels).toMatchObject({ by: 'user' })
 
     await host.pass()
     await page.reload()
@@ -1292,10 +1303,9 @@ test.describe('with a coordinator', () => {
     await page.clock.install()
     host.t3?.failAll('not-connected')
     await host.pass()
-    await open(page, host, '#/global?tab=messages')
+    await open(page, host, '#/needs-you')
     await expect(page.locator('.composer-hint')).toHaveText('The coordinator is not connected, so it waits on the board.')
-    await composer(page, 'Message #global').fill('Rotate the backup drive.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Rotate the backup drive.')
     const line = rows(page, 'Open messages in #global').locator('.delivery')
     await expect(line).toHaveText('Coordinator not connected')
     await host.pass()
@@ -1333,8 +1343,7 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     // Written before the bridge's first run: first enable leaves it unsent, and it has no record.
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Written before the bridge.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Written before the bridge.')
     await host.pass()
     await page.clock.runFor(11 * 60_000)
     await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText('Saved to the board')
@@ -1359,11 +1368,9 @@ test.describe('delivery lines with a coordinator', () => {
     await host.pass()
     await open(page, host, '#/global?tab=messages')
     // The day's first message starts the coordinator thread; the next one is a send.
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     // Only the bridge's read of the thread passes; the send acts and its answer is lost.
     host.t3?.failNext({ kind: 'lost' })
     await host.pass()
@@ -1386,11 +1393,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
     await page.clock.runFor(15_000)
@@ -1440,11 +1445,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
     await page.clock.runFor(15_000)
@@ -1464,11 +1467,9 @@ test.describe('delivery lines with a coordinator', () => {
   test('A held message older than 50 waiting ones still reads Delivery uncertain, with Send again', async ({ page, host }) => {
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Held, older than the rest.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Held, older than the rest.')
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
     // 51 newer messages that no pass has taken up yet, written through the UI route.
@@ -1492,8 +1493,7 @@ test.describe('delivery lines with a coordinator', () => {
       return route.fulfill({ json: { deliveries: Object.fromEntries(rids.map((rid) => [rid, 'confirming'])) } })
     })
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('On its way.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'On its way.')
     await page.clock.runFor(11 * 60_000)
     const row = rows(page, 'Open messages in #global').filter({ hasText: 'On its way.' })
     await expect(row.locator('.delivery')).toHaveText('Waiting for T3 to confirm')
@@ -1507,11 +1507,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.pauseAt(now)
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
     await page.clock.runFor(15_000)
@@ -1548,11 +1546,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('T3 refuses this one.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'T3 refuses this one.')
     host.t3?.failNext({ kind: 'definite' })
     await host.pass()
     await page.clock.runFor(15_000)
@@ -1574,11 +1570,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
     await page.clock.runFor(15_000)
@@ -1601,11 +1595,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     // The first try's answer never comes, and no read shows it.
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
@@ -1626,11 +1618,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
     await page.clock.runFor(15_000)
@@ -1650,11 +1640,9 @@ test.describe('delivery lines with a coordinator', () => {
     await page.clock.install()
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('Lost in flight.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Lost in flight.')
     host.t3?.failNext({ kind: 'timeout' })
     await host.pass()
     await page.clock.runFor(15_000)
@@ -1662,8 +1650,7 @@ test.describe('delivery lines with a coordinator', () => {
     const lost = list.filter({ hasText: 'Lost in flight.' }).locator('.delivery')
     await expect(lost).toHaveText('Delivery uncertain')
     await page.route('**/api/ui/deliveries?*', (route) => route.fulfill({ status: 500, json: { error: 'the board did not answer' } }))
-    await composer(page, 'Message #global').fill('Shown all the same.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Shown all the same.')
     await expect(list.filter({ hasText: 'Shown all the same.' })).toHaveCount(1)
     await expect(page.getByRole('alert')).toHaveCount(0)
     await expect(lost).toHaveText('Delivery uncertain')
@@ -1672,11 +1659,9 @@ test.describe('delivery lines with a coordinator', () => {
   test('A held message whose coordinator thread is gone reads that its delivery could not be confirmed', async ({ page, host }) => {
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Starts the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Starts the thread.')
     await host.pass()
-    await composer(page, 'Message #global').fill('T3 took it; the answer was lost.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'T3 took it; the answer was lost.')
     host.t3?.failNext({ kind: 'lost' })
     await host.pass()
     host.t3?.removeThread('thread-1')
@@ -1690,12 +1675,10 @@ test.describe('delivery lines with a coordinator', () => {
   test('A message whose coordinator thread is gone reads Not delivered: thread is gone', async ({ page, host }) => {
     await host.pass()
     await open(page, host, '#/global?tab=messages')
-    await composer(page, 'Message #global').fill('Goes to the thread.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Goes to the thread.')
     await host.pass()
     host.t3?.removeThread('thread-1')
-    await composer(page, 'Message #global').fill('Its thread is gone.')
-    await composer(page, 'Message #global').press('Enter')
+    await messageCoordinator(page, host, 'Its thread is gone.')
     await host.pass()
     await page.reload()
     await expect(rows(page, 'Open messages in #global').locator('.delivery')).toHaveText(['Sent to the coordinator', 'Not delivered: thread is gone'])
@@ -1941,7 +1924,7 @@ test('On the desktop there is no bottom bar, and the sidebar and the composer ke
   expect(await bottomOf(page.locator('.view-foot'))).toBe(800)
 })
 
-for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: '?tab=messages', label: 'Message #global' }]) {
+for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: '?tab=work', label: 'New work item in #global' }]) {
   test(`On a phone the ${label} composer sits at the screen's foot above the bottom bar, which hides while it has focus @composer`, async ({ page, host }) => {
     await page.setViewportSize(phone)
     await open(page, host, `#/global${tab}`)
@@ -2585,6 +2568,11 @@ test.describe('with T3 connected', () => {
         'desktop · Codex · Upgrade the board to Board 0.57',
         'desktop · Codex · Fix the flaky push test',
         'desktop · Codex · Trim the export size',
+        // Send work's items: one started (its title is devchat's own), one whose start is uncertain
+        // (no thread yet), and one whose thread is gone.
+        'desktop · Codex · Reply with your thread ID and this repo\'s HEAD commit.',
+        'desktop · Codex',
+        'desktop · Claude Code · Tidy the export folder',
       ])
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     }

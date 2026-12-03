@@ -11,7 +11,10 @@ const screens = [
   { name: 'Work', hash: '#/repo/example/devchat?tab=work', ready: 'devchat: build the web UI' },
   { name: 'Messages', hash: '#/repo/example/devchat?tab=messages', ready: 'Sent to the coordinator' },
   { name: 'a message thread', hash: '#/repo/example/devchat?tab=messages&thread=ui-00000000-0000-4000-8000-000000000005', ready: 'Started a thread' },
-  { name: 'resolved Work', hash: '#/repo/example/devchat?tab=work&resolved=1', ready: 'Add a local seed' },
+  // Send work's lines: a start whose answer was lost, and a reply whose thread is gone.
+  { name: 'a Start uncertain work item', hash: '#/repo/example/devchat?tab=work&thread=ui-00000000-0000-4000-8000-000000000032', ready: 'Start uncertain' },
+  { name: 'Start a new thread with this', hash: '#/repo/example/devchat?tab=work&thread=seed-work-33', ready: 'Start a new thread with this' },
+  { name: 'resolved Work',hash: '#/repo/example/devchat?tab=work&resolved=1', ready: 'Add a local seed' },
   { name: 'the thread pane with Markdown', hash: '#/repo/example/devchat?tab=work&thread=seed-work-1', ready: 'Local board checks' },
   { name: 'search results', hash: '#/search?q=backup', ready: 'match “backup”' },
   { name: 'not found', hash: '#/repo/example', ready: 'This link doesn' },

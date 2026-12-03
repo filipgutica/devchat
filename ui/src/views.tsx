@@ -1,3 +1,4 @@
+import { Button } from '@ui-sdk/react/button'
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AnswerActions, openQuestion, yesButtonId } from './answer-actions.tsx'
@@ -5,9 +6,11 @@ import type { NeedsYou, T3State, Tab, ThreadSummary } from './api.ts'
 import { Composer } from './composer.tsx'
 import { messageHint } from './delivery.tsx'
 import { channelName } from './format.ts'
+import { Icon } from './icons.tsx'
 import { MessageStream } from './message.tsx'
 import { PushControl } from './push-control.tsx'
 import { routeHref, type Route, type View } from './route.ts'
+import { openSendWork } from './send-work.tsx'
 import { byTime, ChannelRow, threadItem, type RowMode } from './rows.tsx'
 
 type Shared = {
@@ -165,13 +168,29 @@ export function ChannelView({ view, threads, offline, onSaved, ...shared }: Chan
       <div className="view-foot">
         {/* Each repo and tab keeps its own draft and unconfirmed write. */}
         {view.tab === 'messages'
-          ? <Composer key={storeKey} storeKey={storeKey} label={`Message ${name}`} hint={messageHint(t3)} offline={offline}
-            onSaved={() => onSaved('Saved to the board')} toDraft={(text) => ({ kind: 'msg', text, ...(view.repo ? { repo: view.repo } : {}) })} />
+          // Send work takes the new-message composer's place (hub plan §3.4): it starts a T3 thread.
+          ? <SendWorkBar t3={t3} offline={offline} repo={view.repo} />
           : <Composer key={storeKey} storeKey={storeKey} label={`New ${view.tab === 'todos' ? 'todo' : 'work item'} in ${name}`} offline={offline}
             onSaved={() => onSaved('Saved to the board')}
             toDraft={(text) => ({ kind: view.tab === 'todos' ? 'todo' : 'work', text, ...(view.repo ? { repo: view.repo } : {}) })} />}
       </div>
     </Tabs>
+  )
+}
+
+/**
+ * Messages' foot: Send work, which opens the sheet in this channel's repo, and what it does. With T3
+ * off it says why it can't, and stays visible, so the place of the old composer is never empty.
+ */
+function SendWorkBar({ t3, offline, repo }: { t3: Shared['t3']; offline: boolean; repo: string | null }) {
+  const off = t3 === 'off'
+  return (
+    <div className="send-work-bar">
+      <Button disabled={off || offline} onClick={() => openSendWork(repo ? { repo } : {})}>
+        <Icon name="send" />Send work
+      </Button>
+      <p>{off ? 'Send work needs T3 Code: connect T3 on the host to start threads from here.' : 'Start a T3 thread on one of your machines. Its answer comes back here.'}</p>
+    </div>
   )
 }
 
