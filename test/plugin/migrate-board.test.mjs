@@ -1625,3 +1625,64 @@ test('M12: with the work lanes on, the rollback list leaves out a local guidance
   assert.match(output, /^# Board guidance is left out: this list may be incomplete\.$/mu)
   assert.equal(output.split('\n').filter((line) => line.startsWith('create g-')).length, 1)
 })
+
+test('M11: a listed term in a held Field Guide record and in a lane todo queued before it was listed is absent from every request, line, bundle, and the real devchat-host export after the migration and a sync', async () => {
+  const outputs = []
+  const keep = async (pending) => {
+    const result = await pending
+    outputs.push(result.stdout, result.stderr)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+  const clean = shared(learning('m11 clean'))
+  const held = shared(`Ask ${term} about the review before you merge.`)
+  const host = await hostOf('host-m11')
+  const hostStore = writeStore(join(host.home, 'fg'), [clean])
+  await keep(host.run(['migrate', 'collect', '--guide-root', hostStore]))
+
+  // The work machine: lanes on with another term listed, and a work session in a repo off the allowlist.
+  const work = machine({ name: 'work-m11', config: { lanes: 'on' } })
+  writeFileSync(work.terms, 'zzotherterm\n', { mode: 0o600 })
+  const service = join(root, 'm11-service')
+  mkdirSync(service)
+  await git(['init', '-q', service])
+  await git(['-C', service, 'remote', 'add', 'origin', 'git@github.com:other-owner/service.git'])
+  await keep(work.run(['sync']))
+  await startSession({ host: work, cwd: service })
+  // A lane todo queued while the board refuses posts, before its term is listed.
+  proxy.fault = (req) => (req.method === 'POST' ? 503 : null)
+  const add = await keep(work.run(['todo', 'add', `Plan the ${term} review.`], { cwd: service, extraEnv: session }))
+  assert.match(add, /saved to the board \(work lane\) through the outbox/u)
+  proxy.fault = () => null
+  // The refused post above carried the term while it was not listed yet; from here on none may.
+  writeFileSync(work.terms, `zzotherterm\n${term}\n`, { mode: 0o600 })
+  const listedAt = proxy.requests.length
+
+  const workStore = writeStore(join(work.home, 'fg'), [clean, held])
+  await keep(work.run(['migrate', 'collect', '--guide-root', workStore, '--index', join(host.migrateDir, 'bundle-host-m11.json')]))
+  mkdirSync(join(host.migrateDir, 'bundles'), { recursive: true })
+  for (const [who, name] of [[host, 'host-m11'], [work, 'work-m11']]) writeFileSync(join(host.migrateDir, 'bundles', `${name}.json`), readFileSync(join(who.migrateDir, `bundle-${name}.json`)))
+  await keep(host.run(['migrate', 'plan', '--items', '--machines', 'host-m11,work-m11']))
+  writeFileSync(join(host.home, 'plan.json'), JSON.stringify({ schema: 1, outputs: [{ action: 'keep', sources: [idOf(clean)] }] }))
+  const hash = /^plan ([0-9a-f]{64})$/mu.exec(await keep(host.run(['migrate', 'plan', '--from', join(host.home, 'plan.json')])))[1]
+  await keep(apply(host, hash))
+  const local = await keep(migrateLocal(work, { guideRoot: workStore }))
+  assert.match(local, /^moved 1 record\(s\) to local\/guide\/, 0 already there$/mu, 'the held record stays on the work machine, in local/guide/')
+  await keep(work.run(['sync']))
+  assert.ok(readdirSync(join(work.home, 'state', 'devchat', 'local')).some((name) => name.startsWith('todo-')), 'the flush kept the lane todo on this machine')
+
+  // The host's daily export, as the service account runs it: every channel, inbox included.
+  const exportDir = join(root, 'm11-export')
+  mkdirSync(exportDir)
+  const exported = hostRun({ on: board, script: `const { exportBoard } = await import(${JSON.stringify(join(repoRoot, 'src/host/export.ts'))})
+    process.stdout.write(JSON.stringify(await exportBoard(board(), ${JSON.stringify(exportDir)})))` })
+  assert.ok(exported.records > 0)
+  const places = [
+    ['the export file', readFileSync(exported.file, 'utf8')],
+    ...proxy.requests.slice(listedAt).map(({ method, path, body }, index) => [`request ${listedAt + index} (${method})`, `${path} ${body}`]),
+    ...outputs.map((text, index) => [`output ${index}`, text]),
+    ...['bundle-work-m11.json', 'collected.json'].map((name) => [name, readFileSync(join(work.migrateDir, name), 'utf8')]),
+  ]
+  for (const [where, text] of places) assert.ok(!text.toLowerCase().includes(term), `the term leaked into ${where}`)
+  assert.ok(readFileSync(exported.file, 'utf8').includes(clean.text), 'the export holds the migrated record')
+})
