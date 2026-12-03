@@ -121,7 +121,7 @@ Each request passes the UI route's first checks, one `Host` and the configured `
 
 | `refused` | Status | When |
 | --- | --- | --- |
-| `no-peer` | `403` | No `X-Forwarded-For`, or its last entry is no IP address. `tailscale serve` adds the address it took the connection from after any the client sent, so only the last entry counts. |
+| `no-peer` | `403` | No `X-Forwarded-For`, or its last entry is no IP address. `tailscale serve` sets the header to the address it took the connection from, replacing any the client sent; the app reads the last entry, which a proxy that appends instead also leaves as the real peer. |
 | `whois` | `503` | tailscaled did not answer `GET /localapi/v0/whois?addr=<peer>` on its socket (`/var/run/tailscale/tailscaled.sock`, `Host: local-tailscaled.sock`) within 3 seconds, or not as expected. |
 | `machine` | `403` | tailscaled knows no node at the address (`404`), or the node's name is not a key of the host's machine map, ignoring case. The name is the node's `Hostinfo.Hostname`; for the host's own node (its `StableID` is the LocalAPI status's `Self.ID`), it is the host's OS host name, which is what the host's own plugin calls its machine. The machine is the map's own spelling of the key. |
 

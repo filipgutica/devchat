@@ -76,8 +76,10 @@ const namesMachine = (intent: Intent): intent is Extract<Intent, { kind: 'todo' 
  * `tools/call` for `whoami` and `post`; a notification gets 202 with no body.
  *
  * Each request passes the UI route's `tailnetGate` (exact `Host`, the configured login), then the
- * machine check: the peer is the last `X-Forwarded-For` entry, since `tailscale serve` adds the
- * address it took the connection from after any the client sent; tailscaled's whois names the node;
+ * machine check: the peer is the last `X-Forwarded-For` entry. `tailscale serve` sets the header to
+ * the address it took the connection from, replacing any the client sent (Tailscale 1.104.5,
+ * `ipn/ipnlocal/serve.go`, `addProxyForwardedHeaders`); a proxy that appends instead leaves the real
+ * peer last too. tailscaled's whois names the node;
  * and its `Hostinfo.Hostname`, or this host's `hostname` when the node is the host's own, must be a
  * key of the host's machine map, ignoring case. Refusals are fixed words (`machineRefusals`), never
  * the request's or tailscaled's text. A browser request is refused too: a page has no use here.

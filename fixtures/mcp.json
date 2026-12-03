@@ -1,6 +1,6 @@
 {
   "notes": "devchat's MCP server (docs/layout.md, MCP). A client flushes its outbox through POST /mcp, tools/call post, only while /devchat.json reports mcp 1; otherwise it posts to Board's inbox. The server is stateless: no initialize is needed before tools/call. Each answer is a JSON-RPC result whose structuredContent is the tool's answer. A request the machine check refuses gets the HTTP status and body of its step, never a JSON-RPC answer; a client sends nothing to Board then.",
-  "app": { "app": "devchat", "version": "1.21.0", "board": { "reachable": true }, "epoch": 1, "inboxSchedulesCanceled": 0, "contract": 4, "t3": { "state": "off" }, "push": { "enabled": false }, "mcp": 1 },
+  "app": { "app": "devchat", "version": "1.22.0", "board": { "reachable": true }, "epoch": 1, "inboxSchedulesCanceled": 0, "contract": 4, "t3": { "state": "off" }, "push": { "enabled": false }, "mcp": 1 },
   "path": "/mcp",
   "headers": { "content-type": "application/json", "accept": "application/json, text/event-stream" },
   "settings": { "login": "user@example.com", "allowlist": ["example"], "machines": { "laptop": "env-laptop", "desktop": "env-desktop" } },
