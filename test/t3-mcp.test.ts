@@ -761,6 +761,31 @@ test('Event streams: the media type in any case and exactly, a CRLF with an empt
   assert.deepEqual(states, Object.fromEntries(cases.map(([name]) => [name, 'connected'])))
 })
 
+test('A deadline that passes while T3 streams no result is a timeout, as one that passes before its headers', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-t3-stall-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const origin = 'http://127.0.0.1:1'
+  const tokenFile = join(dir, 't3.json')
+  await writeFile(tokenFile, JSON.stringify({ origin, access: 'auto', token: 'token-1', expiresAt: '2027-01-01T12:00:00.000Z' }), { mode: 0o600 })
+  // initialize answers; a tool call opens a stream, sends a keepalive comment, and then nothing until the deadline.
+  const post: NonNullable<Parameters<typeof createT3Mcp>[0]['post']> = async (_url, _headers, body, signal) => {
+    const { id, method } = JSON.parse(body) as { id?: number; method: string }
+    const stalls = method === 'tools/call'
+    const headers = (name: string) => (name === 'content-type' ? [stalls ? 'text/event-stream' : 'application/json'] : name === 'mcp-session-id' ? ['session-1'] : [])
+    const encoder = new TextEncoder()
+    return {
+      status: method === 'notifications/initialized' ? 202 : 200, headers, header: (name: string) => headers(name)[0], close: () => {},
+      body: (async function* () {
+        if (!stalls) return void (yield encoder.encode(JSON.stringify({ jsonrpc: '2.0', id, result: {} })))
+        yield encoder.encode(': keepalive\n\n')
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      })(),
+    }
+  }
+  const client = createT3Mcp({ origin, access: 'auto', tokenFile, version: '0', post, timeout: 100, now: () => new Date('2026-12-02T12:00:00Z') })
+  await assert.rejects(client.read({ threadId: 'thread-1', limit: 1 }), (error: unknown) => error instanceof T3Error && error.kind === 'uncertain' && error.reason === 'timeout')
+})
+
 test('An answer over the cap is refused, counted in bytes: an MCP answer over 4 MiB, as JSON or a stream, and an OAuth answer over 64 KiB', async (t) => {
   const { stub, client, tokenFile } = await startClient(t)
   stub.oauthPad = 65 * 1024

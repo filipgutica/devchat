@@ -56,6 +56,8 @@ function afterLostSession(error: unknown) {
 
 const definite = (message: string, state?: T3Status['state']) => new T3Error(message, { kind: 'definite', ...(state ? { state } : {}) })
 const uncertain = (message: string) => new T3Error(message, { kind: 'uncertain' })
+/** The request's deadline passed, before the answer's headers or while its body was read. */
+const timedOut = () => new T3Error('T3 did not answer in time', { kind: 'uncertain', reason: 'timeout' })
 
 /**
  * One HTTP answer, as the client reads it: its status, each value a header came with (a header sent
@@ -96,7 +98,7 @@ const postDirect: T3Post = (url, headers, body, signal) => requestDirect('POST',
  * may have reached T3 after it acted.
  */
 function connectionFailure(error: unknown, signal: AbortSignal) {
-  if (signal.aborted) return new T3Error('T3 did not answer in time', { kind: 'uncertain', reason: 'timeout' })
+  if (signal.aborted) return timedOut()
   const code = error instanceof Error && 'code' in error ? error.code : undefined
   if (code === 'ECONNREFUSED') return new T3Error('T3 refused the connection', { kind: 'definite', state: 'not-connected', reason: 'unanswered' })
   return uncertain('the connection to T3 failed')
@@ -375,7 +377,10 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
     if (status >= 500) throw uncertain(`T3 answered HTTP ${status}`)
     if (!ok) throw definite(`T3 refused the call: HTTP ${status}`)
     if (notification) return { response, result: undefined }
-    const answer = await readAnswer(response, id)
+    // The deadline covers the answer's body too, as when T3 opens a stream and sends no result in time.
+    const answer = await readAnswer(response, id).catch((error: unknown) => {
+      throw signal.aborted ? timedOut() : error
+    })
     // The error's message could quote the request: only its code is kept, and only a refusal before
     // the method ran is definite.
     if (answer.error) {
