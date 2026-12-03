@@ -4,10 +4,10 @@
 // the service account. CLI runs spawn asynchronously, because the proxy answers from this process.
 // Run alone with `node --test test/plugin/migrate-board.test.mjs`.
 import assert from 'node:assert/strict'
-import { execFile, execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -1577,6 +1577,35 @@ test('M12: the rollback list replays a local capture, a waiting capture, and a r
     ['project', localCapture, 'active'], ['shared', waitingCapture, 'candidate'],
   ])
   assert.deepEqual(recordedDrill.untouched.map(({ status }) => status), ['active', 'active', 'active'])
+
+  // admin.md's loops over this list: the todo loop runs no guidance line, and the guidance loop runs
+  // each one from its checkout, here with a stand-in for Field Guide's CLI that logs each call.
+  const listDir = join(root, 'drill-lists')
+  mkdirSync(join(listDir, 'checkouts', 'other-owner'), { recursive: true })
+  symlinkSync(thing, join(listDir, 'checkouts', drillRepo))
+  writeFileSync(join(listDir, 'rollback-host-drill.txt'), output)
+  const fakeCli = join(root, 'fake-field-guide.mjs')
+  writeFileSync(fakeCli, `import { appendFileSync, readFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(join(root, 'fake-field-guide.log'))}, JSON.stringify({ args, cwd: process.cwd(), stdin: args.at(-1) === '/dev/stdin' ? readFileSync(0, 'utf8') : null }) + '\\n')
+`)
+  const doc = readFileSync(join(pluginRoot, 'skills/devchat/references/admin.md'), 'utf8')
+  const [todoLoop, guideLoop] = [...doc.matchAll(/^ {2}```sh\n([\s\S]*?)^ {2}```$/gmu)].map(([, body]) => body.replace(/^ {2}/gmu, ''))
+  const env = { PATH: `${dirname(process.execPath)}:${ghDir}:${toolsDir}:/usr/bin:/bin`, FIELD_GUIDE_CLI: fakeCli, SHARED: tools, CHECKOUTS: join(listDir, 'checkouts') }
+  const todoRun = spawnSync('/bin/sh', ['-c', todoLoop], { cwd: listDir, env, encoding: 'utf8' })
+  assert.equal(todoRun.status, 0, todoRun.stderr)
+  assert.equal(existsSync(join(root, 'fake-field-guide.log')), false, 'the todo loop runs no guidance line')
+  assert.match(guideLoop, /FIELD_GUIDE_CLI:\?/u)
+  const guideRun = spawnSync('/bin/sh', ['-c', guideLoop], { cwd: listDir, env, encoding: 'utf8' })
+  assert.equal(guideRun.status, 0, guideRun.stderr)
+  const calls = readFileSync(join(root, 'fake-field-guide.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  // In list order: the board's retires, the waiting capture, then the local one.
+  assert.deepEqual(calls.map(({ args, cwd }) => [args[0], realpathSync(cwd)]), [
+    ['transition', realpathSync(tools)], ['transition', realpathSync(tools)], ['transition', realpathSync(tools)], ['submit', realpathSync(tools)], ['submit', realpathSync(thing)],
+  ])
+  assert.deepEqual(calls.slice(0, 3).map(({ stdin }) => JSON.parse(stdin).targetId), [kept, mergeA, mergeB])
+  assert.deepEqual(calls.slice(3).map(({ args }) => JSON.parse(args.at(-1))), [drillSubmissions[1].input, drillSubmissions[0].input])
+  assert.ok(calls.every(({ args }) => args.includes('--repo-root') && !args.includes('--guide-root')), 'no --guide-root without FIELD_GUIDE_ROOT')
 })
 
 test('M12: with the work lanes on, the rollback list leaves out a local guidance record the lane refuses and counts it', async () => {

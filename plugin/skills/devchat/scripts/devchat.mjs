@@ -26,7 +26,7 @@ import {
 } from './devchat-migrate.mjs'
 
 /** The commands the skill shows agents. The skill's command block must list exactly these. */
-export const agentCommands = ['work start', 'work note', 'work done', 'todo add']
+export const agentCommands = ['work start', 'work note', 'work done', 'todo add', 'guide get', 'guide capture']
 
 const modes = ['off', 'read', 'readwrite']
 const todoChannel = 'todos'

@@ -370,7 +370,7 @@ test('mode off runs every skill and admin command on this machine', () => {
   writeConfig({ mode: 'off', githubLogin: allowed })
   startSession({ key: 'k', cwd: repos.allowed })
   const sessionEnv = { CLAUDE_CODE_SESSION_ID: 'k' }
-  assert.deepEqual(agentCommands, ['work start', 'work note', 'work done', 'todo add'])
+  assert.deepEqual(agentCommands, ['work start', 'work note', 'work done', 'todo add', 'guide get', 'guide capture'])
 
   const add = devchat({ args: ['todo', 'add', 'Rotate the staging deploy key.'], sessionEnv })
   assert.equal(add.status, 0, add.stderr)

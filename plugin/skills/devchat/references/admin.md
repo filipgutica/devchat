@@ -10,11 +10,11 @@ devchat work list            # open work items, oldest first, each with its rid,
 devchat work show <rid>      # a work item, the replies this machine keeps in full, and the call that answers a waiting reply
 devchat work drop <rid> [--re <id>]   # drop a work item
 devchat sync                 # send the outbox, then pull the board into the snapshot
-devchat doctor               # config, mode, state, session record, route here, work lanes; with the board on: board, epoch, outbox, snapshot, the app's version, contract, and T3 state, timer
+devchat doctor               # config, mode, state, session record, route here, work lanes, after the switch the Field Guide store; with the board on: board, epoch, outbox, snapshot, the app's version, contract, and T3 state, timer
 devchat setup --host <tailnet host> [--port 8443] --github-login <login> --mode read|readwrite [--allowlist <owner,...>] [--dry-run]
 devchat guard < <file>       # exit 0 when the text passes the guard, 1 with the reason
 devchat admin import [--yes <digest>]   # preview the todos skill's open issues, then import each as todo:gh:<n>
-devchat admin export --rollback   # pull the board, then print the gh commands that move the todos back to the todos skill; writes nothing, so it can run again; replay its list with the loop below
+devchat admin export --rollback   # pull the board, then print the gh commands that move the todos back to the todos skill, and after the switch the Field Guide commands that replay guidance; writes nothing, so it can run again; replay its list with the loops below
 ```
 
 - A todo or work item kept on this machine resolves in its record. A board item resolves through an intent, which only a session whose writes reach the board, from the item's own repo, can send; from a terminal, resolve it in the devchat UI.
@@ -66,14 +66,14 @@ devchat msg ack <delivery id> <nonce> --profile coordinator
 - Export compares the repo `gh` resolves to now with the one import claimed on this machine, and stops when they differ. Every command names the repo with `-R`.
 - A record whose rid is not a devchat rid, which only a hand-edited or corrupt file holds, gets no line, and the header counts it as `N records skipped: malformed rid`.
 - To roll back, run every line from every machine's list, in order. Every list must name the same repo.
-- To replay, save each machine's list as `rollback-<machine>.txt` in one folder, then run this from that folder. It skips `#` lines, runs each command (everything after the third space) with `sh`, names each line that failed, and exits non-zero if any did. GitHub's issue list can take a few seconds to show a new issue, so the loop runs each `create` rid once, even when several lists hold it. Rerun it after fixing the cause, a minute or more after the last run, so GitHub's list can show the issues that run created.
+- To replay, save each machine's list as `rollback-<machine>.txt` in one folder, then run this from that folder. It skips `#` lines and guidance lines (see Moving guidance from Field Guide), runs each command (everything after the third space) with `sh`, names each line that failed, and exits non-zero if any did. GitHub's issue list can take a few seconds to show a new issue, so the loop runs each `create` rid once, even when several lists hold it. Rerun it after fixing the cause, a minute or more after the last run, so GitHub's list can show the issues that run created.
 
   ```sh
   (
     failed=0 created=' '
     for list in rollback-*.txt; do
       while IFS= read -r line; do
-        case $line in '#'* | '') continue ;; esac
+        case $line in '#'* | '' | *'${FIELD_GUIDE_CLI:?'*) continue ;; esac
         op=${line%% *}; rid=${line#* }; rid=${rid%% *}
         case "$op$created" in "create"*" $rid "*) continue ;; esac
         cmd=${line#* }; cmd=${cmd#* }; cmd=${cmd#* }
@@ -128,7 +128,7 @@ Before the switch flag, the hook only records where each session started and pri
 ## Where devchat keeps its files
 
 - Config: `$XDG_CONFIG_HOME/devchat/config.json`, by default `~/.config/devchat/config.json`. It holds `mode` (`off`, `read`, or `readwrite`; `off` without a config), `githubLogin`, `allowlist` (GitHub owners; defaults to `githubLogin`), `boardUrl` (required unless the mode is `off`), `machine` (a name without control characters; defaults to the host name), `lanes` (`on` or `off`; `off` by default), and `caps`, the guidance record caps per channel (see Moving guidance from Field Guide). `terms.txt` beside it is the private term list of the work lanes.
-- State: `$XDG_STATE_HOME/devchat`, by default `~/.local/state/devchat`. `local/` holds this machine's todos and work items (`local/guide/` its guidance), `outbox/` the board writes not sent yet (`guide/` the guidance writes, `sent/` the sent intents, `rejected/` the ones the check at flush, the app, or the board's record refused, or whose id another post already holds on the board), `snapshot.json` the board state the last sync pulled (open todos, work items, and messages, and for one with a waiting reply, its last three replies and every unanswered one; the app's version and intent contract; and after the switch, the guidance records), `switch.json` the switch flag that moves this machine's guidance from Field Guide to devchat, `claims/` one file per delivery `msg verify` passed, `sessions/` one record per session and, after the switch, the hook's state for it (`<digest>.hook.json`, pruned after 7 days), `authority.json` the records the user confirmed on this machine, `exposures/` one line per record the hook injected (`<UTC date>.jsonl`, with the session record's digest, the time, the rid, and the session's starting repo, `work` for a work session while the work lanes are open, or `-`, never prompt text, a path, or a session ID, deleted after 7 days), `import-source.json` the todos repo the first import claimed, `migrate/` the guidance migration's files, and `plugin-path` the plugin root and version for the `devchat` shim.
+- State: `$XDG_STATE_HOME/devchat`, by default `~/.local/state/devchat`. `local/` holds this machine's todos and work items (`local/guide/` its guidance), `outbox/` the board writes not sent yet (`guide/` the guidance writes, `sent/` the sent intents, `rejected/` the ones the check at flush, the app, or the board's record refused, or whose id another post already holds on the board), `snapshot.json` the board state the last sync pulled (open todos, work items, and messages, and for one with a waiting reply, its last three replies and every unanswered one; the app's version and intent contract; and after the switch, the guidance records), `switch.json` the switch flag that moves this machine's guidance from Field Guide to devchat, `switch-store.json` the Field Guide store as `migrate local` found it when it wrote the flag, `claims/` one file per delivery `msg verify` passed, `sessions/` one record per session and, after the switch, the hook's state for it (`<digest>.hook.json`, pruned after 7 days), `authority.json` the records the user confirmed on this machine, `exposures/` one line per record the hook injected (`<UTC date>.jsonl`, with the session record's digest, the time, the rid, and the session's starting repo, `work` for a work session while the work lanes are open, or `-`, never prompt text, a path, or a session ID, deleted after 7 days), `import-source.json` the todos repo the first import claimed, `migrate/` the guidance migration's files, and `plugin-path` the plugin root and version for the `devchat` shim.
 
 ## Where a write goes
 
@@ -165,7 +165,7 @@ Sync checks each lane write again at flush, and each capture again right before 
 
 ## Moving guidance from Field Guide
 
-Release 3 moves each machine's Field Guide guidance to the board in steps. This release ships the first three, `migrate collect`, `migrate plan`, and `migrate apply`. `collect` and `plan` write only under `migrate/` in the state directory, all mode 600, and write nothing to the board; only a work machine's `collect --late` reads it. `apply` posts the plan to the board. None of them touches the switch flag, so Field Guide keeps the guidance on every machine until `migrate local` runs.
+Release 3 moves each machine's Field Guide guidance to the board in four steps: `migrate collect` on every machine, `migrate plan` and `migrate apply` on the host, then `migrate local` on every machine. `collect` and `plan` write only under `migrate/` in the state directory, all mode 600, and write nothing to the board; only a work machine's `collect --late` reads it. `apply` posts the plan to the board. Only `migrate local` writes the switch flag, so Field Guide keeps the guidance on each machine until it runs there.
 
 ```text
 devchat migrate collect [--guide-root <path>] [--index <host bundle>] [--late] [--lines <all|none|1,3-5> --yes <digest>]
@@ -173,6 +173,7 @@ devchat migrate plan --items --machines <a,b,...>
 devchat migrate plan --from <plan.json>
 devchat migrate plan --late <bundle>
 devchat migrate apply --plan <hash> [--host-bin <path>]
+devchat migrate local [--guide-root <path>]
 ```
 
 **Collect, on every machine, the host first.** `collect` reads Field Guide's store in `~/.field-guide` (`memory.md` and `annotations.json`; `--guide-root` names another) and writes `migrate/bundle-<machine>.json`, the bundle to copy to the host, and `migrate/collected.json`, this machine's manifest, which never leaves it.
@@ -234,3 +235,64 @@ devchat migrate apply --plan <hash> [--host-bin <path>]
 | Otherwise | Posts it with `mig.1=<its ID>` (`posted`) |
 
 `apply` prints the count of each outcome and names each record that stays on its machine by its ID. Two late bundles that reach for the last slot under a cap fill it once: while one plan holds the board, another's `claim` fails and it writes nothing, and once the first releases, a rerun of the second finds the slot taken.
+
+**Switch, on every machine.** Field Guide's plugin and devchat each have one switch: Field Guide's is whether its plugin is enabled, devchat's is `switch.json`. With both on, two hooks inject guidance and captures go to the old store; with both off, none does for a moment, which is the safe side. So on each machine, in this order:
+
+1. Turn Field Guide off: `claude plugin disable field-guide@<marketplace> --scope user`, and in Codex, which has no disable command, `enabled = false` under `[plugins."field-guide@<marketplace>"]` in `${CODEX_HOME:-~/.codex}/config.toml`.
+2. Run `devchat migrate local`.
+3. Restart open sessions. Until one restarts it keeps Field Guide's hook, and a capture there lands in Field Guide's store.
+
+`migrate local` turns nothing off itself. It runs `claude plugin list --json` and `codex plugin list --json` when they are on PATH, and refuses while either lists a `field-guide@*` plugin as enabled, printing the commands of step 1. A command that is not on PATH is skipped, and the output says which. A command that fails or prints something else refuses: the check never passes on a guess. Then, reading the board with GETs only:
+
+- With no `memory.md` in `~/.field-guide` (or `--guide-root`), a fresh machine, it writes the flag at once.
+- It refuses without this machine's manifest (`collect` first), and when the store's digest differs from the manifest's, naming each changed ID as `new`, `changed`, or `gone`: run `collect --late` here, `plan --late` and `apply` on the host, then `migrate local` again.
+- It refuses while a plan holds the board (`migrating`), and unless a receipt in `sys` is complete (`listed=1`, `done=1`, and a digest). Only a root counts, never a reply with the same labels. On the host, the receipt of the frozen plan that holds this machine's bundle must carry that plan's own source list digest.
+- Every record this machine bundled must be on the board: a `mig.<n>` label maps its ID, the source list holds it, or a record with the rid of its learning stands. A record of this machine's late bundle may be missing once that bundle's plan finished: its apply left it at a cap or over 400. Any other missing record refuses, by ID.
+- Each active or candidate record the board does not hold moves to `local/guide/`, under the rid a local capture gets, with `mig.1=<its ID>` and no observations. A file that already holds its rid stays. A record `local/guide/` cannot hold (not a github.com repo, over 400, or text the guard refuses) stays in Field Guide's files, and the output names it by ID and class.
+- It syncs, pulling the snapshot with guidance, and refuses when that sync stops.
+- It writes `switch-store.json` (the store's path, digest, and each record's ID and state), then the flag, last, with one rename: `{schema: 1, guidance: "devchat", at, plan}`. On the host `plan` is the plan that holds its bundle, else this machine's late plan, else the newest complete receipt's.
+- It prints what it moved and kept, `devchat guide retire <rid>` for each record that was retired in Field Guide after `collect` (run it), the confirmations to give again with `confirm fg:<rid>`, and the restart line.
+
+A refusal before the switch leaves no guidance hook on, so it also prints how to turn Field Guide back on meanwhile: `claude plugin enable …`, and `enabled = true` in Codex's config. A rerun after the switch refreshes `switch-store.json` and leaves the flag as it is.
+
+After the switch, `devchat doctor` compares Field Guide's store with `switch-store.json`, and fails with `Field Guide store changed since the switch: N records` when a session that was open before it captured or retired there. Run `devchat migrate collect --late`, `plan --late` and `apply` on the host, then `devchat migrate local` here again.
+
+**Rolling guidance back.** After the switch, `admin export --rollback` adds guidance lines, in the same `<op> <rid> <where> <command>` form, where `<where>` is `shared` or `<owner>/<repo>`:
+
+- `create`, for an active or candidate record that maps no Field Guide ID (no `mig.<n>` label), on the board, in `local/guide/`, or as a capture waiting in `outbox/guide/`: Field Guide's `submit`, an active record as an explicit preference.
+- `retire`, for each source of a migrated record that is now withdrawn, superseded, or archived, or has a retire waiting: Field Guide's `transition` with a `withdraw`, its input on stdin.
+- Not replayed: triggers, pins, observations, promotions, and the undo of a retire. A retire whose source Field Guide already withdrew fails on a rerun, harmlessly.
+- With the work lanes on, a local or waiting record whose text the lane refuses gets no line; the header counts it.
+
+Each command runs `node "$FIELD_GUIDE_CLI"` with `--repo-root .`, and `--guide-root "$FIELD_GUIDE_ROOT"` when that is set. Save each machine's list as `rollback-<machine>.txt` in one folder, and run this from that folder. Set `FIELD_GUIDE_CLI` to Field Guide's `field-guide.mjs`, `SHARED` to any git checkout (for shared lines), and `CHECKOUTS` to a folder with a checkout of each `<owner>/<repo>` at `CHECKOUTS/<owner>/<repo>`. It runs only guidance lines, each from its checkout, names each line that failed, and exits non-zero if any did.
+
+  ```sh
+  (
+    : "${FIELD_GUIDE_CLI:?}" "${SHARED:?}" "${CHECKOUTS:?}"
+    failed=0
+    for list in rollback-*.txt; do
+      while IFS= read -r line; do
+        case $line in *'${FIELD_GUIDE_CLI:?'*) ;; *) continue ;; esac
+        where=${line#* }; where=${where#* }; where=${where%% *}
+        cmd=${line#* }; cmd=${cmd#* }; cmd=${cmd#* }
+        if [ "$where" = shared ]; then dir=$SHARED; else dir=$CHECKOUTS/$where; fi
+        if ! (cd "$dir" && sh -c "$cmd" </dev/null); then
+          printf 'FAILED %s: %s\n' "$list" "$line" >&2; failed=1
+        fi
+      done < "$list"
+    done
+    exit "$failed"
+  )
+  ```
+
+Then delete `switch.json` and turn Field Guide back on: its hook speaks again and devchat's stops. Once Field Guide is uninstalled, reinstall it first. `~/.field-guide` itself is never changed by the migration.
+
+**The drill**, on the host before Field Guide is uninstalled, against a copy so the real store stays the fallback: after the switch, make one local capture (a repo off the allowlist), one capture while the board is away (it waits in `outbox/guide/`), and retire one kept and one merged record. Then:
+
+  ```sh
+  cp -R ~/.field-guide "$TMPDIR/fg-drill"
+  devchat admin export --rollback > rollback-host.txt
+  export FIELD_GUIDE_ROOT="$TMPDIR/fg-drill"   # then run the loop above in this shell
+  ```
+
+Pass when the copy holds both captures and every source of both retired records is `withdrawn`, and `~/.field-guide` is unchanged.
