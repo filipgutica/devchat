@@ -183,6 +183,10 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
         todos: seeded.flatMap(({ name, todo }) => (todo ? [{ machine: name, repo: todo.repo, text: todoText(name) }] : [])),
         launch: launchTo && launchProject && { machine: launchTo.name, repo: launchProject.repo, projectId: launchProject.projectId, model: launchModel, text: launchText, reply: replyText },
       }).catch((error: unknown): RecordResult => ({ video: null, problems: [`the recording failed: ${error instanceof Error ? error.message.split('\n')[0] : 'failed'}`] }))
+      // A machine named with --launch-machine that cannot take Send work fails the recording, with its reason.
+      if (launchMachine !== undefined && !launchProject) {
+        recorded.problems.push(`--launch-machine ${launchMachine} cannot take Send work: ${demo.machines.find(({ name }) => name === launchMachine)?.reason ?? 'Send work offers no project there'}`)
+      }
       // The writes' IDs are kept, and saved, before any log line: a step log that throws must not lose them.
       demo.recording = { video: recorded.video, problems: recorded.problems }
       if (recorded.launch && launchTo && launchProject) {

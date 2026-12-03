@@ -332,6 +332,22 @@ test('Row 7 takes an answer only 0 to under 120 s after the delivery T3 shows, a
   assert.match(unanswered.row(7).actual, /^no reply with re=ui-/)
 })
 
+test('Row 9 takes only the launch\'s own report: with only the answer to the user\'s reply on the board, it fails while row 7 passes', async (t) => {
+  const { row } = await proveAfterDemo(t, {
+    serve: (app, demo) => ({
+      ...app, read: async (path) => {
+        const read = await app.read(path)
+        if (!path.startsWith(`/api/ui/thread?rid=${encodeURIComponent(demo.launch?.rid ?? '')}`)) return read
+        const thread = read as { replies: { labels: Record<string, string> }[] }
+        return { ...thread, replies: thread.replies.filter(({ labels }) => !(labels.via === 't3' && labels.re === demo.launch?.rid)) }
+      },
+    }),
+  })
+  assert.equal(row(7).result, 'pass', row(7).actual)
+  assert.equal(row(9).result, 'fail', row(9).actual)
+  assert.match(row(9).actual, /^no reply with via=t3 and re=ui-/)
+})
+
 test('Row 10 fails when the router kept the todo for read mode or a missing session record, and a resolved todo from an earlier run does not fail it', async (t) => {
   for (const reason of ['mode read', 'no session record']) {
     const { row } = await proveAfterDemo(t, { answers: { 'hub proof gate desktop': `todo-1a2b: saved on this machine only (${reason})` } })

@@ -197,3 +197,16 @@ test('Send work goes to the first machine other than the host by name, or to the
     assert.deepEqual(hub.fake.launched, [], name)
   }
 })
+
+test('A machine --launch-machine names that cannot take Send work, such as one whose link expired, fails the demo with its reason', async (t) => {
+  const hub = await startHub(t)
+  const demo = await runDemo({
+    t3: hub.t3, serve: hub.serve, machines: hub.machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log: createLog({ quiet: true }), browser: 'chromium', seedTimeoutMs: 300, pollMs: 50,
+    // A recording given no Send work records nothing and meets no problem of its own.
+    record: async () => ({ video: null, problems: [] }), launchMachine: 'laptop',
+  })
+  assert.equal(demo.launch, undefined)
+  assert.equal(demo.reply, undefined)
+  assert.deepEqual(demo.recording?.problems.map((problem) => problem.split(': ')[0]), ['--launch-machine laptop cannot take Send work'])
+  assert.equal(demoFailed(demo), true)
+})

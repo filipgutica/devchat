@@ -419,7 +419,7 @@ async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: 
   // 8, 9. Send work started there, and the thread reported back.
   const launch = demo?.launch
   const eight = { n: 8, check: 'Send work started there', how: 'T3 t3_thread_read of the launched thread; the root\'s labels', expected: 'read in the environment the demo recorded, which the root names; provider instance and project (as T3 reads them) and the root\'s thread match the picks and the recorded thread', machine: launch?.machine ?? 'none' }
-  const nine = { n: 9, check: 'It reported back', how: `GET /api/ui/thread?rid=${launch?.rid ?? '<launch root>'}`, expected: 'a reply with via=t3', machine: launch?.machine ?? 'none' }
+  const nine = { n: 9, check: 'It reported back', how: `GET /api/ui/thread?rid=${launch?.rid ?? '<launch root>'}`, expected: `a reply with via=t3 and re=${launch?.rid ?? '<launch root>'}`, machine: launch?.machine ?? 'none' }
   if (!launch) {
     add({ ...eight, actual: demo ? 'the demo sent no work' : noDemo, result: 'skip' })
     add({ ...nine, actual: demo ? 'the demo sent no work' : noDemo, result: 'skip' })
@@ -445,8 +445,9 @@ async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: 
     )
     const result = checks.some(([, ok]) => ok === false) ? 'fail' : checks.some(([, ok]) => ok === null) ? 'unverified' : 'pass'
     add({ ...eight, actual: `read on ${launch.machine}: ${checks.map(([said]) => said).join(', ')}`, result })
-    const report = replies.find(({ labels }) => labels.via === 't3')
-    add({ ...nine, actual: report ? `${report.labels.rid ?? report.id} via t3` : 'no reply with via=t3', result: report ? 'pass' : 'fail' })
+    // The launch's own report answers the launch (re = its rid); a later answer to the user's reply does not.
+    const report = replies.find(({ labels }) => labels.via === 't3' && labels.re === launch.rid)
+    add({ ...nine, actual: report ? `${report.labels.rid ?? report.id} via t3, re=${launch.rid}` : `no reply with via=t3 and re=${launch.rid}`, result: report ? 'pass' : 'fail' })
   } catch (error) {
     add({ ...eight, actual: failed(error), result: 'fail' })
     add({ ...nine, actual: failed(error), result: 'fail' })
