@@ -3,12 +3,14 @@
 // devchat's lifecycle hook, for SessionStart, UserPromptSubmit, and PostToolUse (Bash).
 //
 // At SessionStart it records the session's starting repository under the session key from stdin
-// `session_id`, for the write router, and refreshes the plugin path file the `devchat` shim reads.
+// `session_id`, for the write router. When the plugin path file the `devchat` shim and the sync
+// timer read names an older or unusable plugin, a main session's start adds one line asking for
+// `admin activate`; the hook never writes that file.
 //
 // Once the switch flag moved this machine's guidance from Field Guide to devchat, it also injects
 // guidance as Field Guide's hook did (R3.2): from the snapshot's guidance and this machine's local
 // store, read from local files only, with `[confirmed]` only from `authority.json`. Before the
-// switch it prints nothing. Output is JSON on stdout, or nothing when there is nothing to say. It
+// switch it prints only that line, when due. Output is JSON on stdout, or nothing when there is nothing to say. It
 // opens no socket and fails open: any error prints one stderr line and nothing on stdout.
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -26,13 +28,13 @@ const sessionKeyOf = (input) => (harness() && typeof input.session_id === 'strin
 // The client modules load only when an event needs them, so most Bash calls exit before parsing them.
 let devchat
 const loadDevchat = async () => {
-  const { hookGuidance, hookSession, hookWork, pluginVersion, recordSession, refreshPluginPath } = await import('../skills/devchat/scripts/devchat.mjs')
+  const { hookGuidance, hookSession, hookWork, pluginVersion, recordSession, pluginPathNotice } = await import('../skills/devchat/scripts/devchat.mjs')
   const {
     appendExposures, confirmFromPrompt, eventInjection, isMainThread, lineRenderer, promptInjection, pruneExposures, sessionStartInjection, workLine,
   } = await import('../skills/devchat/scripts/devchat-inject.mjs')
   devchat = {
     appendExposures, confirmFromPrompt, eventInjection, hookGuidance, hookSession, hookWork, isMainThread, lineRenderer, pluginVersion,
-    promptInjection, pruneExposures, recordSession, refreshPluginPath, sessionStartInjection, workLine,
+    promptInjection, pruneExposures, recordSession, pluginPathNotice, sessionStartInjection, workLine,
   }
 }
 const mainThreadOf = (input) => devchat.isMainThread({ agentId: input.agent_id, env: process.env })
@@ -93,7 +95,8 @@ const logExposures = ({ view, digest, rids }) => {
 
 const output = (hookEventName, additionalContext, extra = {}) => ({ ...extra, hookSpecificOutput: { hookEventName, additionalContext } })
 
-// Release 1: the session record for the router, and the plugin path for the shim.
+// Release 1: the session record for the router. Returns the plugin path notice for a main session,
+// or null: only `setup` and `admin activate` write that file, so the hook only reads it.
 const recordStart = (input) => {
   const key = sessionKeyOf(input)
   if (key && typeof input.cwd === 'string' && input.cwd) {
@@ -101,7 +104,8 @@ const recordStart = (input) => {
     const subagent = typeof input.agent_id === 'string' && input.agent_id.length > 0
     devchat.recordSession({ key, cwd: input.cwd, source: input.source, subagent })
   }
-  devchat.refreshPluginPath({ root: pluginRoot, version: devchat.pluginVersion(pluginRoot) })
+  const subagent = typeof input.agent_id === 'string' && input.agent_id.length > 0
+  return subagent ? null : devchat.pluginPathNotice({ root: pluginRoot, version: devchat.pluginVersion(pluginRoot) })
 }
 
 /**
@@ -134,8 +138,10 @@ const guidanceAtStart = (input) => {
 }
 
 const sessionStart = (input) => {
-  recordStart(input)
-  return guidanceAtStart(input)
+  const notice = recordStart(input)
+  const guidance = guidanceAtStart(input)
+  if (!notice) return guidance
+  return output('SessionStart', guidance ? `${guidance.hookSpecificOutput.additionalContext}\n\n${notice}` : notice)
 }
 
 /** Prompt-matched guidance, once per session start; later prompts get none. A failed state read or write injects nothing. */

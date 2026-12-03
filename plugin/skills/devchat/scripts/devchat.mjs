@@ -334,34 +334,7 @@ export const recordSession = ({ key, cwd, source, subagent = false, env = proces
  * root, line 2 its version. `setup` and `admin activate` select a plugin this way, in either
  * direction.
  */
-const selectPluginPath = ({ root, version, env }) => {
-  const { held } = withPluginPathLock(env, () => writeAtomic(pluginPathFile(env), `${root}\n${version}\n`))
-  if (!held) throw new UsageError('another devchat process is writing the plugin path file; run this again')
-}
-
-const pluginPathLockWaitMs = 2_000
-
-/**
- * Runs `action` holding the plugin path file's lock, so each writer's read, compare, and write is
- * one step against the others: the session hook, `setup`, and `admin activate`. Each holds it for
- * milliseconds, so this waits up to 2 s, then returns `{ held: false }`. A lock whose process is
- * gone is taken over, as the outbox lock is.
- */
-const withPluginPathLock = (env, action) => {
-  const path = `${pluginPathFile(env)}.lock`
-  const deadline = Date.now() + pluginPathLockWaitMs
-  let owner = takeLock(path)
-  while (owner === null && Date.now() < deadline) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
-    owner = takeLock(path)
-  }
-  if (owner === null) return { held: false }
-  try {
-    return { held: true, value: action() }
-  } finally {
-    whileOwned({ path, owner, action: unlinkSync })
-  }
-}
+const selectPluginPath = ({ root, version, env }) => writeAtomic(pluginPathFile(env), `${root}\n${version}\n`)
 
 /** The launcher the `devchat` shim runs in a plugin root. */
 const launcherIn = (root) => join(root, 'skills/devchat/scripts/devchat.sh')
@@ -377,23 +350,21 @@ const isRunnableRoot = (root) => {
 }
 
 /**
- * The session hook's write of the plugin path file: when it is missing, names a root the shim
- * cannot run (its launcher is gone), or names an older release than the session's plugin. It
- * never moves the file back, so a session still on an older plugin, starting again after a
- * compaction, cannot undo an update. A version that is not a release (`unknown`) is replaced when
- * it differs.
+ * The session hook's check of the plugin path file, which only `setup` and `admin activate` write:
+ * one line asking for `admin activate` when the file names a root the shim cannot run, or an older
+ * release than the session's plugin, so the sync timer runs it. Null when the file is missing
+ * (setup writes it), or names this release or a newer one: a session still on an older plugin
+ * says nothing after an update.
  */
-export const refreshPluginPath = ({ root, version, env = process.env }) => withPluginPathLock(env, () => {
+export const pluginPathNotice = ({ root, version, env = process.env }) => {
   const path = pluginPathFile(env)
-  if (existsSync(path)) {
-    const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
-    const releases = releaseParts(version) !== null && releaseParts(recordedVersion) !== null
-    const behind = releases ? isNewerRelease(version, recordedVersion) : recordedVersion !== version
-    if (isRunnableRoot(recordedRoot) && !behind) return false
-  }
-  writeAtomic(path, `${root}\n${version}\n`)
-  return true
-}).value ?? false
+  if (!existsSync(path)) return null
+  const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
+  const runnable = isRunnableRoot(recordedRoot)
+  if (runnable && !isNewerRelease(version, recordedVersion)) return null
+  const now = runnable ? `devchat ${recordedVersion}` : 'a devchat plugin that is gone'
+  return `devchat: the sync timer runs ${now}. Tell the user to run /bin/sh ${shellQuote(launcherIn(root))} admin activate to use devchat ${version}.`
+}
 
 /** `a.b.c` as three numbers, or null for any other version, such as `unknown`. */
 const releaseParts = (version) => /^(\d+)\.(\d+)\.(\d+)$/u.exec(version ?? '')?.slice(1).map(Number) ?? null
@@ -1295,7 +1266,7 @@ const syncLockIsStale = ({ text, ageMs }) => {
  * it judged stale. If another sync took the lock in between, it links that lock back. Returns
  * whether the stale lock is gone.
  */
-const takeStaleLock = (path) => {
+const takeStaleSyncLock = (path) => {
   const aside = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.stale`
   try {
     const text = readFileSync(path, 'utf8')
@@ -1315,26 +1286,25 @@ const takeStaleLock = (path) => {
   }
 }
 
-/** Takes the lock at `path` and returns its content, or null while a live process holds it. */
-const takeLock = (path) => {
+/** Takes the outbox lock and returns its content, or null while another sync holds it. */
+const takeSyncLock = (env) => {
+  const path = syncLockPath(env)
   const owner = JSON.stringify({ pid: process.pid, namespace: pidNamespace(), token: randomBytes(8).toString('hex') })
   if (writeExclusive(path, owner)) return owner
-  return takeStaleLock(path) && writeExclusive(path, owner) ? owner : null
+  return takeStaleSyncLock(path) && writeExclusive(path, owner) ? owner : null
 }
 
-/** Takes the outbox lock and returns its content, or null while another sync holds it. */
-const takeSyncLock = (env) => takeLock(syncLockPath(env))
-
-// Runs `action` only while the lock at `path` still holds this process's content.
-const whileOwned = ({ path, owner, action }) => {
+// Runs `action` only while the lock still holds this sync's content.
+const whileOwned = ({ env, owner, action }) => {
+  const path = syncLockPath(env)
   try {
     if (readFileSync(path, 'utf8') === owner) action(path)
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
 }
-const refreshSyncLock = ({ env, owner }) => whileOwned({ path: syncLockPath(env), owner, action: (path) => utimesSync(path, new Date(), new Date()) })
-const releaseSyncLock = ({ env, owner }) => whileOwned({ path: syncLockPath(env), owner, action: unlinkSync })
+const refreshSyncLock = ({ env, owner }) => whileOwned({ env, owner, action: (path) => utimesSync(path, new Date(), new Date()) })
+const releaseSyncLock = ({ env, owner }) => whileOwned({ env, owner, action: unlinkSync })
 
 // Two flushers can run at once: the lock only makes a second sync exit. So every move and removal
 // below treats a missing file as done by the other flusher, a resend only replays the post its

@@ -343,32 +343,36 @@ const directoryLauncherRoot = () => {
   return root
 }
 
-test('the hook rewrites the plugin path file when it is missing, its root is gone, or it names an older release, never back', () => {
+test('the hook never writes the plugin path file, and asks for admin activate when it names an older or unusable plugin', () => {
   const pathFile = () => join(stateDir(), 'plugin-path')
   const { version } = readJson(join(pluginRoot, '.claude-plugin/plugin.json'))
-  startSession({ key: 'k', cwd: repos.allowed })
-  assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`)
+  const start = ({ agentId } = {}) => {
+    const result = runHook({ input: hookInput({ key: 'k', cwd: repos.allowed, agentId }) })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout === '' ? null : JSON.parse(result.stdout).hookSpecificOutput.additionalContext
+  }
+  const activateLine = new RegExp(`^devchat: the sync timer runs (devchat 0\\.0\\.1|a devchat plugin that is gone)\\. Tell the user to run /bin/sh '${launcher.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}' admin activate to use devchat ${version.replaceAll('.', '\\.')}\\.$`, 'u')
+
+  // Missing: setup writes it, and the hook says nothing.
+  assert.equal(start(), null)
+  assert.equal(existsSync(pathFile()), false)
 
   const otherRoot = runnableRoot()
-  writeFileSync(pathFile(), `${otherRoot}\n${version}\n`)
-  startSession({ key: 'k', cwd: repos.allowed })
-  assert.equal(readFileSync(pathFile(), 'utf8'), `${otherRoot}\n${version}\n`, 'same version and a live root: unchanged')
-
-  for (const stale of [`${otherRoot}\n0.0.1\n`, `${join(home, 'removed')}\n${version}\n`]) {
-    writeFileSync(pathFile(), stale)
-    startSession({ key: 'k', cwd: repos.allowed })
-    assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`, stale)
+  mkdirSync(stateDir(), { recursive: true })
+  // This release elsewhere, or a newer one (a session still on an older plugin): nothing to say.
+  for (const kept of [`${otherRoot}\n${version}\n`, `${otherRoot}\n999.0.0\n`]) {
+    writeFileSync(pathFile(), kept)
+    assert.equal(start(), null, kept)
+    assert.equal(readFileSync(pathFile(), 'utf8'), kept)
   }
-  // A newer release, as after an update while this session runs the older plugin: kept.
-  writeFileSync(pathFile(), `${otherRoot}\n999.0.0\n`)
-  startSession({ key: 'k', cwd: repos.allowed })
-  assert.equal(readFileSync(pathFile(), 'utf8'), `${otherRoot}\n999.0.0\n`)
-  // A newer release the shim cannot run, its launcher gone or a directory: the hook replaces it.
-  for (const unrunnable of [mkdtempSync(join(home, 'plugin-')), directoryLauncherRoot()]) {
-    writeFileSync(pathFile(), `${unrunnable}\n999.0.0\n`)
-    startSession({ key: 'k', cwd: repos.allowed })
-    assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`)
+  // An older release, or a root the shim cannot run: one line, and the file stays as it was.
+  for (const due of [`${otherRoot}\n0.0.1\n`, `${join(home, 'removed')}\n999.0.0\n`, `${directoryLauncherRoot()}\n999.0.0\n`]) {
+    writeFileSync(pathFile(), due)
+    assert.match(start(), activateLine, due)
+    assert.equal(readFileSync(pathFile(), 'utf8'), due)
   }
+  // A subagent's start says nothing.
+  assert.equal(start({ agentId: 'agent-1' }), null)
 })
 
 test('admin activate points the plugin path file at the plugin it runs from, in either direction, and doctor fails on an older one', () => {
@@ -409,48 +413,6 @@ test('admin activate points the plugin path file at the plugin it runs from, in 
   const run = spawnSync('/bin/sh', ['-c', printed], { encoding: 'utf8', env })
   assert.equal(run.status, 0, run.stderr)
   assert.equal(readFileSync(pathFile(), 'utf8'), `${quotedRoot}\n${version}\n`)
-})
-
-test('the plugin path file writers take one lock: the hook and activate wait for a live holder, and take over from a dead one', async () => {
-  const pathFile = join(stateDir(), 'plugin-path')
-  const lockFile = `${pathFile}.lock`
-  const { version } = readJson(join(pluginRoot, '.claude-plugin/plugin.json'))
-  const older = runnableRoot()
-  const namespace = readlinkSync('/proc/self/ns/pid')
-  const holdBy = (pid) => writeFileSync(lockFile, JSON.stringify({ pid, namespace, token: 'held' }))
-  mkdirSync(stateDir(), { recursive: true })
-  writeFileSync(pathFile, `${older}\n0.0.1\n`)
-
-  const holder = spawn('sleep', ['30'])
-  try {
-    // A live holder for longer than the wait: the hook writes nothing, and activate refuses.
-    holdBy(holder.pid)
-    startSession({ key: 'k', cwd: repos.allowed })
-    assert.equal(readFileSync(pathFile, 'utf8'), `${older}\n0.0.1\n`)
-    const refused = devchat({ args: ['admin', 'activate'] })
-    assert.equal(refused.status, 1)
-    assert.match(refused.stderr, /another devchat process is writing the plugin path file/u)
-    assert.equal(readFileSync(pathFile, 'utf8'), `${older}\n0.0.1\n`)
-
-    // The holder finishes during the wait: activate goes on, after it, and reads what it left.
-    const waiting = spawn('/bin/sh', [launcher, 'admin', 'activate'], { env })
-    const exited = new Promise((resolve) => waiting.on('exit', resolve))
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    assert.equal(readFileSync(pathFile, 'utf8'), `${older}\n0.0.1\n`, 'activate waits while the lock is held')
-    rmSync(lockFile)
-    assert.equal(await exited, 0)
-    assert.equal(readFileSync(pathFile, 'utf8'), `${pluginRoot}\n${version}\n`)
-    assert.equal(existsSync(lockFile), false, 'activate releases the lock')
-  } finally {
-    holder.kill()
-  }
-
-  // A holder that is gone: the hook takes the lock over and writes.
-  writeFileSync(pathFile, `${older}\n0.0.1\n`)
-  holdBy(spawnSync('true').pid)
-  startSession({ key: 'k', cwd: repos.allowed })
-  assert.equal(readFileSync(pathFile, 'utf8'), `${pluginRoot}\n${version}\n`)
-  assert.equal(existsSync(lockFile), false)
 })
 
 test('guard exit codes match the shared fixture', () => {
