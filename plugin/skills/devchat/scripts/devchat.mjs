@@ -343,6 +343,34 @@ export const refreshPluginPath = ({ root, version, env = process.env }) => {
   return true
 }
 
+/** `a.b.c` as three numbers, or null for any other version, such as `unknown`. */
+const releaseParts = (version) => /^(\d+)\.(\d+)\.(\d+)$/u.exec(version ?? '')?.slice(1).map(Number) ?? null
+
+/** Whether release `a` is newer than release `b`; false when either is not `a.b.c`. */
+const isNewerRelease = (a, b) => {
+  const [ours, theirs] = [releaseParts(a), releaseParts(b)]
+  if (!ours || !theirs) return false
+  const i = ours.findIndex((part, index) => part !== theirs[index])
+  return i !== -1 && ours[i] > theirs[i]
+}
+
+/**
+ * Points the plugin path file at this plugin when the file names an older release, or a root that
+ * is gone. The sync timer runs the shim, which runs the plugin that file names, and only a session
+ * start or setup rewrites it: after a plugin update the timer would run the old one until then. Any
+ * command run from the newer plugin moves it forward, never back, so a session still on the old
+ * plugin cannot undo it. A missing file stays the hook's and setup's to write.
+ */
+const adoptNewerPluginPath = ({ root, version, env }) => {
+  const path = pluginPathFile(env)
+  if (!existsSync(path)) return false
+  const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
+  if (recordedRoot === root) return false
+  if (recordedRoot && existsSync(recordedRoot) && !isNewerRelease(version, recordedVersion)) return false
+  writeAtomic(path, `${root}\n${version}\n`)
+  return true
+}
+
 // Router
 
 const local = (reason) => ({ target: 'local', reason })
@@ -4674,6 +4702,11 @@ const commands = { work, todo, msg, guide, guard, doctor, sync, setup, admin, mi
 /** Runs one CLI invocation and returns its exit code. */
 const main = async ({ argv, env = process.env, cwd = process.cwd(), out = (line) => process.stdout.write(`${line}\n`), stdin = () => readFileSync(0, 'utf8'), ask = readLine }) => {
   const [command, ...args] = argv
+  try {
+    adoptNewerPluginPath({ root: pluginRoot, version: pluginVersion(pluginRoot), env })
+  } catch {
+    // The file serves the shim and the sync timer; the command itself does not need it.
+  }
   try {
     if (!Object.hasOwn(commands, command ?? '')) throw new UsageError('usage: devchat <work|todo|msg|guide|sync|doctor|setup|guard|admin|migrate> ...')
     return (await commands[command]({ args, env, cwd, out, stdin, ask })) ?? 0

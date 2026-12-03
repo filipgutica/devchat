@@ -347,6 +347,37 @@ test('the hook rewrites the plugin path file only when the version or root chang
   }
 })
 
+test('a command run from a newer plugin moves the plugin path file forward, never back', () => {
+  const pathFile = () => join(stateDir(), 'plugin-path')
+  const { version } = readJson(join(pluginRoot, '.claude-plugin/plugin.json'))
+  const [major, minor, patch] = version.split('.').map(Number)
+  const otherRoot = mkdtempSync(join(home, 'plugin-'))
+  const command = () => assert.equal(devchat({ args: ['todo', 'list'] }).status, 0)
+  mkdirSync(stateDir(), { recursive: true })
+
+  // The sync timer would run an older plugin left in place by an update: this one takes over.
+  writeFileSync(pathFile(), `${otherRoot}\n${major}.${minor - 1}.${patch}\n`)
+  command()
+  assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`)
+
+  // A root that is gone is replaced, whatever version it names.
+  writeFileSync(pathFile(), `${join(home, 'removed')}\n${major + 1}.0.0\n`)
+  command()
+  assert.equal(readFileSync(pathFile(), 'utf8'), `${pluginRoot}\n${version}\n`)
+
+  // A newer release, the same release elsewhere, or a version that is not a release: left alone.
+  for (const kept of [`${otherRoot}\n${major}.${minor + 1}.0\n`, `${otherRoot}\n${version}\n`, `${otherRoot}\nunknown\n`]) {
+    writeFileSync(pathFile(), kept)
+    command()
+    assert.equal(readFileSync(pathFile(), 'utf8'), kept)
+  }
+
+  // No file: the session hook and setup write it, not a command.
+  rmSync(pathFile())
+  command()
+  assert.equal(existsSync(pathFile()), false)
+})
+
 test('guard exit codes match the shared fixture', () => {
   for (const { name, text, general } of guardFixture) {
     const result = devchat({ args: ['guard'], input: text })
