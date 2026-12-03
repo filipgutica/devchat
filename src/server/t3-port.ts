@@ -45,9 +45,9 @@ export type T3Run = { runId: string; status: string }
 
 /**
  * What a read says about the thread itself: its title and the provider instance it runs on, such as
- * `claudeAgent` or `codex` (P4, P7). Missing when the peer does not say.
+ * `claudeAgent` or `codex` (P4, P7), and its project when T3 names one. Missing when the peer does not say.
  */
-export type T3Thread = { title: string; providerInstanceId: string }
+export type T3Thread = { title: string; providerInstanceId: string; projectId?: string }
 
 /**
  * One machine the host's T3 links to (P2): its environment ID, T3's label for it, whether it answered

@@ -306,10 +306,10 @@ const readPage = z.object({
   recentRuns: z.array(z.object({ runId: z.string().min(1), status: z.string() })).optional(),
   /** Null when nothing is older than the page; missing from peers that only read forward. */
   earlierPosition: z.number().int().nullable().optional(),
-  /** The thread's own fields (P4: 36 of them); only its title and provider are read, and only when both are there. */
+  /** The thread's own fields (P4: 36 of them); only its title and provider are read, and only when both are there, and its project when it names one. */
   thread: z.unknown().optional(),
 })
-const threadFields = z.object({ title: z.string(), providerInstanceId: z.string() })
+const threadFields = z.object({ title: z.string(), providerInstanceId: z.string(), projectId: z.string().min(1).optional().catch(undefined) })
 const linkList = z.object({
   environmentId: z.string().min(1),
   links: z.array(z.object({
@@ -531,7 +531,7 @@ export function createT3Mcp({ origin: configured, access, tokenFile, version, po
       return {
         messages: messages.sort((a, b) => a.position - b.position),
         ...(earlierPosition === undefined ? {} : { earlierPosition }),
-        ...(fields.success ? { thread: { title: fields.data.title, providerInstanceId: fields.data.providerInstanceId } } : {}),
+        ...(fields.success ? { thread: { title: fields.data.title, providerInstanceId: fields.data.providerInstanceId, ...(fields.data.projectId ? { projectId: fields.data.projectId } : {}) } } : {}),
         ...(recentRuns ? { runs: recentRuns.map(({ runId, status }) => ({ runId, status })) } : {}),
       }
     },

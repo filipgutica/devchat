@@ -393,13 +393,13 @@ test('Errors: a 401 is not-connected, a send above the token\'s level is mode-de
   assert.equal(stub.fake.accepted.send, 0)
 })
 
-test('environmentId goes to T3 on launch, send, and read, and only when given; a read names the thread\'s title and provider; links and projects list as T3 answers', async (t) => {
+test('environmentId goes to T3 on launch, send, and read, and only when given; a read names the thread\'s title, provider, and project; links and projects list as T3 answers', async (t) => {
   const { stub, client } = await startClient(t)
   await client.connect('AUTO-FIRST0000001')
   const { threadId } = await client.launch({ title: 'On the laptop', projectId: 'p', model: 'codex/gpt-6.2-sol', message: 'm', clientRequestId: 'a', environmentId: 'env-laptop' })
   await client.send({ threadId, message: 'x', clientRequestId: 'b', environmentId: 'env-laptop' })
   const read = await client.read({ threadId, limit: 1, environmentId: 'env-laptop' })
-  assert.deepEqual(read.thread, { title: 'On the laptop', providerInstanceId: 'codex' })
+  assert.deepEqual(read.thread, { title: 'On the laptop', providerInstanceId: 'codex', projectId: 'p' })
   // Another machine has no such thread: the environment ID chose where the call went.
   await assert.rejects(client.read({ threadId, limit: 1 }), definite(undefined, 'thread-missing'))
   const calls = stub.log.filter(({ method }) => method === 'tools/call')

@@ -148,7 +148,7 @@ export function createT3Fake({ pageSize = 100, now = () => new Date(), hostEnvir
       const shown = meta.get(threadId)
       return {
         messages: messages.map((message) => ({ ...message })), earlierPosition: messages.length === list.length ? null : messages[0]?.position ?? null,
-        ...(shown ? { thread: { title: shown.title, providerInstanceId: shown.providerInstanceId } } : {}),
+        ...(shown ? { thread: { title: shown.title, providerInstanceId: shown.providerInstanceId, projectId: shown.projectId } } : {}),
         runs: (runs.get(threadId) ?? []).slice(-runLimit).reverse().map((run) => ({ ...run })),
       }
     },
