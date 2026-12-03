@@ -354,23 +354,6 @@ const isNewerRelease = (a, b) => {
   return i !== -1 && ours[i] > theirs[i]
 }
 
-/**
- * Points the plugin path file at this plugin when the file names an older release, or a root that
- * is gone. The sync timer runs the shim, which runs the plugin that file names, and only a session
- * start or setup rewrites it: after a plugin update the timer would run the old one until then. Any
- * command run from the newer plugin moves it forward, never back, so a session still on the old
- * plugin cannot undo it. A missing file stays the hook's and setup's to write.
- */
-const adoptNewerPluginPath = ({ root, version, env }) => {
-  const path = pluginPathFile(env)
-  if (!existsSync(path)) return false
-  const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
-  if (recordedRoot === root) return false
-  if (recordedRoot && existsSync(recordedRoot) && !isNewerRelease(version, recordedVersion)) return false
-  writeAtomic(path, `${root}\n${version}\n`)
-  return true
-}
-
 // Router
 
 const local = (reason) => ({ target: 'local', reason })
@@ -2755,11 +2738,19 @@ const isWritable = (path) => {
   }
 }
 
-const pluginPathStatus = (env) => {
+/**
+ * The plugin path file as doctor shows it. It fails when the file names an older release than the
+ * plugin doctor runs from: the shim and the sync timer still run that older plugin.
+ */
+const pluginPathCheck = (env) => {
   const path = pluginPathFile(env)
-  if (!existsSync(path)) return 'missing (the session hook or devchat setup writes it)'
+  if (!existsSync(path)) return { ok: true, line: 'plugin path file: missing (the session hook or devchat setup writes it)' }
   const [root, version] = readFileSync(path, 'utf8').split('\n')
-  return existsSync(root) ? `version ${version}` : `stale: ${root} no longer exists`
+  if (!existsSync(root)) return { ok: true, line: `plugin path file: stale: ${root} no longer exists` }
+  const running = pluginVersion(pluginRoot)
+  return isNewerRelease(running, version)
+    ? { ok: false, line: `plugin path file: version ${version}, older than this plugin's ${running}: the sync timer still runs it. Run devchat admin activate from this plugin` }
+    : { ok: true, line: `plugin path file: version ${version}` }
 }
 
 const sessionStatus = ({ key, env }) => {
@@ -2776,7 +2767,7 @@ const localChecks = ({ config, env, cwd }) => {
     { ok: true, line: `mode: ${config.mode}` },
     { ok: config.mode === 'off' || config.allowlist.length > 0, line: `allowlist: ${config.allowlist.length} owner(s)` },
     { ok: isWritable(stateDir(env)), line: `state directory: ${stateDir(env)}` },
-    { ok: true, line: `plugin path file: ${pluginPathStatus(env)}` },
+    pluginPathCheck(env),
     { ok: true, line: `session key: ${source ?? 'none'}` },
     { ok: true, line: `session record: ${key ? sessionStatus({ key, env }) : 'none'}` },
     { ok: true, line: `route here: ${decision.target === 'board' ? `board (${decision.repo})` : `this machine only (${decision.reason})`}` },
@@ -3509,9 +3500,24 @@ const adminExport = async ({ args, env, out }) => {
   return 0
 }
 
-const adminCommands = { import: adminImport, export: adminExport }
+/**
+ * `devchat admin activate`: points the plugin path file at the plugin this command runs from, in
+ * either direction, so the `devchat` shim and the sync timer run it. An update or a rollback runs it
+ * from the plugin it installed; a session start or `setup` otherwise rewrites the file.
+ */
+const adminActivate = ({ args, env, out }) => {
+  if (args.length > 0) throw new UsageError('usage: devchat admin activate')
+  const path = pluginPathFile(env)
+  const before = existsSync(path) ? readFileSync(path, 'utf8').split('\n')[1] || 'unknown' : 'missing'
+  const version = pluginVersion(pluginRoot)
+  writeAtomic(path, `${pluginRoot}\n${version}\n`)
+  out(`plugin path file: ${before} -> ${version} (${pluginRoot})`)
+  return 0
+}
+
+const adminCommands = { import: adminImport, export: adminExport, activate: adminActivate }
 const admin = ({ args: [subcommand, ...args], ...context }) => {
-  if (!Object.hasOwn(adminCommands, subcommand ?? '')) throw new UsageError('usage: devchat admin import [--yes] | export --rollback')
+  if (!Object.hasOwn(adminCommands, subcommand ?? '')) throw new UsageError('usage: devchat admin import [--yes] | export --rollback | activate')
   return adminCommands[subcommand]({ args, ...context })
 }
 
@@ -4702,11 +4708,6 @@ const commands = { work, todo, msg, guide, guard, doctor, sync, setup, admin, mi
 /** Runs one CLI invocation and returns its exit code. */
 const main = async ({ argv, env = process.env, cwd = process.cwd(), out = (line) => process.stdout.write(`${line}\n`), stdin = () => readFileSync(0, 'utf8'), ask = readLine }) => {
   const [command, ...args] = argv
-  try {
-    adoptNewerPluginPath({ root: pluginRoot, version: pluginVersion(pluginRoot), env })
-  } catch {
-    // The file serves the shim and the sync timer; the command itself does not need it.
-  }
   try {
     if (!Object.hasOwn(commands, command ?? '')) throw new UsageError('usage: devchat <work|todo|msg|guide|sync|doctor|setup|guard|admin|migrate> ...')
     return (await commands[command]({ args, env, cwd, out, stdin, ask })) ?? 0
