@@ -104,12 +104,13 @@ export const showsOrigin = (message: Message) => message.channel === 'todos' || 
 
 /**
  * Who a post reads as written by. A todo or work root reads as its origin (`originLine`), so its
- * machine, harness, and thread name the author; a root from before origins were recorded, with no
- * `machine`, reads as its profile instead. Any other post reads as `readableName`.
+ * machine, harness, and thread name the author, whichever of them it has; a root from before origins
+ * were recorded, with none of them, reads as its profile instead. Any other post reads as
+ * `readableName`.
  */
 export function postAuthor(message: Message) {
-  const by = message.labels.by ?? 'unknown'
-  const origin = message.re === null && showsOrigin(message) && (by === 'user' || message.labels.machine !== undefined)
+  const { by = 'unknown', machine, harness, thread } = message.labels
+  const origin = message.re === null && showsOrigin(message) && (by === 'user' || machine !== undefined || harness !== undefined || thread !== undefined)
   return origin ? originLine(message.labels) : readableName(by)
 }
 

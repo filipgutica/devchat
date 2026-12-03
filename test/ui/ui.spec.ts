@@ -2412,4 +2412,7 @@ test('An origin line shows whichever parts a root has, as plain text, and cuts a
   const author = page.getByRole('list', { name: 'Thread root' }).locator('.author')
   await expect(author).toHaveText('<svg onload=x> · thread 1234567😀')
   await expect(author.locator('*')).toHaveCount(0)
+  // A root with some origin parts but no machine reads as its origin in the pane too, not its profile.
+  await open(page, host, '#/global?tab=work&thread=origin-partial')
+  await expect(author).toHaveText('Codex · thread 0d6a71fb')
 })
