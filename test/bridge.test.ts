@@ -1778,10 +1778,10 @@ test('An answer the server guard refuses is mirrored as the fixed held line; a l
   })
 })
 
-test('mirrorText: whole, cut at the limit, cut where T3 cut it, held by the guard whole or cut, or null when blank', () => {
+test('mirrorText: whole, cut at the limit, held when T3 cut it or by the guard whole or cut, or null when blank', () => {
   assert.equal(mirrorText({ text: 'Done.' }), 'Done.')
-  assert.equal(mirrorText({ text: 'Done, but T3 cut', truncated: true }), `Done, but T3 cut\n\n${cutAnswer}`)
-  assert.equal(mirrorText({ text: `Half a pair \uD83D`, truncated: true }), `Half a pair \n\n${cutAnswer}`)
+  // T3 cut it: the rest, which the guard never saw, may hold a secret, so none of it is written.
+  assert.equal(mirrorText({ text: 'Done, but T3 cut', truncated: true }), heldAnswer)
   assert.equal(mirrorText({ text: `${'a'.repeat(9_990)}`, }), 'a'.repeat(9_990))
   assert.equal(mirrorText({ text: 'a'.repeat(10_001) })?.length, 10_000)
   // The secret lies past the cut: the whole text is guarded too.

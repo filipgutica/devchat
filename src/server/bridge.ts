@@ -224,21 +224,24 @@ const watchRuns = 50
 /** The run statuses with which T3 ends a run without completing it. */
 const unfinished = new Set(['failed', 'cancelled', 'interrupted', 'rolled_back'])
 
-/** The note the app writes when the server guard refuses a thread's answer, or Board could not store it. */
+/** The note the app writes when the server guard refuses a thread's answer, T3 cut it, or Board could not store it. */
 export const heldAnswer = 'The thread answered, but devchat held the text. Open the thread in T3.'
-/** The line after an answer cut at Board's limit, or one T3 gave cut. */
+/** The line after an answer cut at Board's limit. */
 export const cutAnswer = 'devchat cut this answer here. Open the thread in T3 for the rest.'
 
 /**
  * The text the app writes for a thread's answer (hub plan §3.3): the whole text, or cut so it and the
- * cut line fit Board's 10,000 characters, between code points; T3's own cut also gets the line. The
- * server guard checks the text whole and as written; a refusal, or text Board cannot store, writes
- * `heldAnswer`. Null for a blank answer, which has nothing to mirror.
+ * cut line fit Board's 10,000 characters, between code points. The server guard checks the text
+ * whole and as written; a refusal, or text Board cannot store, writes `heldAnswer`. So does a text T3
+ * cut: the guard never saw the rest. Null for a blank answer, which has nothing to mirror.
  */
 export function mirrorText({ text, truncated }: Pick<T3Message, 'text' | 'truncated'>) {
   if (text.trim() === '') return null
+  // T3 offers the rest (`itemId` and `textOffset`), 20,000 characters a read, but Board shows at
+  // most 10,000: more reads only to guard a tail nobody sees would break one read a watch a run.
+  if (truncated) return heldAnswer
   let shown = text
-  if (truncated || text.length > boardTextLimit) {
+  if (text.length > boardTextLimit) {
     let end = Math.min(text.length, boardTextLimit - cutAnswer.length - 2)
     // A high surrogate last would split a code point.
     const last = text.charCodeAt(end - 1)
