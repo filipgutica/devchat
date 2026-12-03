@@ -10,6 +10,7 @@
     "dist",
     "fixtures",
     "docs/layout.md",
+    "docs/t3.md",
     "README.md"
   ],
   "exports": {
