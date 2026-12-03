@@ -37,6 +37,11 @@ const watchSchema = z.object({
   runId: z.string().optional(),
   /** Without `runId`: the key of the try T3 took, by which a read finds the envelope and so its run. */
   keys: z.array(attemptKey).optional(),
+  /**
+   * A search that goes back one read a run: the `beforePosition` the next read takes, and whether a
+   * newer page held the run's messages. Without it the next read takes the newest page.
+   */
+  back: z.object({ before: z.number().int(), ours: z.boolean() }).optional(),
   state: z.enum(watchStates),
 })
 type Watch = z.infer<typeof watchSchema>
@@ -797,8 +802,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * never wait behind it. For each watch, least recently read first: a live reply by someone other
    * than the user with `re` the delivery ID is its answer, the thread's own `work note --re` or a
    * mirror, and nothing more is read. Otherwise, within 24 hours of the try T3 took, or later once its
-   * run was seen complete, and while its machine is reachable, it reads the thread on that machine, at most `watchReads` reads a run in
-   * all, and follows the run the envelope started. A run seen complete is mirrored on the next run:
+   * run was seen complete, and while its machine is reachable, it reads the thread on that machine,
+   * once a run for each watch and at most `watchReads` reads a run in all, and follows the run the
+   * envelope started. A run seen complete is mirrored on the next run:
    * a state writer pass runs between, and ingests any `work note --re` the thread posted before its
    * run ended, so the thread's own answer wins. A watch whose message lost `fwd` is dropped.
    */
@@ -843,9 +849,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         continue
       }
       if (budget === 0 || await reach(watch.env) !== 'reachable') continue
+      budget -= 1
       lastRead.set(id, reads += 1)
-      const seen = await watchRun({ watch, budget, save })
-      budget = seen.budget
+      const seen = await watchRun({ watch, save })
       if (seen.next === undefined) continue
       if (seen.next !== 'mirror' || !seen.answer) {
         await settle(seen.next === 'mirror' ? 'ended' : seen.next)
@@ -864,62 +870,63 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   }
 
   /**
-   * One watch's read of its thread, newest messages first, while `budget` reads are left: what its
-   * run's status means for the watch (`next`); none when a read failed, the run is not found yet, or
-   * the budget ran out. Its `runId` is learnt from the envelope's item when the send's answer did not
-   * give it. Once the run is complete, the read goes back until it holds the run's last assistant
-   * message: on the newest page that has any of the run's messages, unless the run goes on before
-   * that page. A watch already `completed` in an earlier run then mirrors it (`mirror`); else it
-   * becomes `completed`. A complete run with no assistant message ends the watch, also a run later.
-   * A read that fails is tried next run, and one that runs out of time skips the machine for this
-   * run. A lost connection throws.
+   * One watch's one read of its thread (hub plan §3.3): what its run's status means for the watch
+   * (`next`); none when the read failed or the run or its answer is not found yet. Its `runId` is
+   * learnt from the envelope's item when the send's answer did not give it. A run first seen complete
+   * makes the watch `completed`, with no search, so the next run's writer pass can ingest the
+   * thread's own note first. A `completed` watch then looks for the run's last assistant message on
+   * the newest page that has any of the run's messages, one page a run: `back` keeps where the next
+   * read goes on, and whether a newer page held the run's messages. Found, it mirrors it (`mirror`);
+   * a page that starts before the run, after its messages and with no assistant message among them,
+   * or the thread's start, ends the watch. A search for the envelope goes back the same way, and
+   * starts over from the newest page at the thread's start. A read that fails is tried next run, and
+   * one that runs out of time skips the machine for this run. A lost connection throws.
    */
-  async function watchRun({ watch, budget, save }: { watch: Watch; budget: number; save: () => Promise<void> }): Promise<{ budget: number; next?: WatchState | 'mirror'; answer?: T3Message }> {
+  async function watchRun({ watch, save }: { watch: Watch; save: () => Promise<void> }): Promise<{ next?: WatchState | 'mirror'; answer?: T3Message }> {
     const target: Target = { threadId: watch.thread, environmentId: watch.env }
     const keys = new Set((watch.keys ?? []).map(attemptLine))
     const isEnvelope = ({ role, text, truncated }: T3Message) => role === 'user' && !truncated && keys.has(text.split('\n').at(-1) ?? '')
-    const complete = (answer?: T3Message) => (watch.state !== 'completed' ? { budget, next: 'completed' as const }
-      : answer ? { budget, next: 'mirror' as const, answer } : { budget, next: 'ended' as const })
-    /** Every message read so far, oldest first. */
-    const seen: T3Message[] = []
-    let runs: T3Run[] | undefined
-    let beforePosition: number | undefined
-    while (budget > 0) {
-      budget -= 1
-      let page: Awaited<ReturnType<T3Port['read']>>
-      try {
-        page = await t3.read({ ...target, limit: watchPage, runLimit: watchRuns, ...(beforePosition === undefined ? {} : { beforePosition }) })
-      } catch (error) {
-        if (!(error instanceof T3Error) || error.state) throw error
-        noteTimeout(target, error)
-        console.error('devchat: bridge: T3 did not show a thread a delivery went to; reading it again next run')
-        return { budget }
-      }
-      runs ??= page.runs
-      seen.unshift(...page.messages)
-      const found = watch.runId === undefined ? page.messages.find(isEnvelope)?.runId : undefined
-      if (found !== undefined) {
-        watch.runId = found
-        delete watch.keys
-        await save()
-      }
-      if (watch.runId !== undefined) {
-        const status = runs?.find(({ runId }) => runId === watch.runId)?.status
-        if (status === undefined) return { budget }
-        if (status === 'queued') return { budget, next: 'busy' }
-        if (status !== 'completed') return { budget, next: unfinished.has(status) ? 'ended' : 'watching' }
-        const ours = seen.filter(({ runId }) => runId === watch.runId)
-        const answer = ours.filter(({ role }) => role === 'assistant').at(-1)
-        if (answer || (ours.length > 0 && seen[0]?.runId !== watch.runId)) return complete(answer)
-      }
-      const earlier = page.earlierPosition
-      // The thread's start, or a peer that does not move back: nothing older to read.
-      if (earlier === null || earlier === undefined || (beforePosition !== undefined && earlier >= beforePosition)) {
-        return watch.runId === undefined ? { budget } : complete()
-      }
-      beforePosition = earlier
+    const before = watch.back?.before
+    let page: Awaited<ReturnType<T3Port['read']>>
+    try {
+      page = await t3.read({ ...target, limit: watchPage, runLimit: watchRuns, ...(before === undefined ? {} : { beforePosition: before }) })
+    } catch (error) {
+      if (!(error instanceof T3Error) || error.state) throw error
+      noteTimeout(target, error)
+      console.error('devchat: bridge: T3 did not show a thread a delivery went to; reading it again next run')
+      return {}
     }
-    return { budget }
+    const earlier = page.earlierPosition
+    // The thread's start, or a peer that does not move back: nothing older to read.
+    const atStart = earlier === null || earlier === undefined || (before !== undefined && earlier >= before)
+    /** Where the next read goes: on back from this page, or from the newest page without `back`. */
+    const goOn = async (back: Watch['back']) => {
+      if (back) watch.back = back
+      else delete watch.back
+      await save()
+    }
+    if (watch.runId === undefined) {
+      const found = page.messages.find(isEnvelope)?.runId
+      if (found === undefined) {
+        await goOn(atStart ? undefined : { before: earlier, ours: false })
+        return {}
+      }
+      watch.runId = found
+      delete watch.keys
+      await goOn(undefined)
+    }
+    const status = page.runs?.find(({ runId }) => runId === watch.runId)?.status
+    if (status === undefined) return {}
+    if (status === 'queued') return { next: 'busy' }
+    if (status !== 'completed') return { next: unfinished.has(status) ? 'ended' : 'watching' }
+    if (watch.state !== 'completed') return { next: 'completed' }
+    const ours = page.messages.filter(({ runId }) => runId === watch.runId)
+    const answer = ours.filter(({ role }) => role === 'assistant').at(-1)
+    if (answer) return { next: 'mirror', answer }
+    const seenRun = watch.back?.ours === true || ours.length > 0
+    if ((seenRun && page.messages[0]?.runId !== watch.runId) || atStart) return { next: 'ended' }
+    await goOn({ before: earlier, ours: seenRun })
+    return {}
   }
 
   /**

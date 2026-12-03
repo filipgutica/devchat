@@ -1674,6 +1674,9 @@ test('The final message of the turn the delivery started is mirrored once, a run
 
   await turn(host)
   assert.deepEqual(await answers(host), [], 'complete only now: mirrored on the next run, after a writer pass')
+  // The newest page holds the later turn and a user message of this one; the answer is a page back, one read a run.
+  await turn(host)
+  assert.deepEqual(await answers(host), [])
   await turn(host)
   const [note, ...more] = await answers(host)
   assert.deepEqual(more, [])
@@ -1951,10 +1954,12 @@ test('A delivery whose send answer was lost, then found by its key, is watched b
     assert.equal(saved.watches[ui(1)]?.keys?.length, 1)
     hideRuns = false
     const runId = host.fake.runs('t-1')[0]?.runId ?? ''
-    // Older messages push the envelope off the newest page: the watch reads back to it.
+    // Newer messages push the envelope nine pages of 3 back: the watch reads back to it, one page a
+    // run, sees its run complete there, and mirrors the run's last message on the next run.
     for (let n = 0; n < 25; n += 1) host.fake.post('t-1', 'assistant', `Step ${n}.`, { runId })
     host.fake.setRun(runId, 'completed')
-    await turn(host)
+    for (let run = 0; run < 9; run += 1) await turn(host)
+    assert.deepEqual(await answers(host), [])
     await turn(host)
     assert.deepEqual((await answers(host)).map(({ text }) => text), ['Step 24.'])
   })
@@ -1978,6 +1983,37 @@ test('The 24 hours start at the try T3 took: a first try that timed out, then Se
   host.fake.setRun(runId, 'completed')
   await turn(host)
   await turn(host)
+  assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped.'])
+})
+
+test('A watch reads its thread at most once a run: a turn first seen complete reads no further, and the search for its answer goes back one page a run, from where it stopped', async (t) => {
+  const reads: (number | undefined)[] = []
+  const host = await deliveredHost(t, {
+    wrap: (port) => ({
+      ...port,
+      read: async (input) => {
+        if (input.threadId === 't-1') reads.push(input.beforePosition)
+        return port.read(input)
+      },
+    }),
+  })
+  host.fake.post('t-1', 'assistant', 'Shipped.', { runId: host.runId })
+  host.fake.setRun(host.runId, 'completed')
+  // Later turns push the answer three pages back.
+  for (let n = 0; n < 4; n += 1) {
+    await host.fake.port.send({ threadId: 't-1', environmentId: 'env-1', message: `Next ${n}.`, clientRequestId: `next-${n}` })
+    host.fake.post('t-1', 'assistant', `Reply ${n}.`, { runId: host.fake.runs('t-1').at(-1)?.runId ?? '' })
+  }
+  reads.length = 0
+  await turn(host)
+  assert.deepEqual(reads, [undefined], 'first seen complete: one read of the newest page, no search yet')
+  const saved = JSON.parse(await readFile(host.stateFile, 'utf8')) as { watches: Record<string, { state: string; back?: unknown }> }
+  assert.deepEqual([saved.watches[ui(1)]?.state, saved.watches[ui(1)]?.back], ['completed', undefined])
+  for (let run = 0; run < 3; run += 1) await turn(host)
+  assert.equal(reads.length, 4, 'one read a run')
+  const [, newest, ...back] = reads
+  assert.equal(newest, undefined)
+  assert.ok(back.every((position, n) => position !== undefined && position < (reads[n + 1] ?? Infinity)), `each run goes on back: ${JSON.stringify(reads)}`)
   assert.deepEqual((await answers(host)).map(({ text }) => text), ['Shipped.'])
 })
 
