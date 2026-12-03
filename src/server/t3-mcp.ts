@@ -115,6 +115,14 @@ const missingThread = (message: string, threadId: string) =>
   ['The thread was not found.', `Thread ${threadId} was not found.`, `Thread ${threadId} is no longer available.`].some((start) => message.startsWith(start))
 /** T3's whole text for an archived thread, and nothing else: a longer message is not this refusal. */
 const archivedThread = (message: string, threadId: string) => message === `Thread ${threadId} is archived and cannot receive messages.`
+/**
+ * T3's words for a linked machine that did not answer (T3 0.1.14 `PeerMcpClient`): its reachability
+ * check, after the machine's name and address, or the session it did not start. T3's code for these
+ * is the generic `orchestration_error`, so only the words tell them apart.
+ */
+const unansweredMachine = (message: string) =>
+  message.includes(' It may be offline or asleep, or its address may have changed, and the call did not run there.')
+  || message.startsWith('The linked environment answered a reachability check, then did not start a session.')
 
 /**
  * A tool's failure as a `T3Error`, in fixed words: T3's text can quote what the call carried, so it
@@ -139,6 +147,8 @@ function toolFailure(text: string, structured: unknown, threadId: string | undef
   if (gone) return new T3Error('T3 refused the call: the thread does not exist', { kind: 'definite', reason: 'thread-missing' })
   // Archived, not gone: T3 can unarchive it, so the send is refused, and the user may stop trying.
   if (threadId !== undefined && archivedThread(message, threadId)) return definite('T3 refused the call: the thread is archived')
+  // A machine that stopped answering costs the run one wait, as a call of devchat's own that ran out of time does.
+  if (unansweredMachine(message)) return new T3Error('T3 did not reach the linked machine in time', { kind: 'uncertain', reason: 'timeout' })
   return uncertain('T3 answered the call with an error')
 }
 
