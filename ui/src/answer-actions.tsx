@@ -17,7 +17,7 @@ type AnswerActionsProps = {
   root: string
   question: string
   text: string
-  href: string
+  href?: string
   nameQuestion: boolean
   offline: boolean
   onAnswered: () => void
@@ -59,7 +59,7 @@ export function AnswerActions({ root, question, text, href, nameQuestion, offlin
             </Button>
           )
         })}
-        <a className="reply" href={href} aria-label={name('Reply')}>Reply</a>
+        {href && <a className="reply" href={href} aria-label={name('Reply')}>Reply</a>}
       </div>
       {status.status === 'error' && (
         <div className="alert danger" role="alert"><Icon name="alert" /><p>{status.message}</p></div>

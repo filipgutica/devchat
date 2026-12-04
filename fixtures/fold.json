@@ -443,5 +443,57 @@
         "group": "in-progress"
       }
     ]
+  },
+  {
+    "name": "tracker item comment, edit, reopen and start",
+    "channel": "work",
+    "steps": [
+      {
+        "post": {"text": "Plan the handoff.", "labels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "open", "stage": "planned"}
+      },
+      {
+        "post": {"text": "Reopened.", "labels": {"rid": "ui-open-reopen", "by": "user", "kind": "reopen"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "open", "stage": "planned"},
+        "refused": "unresolved"
+      },
+      {
+        "post": {"text": "Can we proceed?", "labels": {"rid": "item-question", "by": "agent", "kind": "ask", "block": "1"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "blocked", "stage": "planned", "ask": "open", "turn": "item-question"}
+      },
+      {
+        "post": {"text": "Reopened.", "labels": {"rid": "ui-question-reopen", "by": "user", "kind": "reopen"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "blocked", "stage": "planned", "ask": "open", "turn": "item-question"},
+        "refused": "unresolved"
+      },
+      {
+        "post": {"text": "Resolved.", "labels": {"rid": "ui-item-done", "by": "user", "kind": "done"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "done", "stage": "planned"}
+      },
+      {
+        "post": {"text": "For the record.", "labels": {"rid": "ui-item-comment", "by": "user", "kind": "comment"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "done", "stage": "planned"}
+      },
+      {
+        "post": {"text": "Plan the next handoff.", "labels": {"rid": "ui-item-edit", "by": "user", "kind": "edit", "base": "ui-item-fold", "name": "Plan the next handoff."}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "done", "stage": "planned", "name": "Plan the next handoff."}
+      },
+      {
+        "post": {"text": "Reopened.", "labels": {"rid": "ui-item-reopen", "by": "user", "kind": "reopen"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "open", "stage": "planned", "name": "Plan the next handoff."}
+      },
+      {
+        "post": {"text": "Started.", "labels": {"rid": "ui-item-start", "by": "user", "kind": "start", "req": "1:a8770057fd70fb5728c0964ea82f7e6e627b02799397e568540ef1a87de9a66f"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "open", "stage": "started", "name": "Plan the next handoff."}
+      },
+      {
+        "post": {"text": "Dropped.", "labels": {"rid": "item-drop", "by": "agent", "kind": "drop"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "dropped", "stage": "started", "name": "Plan the next handoff."}
+      },
+      {
+        "post": {"text": "Reopened.", "labels": {"rid": "ui-item-drop-reopen", "by": "user", "kind": "reopen"}},
+        "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "open", "stage": "started", "name": "Plan the next handoff."}
+      }
+    ]
   }
 ]

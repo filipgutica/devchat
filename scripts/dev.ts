@@ -39,6 +39,7 @@ const loopbackAliases = values.serve ? [] : ['localhost']
 // Push is on, over a sender that only records: Needs you offers Turn on notifications, and the app sends no push.
 const ui = await startUiHost({ bind, host, loopbackAliases, port: Number(values.port), ingestEvery: 15_000, ...(t3 ? { t3 } : {}), coordinator: values.coordinator === 'on', push: true })
 await ui.seed()
+await ui.seedItems()
 console.log(`devchat UI: ${ui.urls.join(' or ')}  (local board with sample items; Ctrl+C stops it)`)
 
 const stop = async () => {

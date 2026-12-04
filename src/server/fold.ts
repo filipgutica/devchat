@@ -5,7 +5,7 @@ type Labels = Record<string, string>
 
 /** The root labels the fold owns: every other root label is set once, when the root is written. */
 export const isStateLabel = (key: string) => key === 'status' || key === 'ask' || key === 'turn' || key === 'dest'
-  || key === 'stage' || key === 'att' || key.startsWith('att.') || key.startsWith('pr.')
+  || key === 'stage' || key === 'name' || key === 'att' || key.startsWith('att.') || key.startsWith('pr.')
 
 /**
  * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
@@ -37,6 +37,14 @@ export function foldState({ channel, root, replies }: { channel: string; root: L
     delete state.turn
   }
   for (const post of replies) {
+    if (work && post.kind === 'edit') {
+      if (post.name !== undefined) state.name = post.name
+      continue
+    }
+    if (work && post.kind === 'reopen') {
+      if ((state.status === 'done' || state.status === 'dropped') && state.ask !== 'open') state.status = 'open'
+      continue
+    }
     // Starting changes metadata even while an answer is pending.
     if (work && post.kind === 'start') {
       state.stage = 'started'

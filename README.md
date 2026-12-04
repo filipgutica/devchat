@@ -8,7 +8,9 @@ Status: under construction. The client CLI ships as the `devchat` plugin in [`pl
 
 ## Web UI
 
-The app serves the web UI at `/` on the devchat origin: Needs you, a channel for #global and each repo with items, the Todos and Work tabs, search, and a thread pane to answer and resolve. The UI no longer shows guidance; the app's guidance routes stay until they are removed with the rest of the server side. It builds from `ui/` with Vite into `dist/ui`, which the package ships. The page polls every 15 s, says so when the host is unreachable, and queues nothing.
+The board opens on **Needs you**, where you can answer open item questions. **In progress** lists started and blocked items. Open a project or **Inbox** to search, capture a Planned item, or see Done items. An item shows its details, links, and conversation. Use More actions to edit, mark a Planned item in progress without attaching a thread, copy its ID, or reopen a Done item. Notes on Done items stay on the board and keep the item Done.
+
+The earlier channel URLs still open their Messages, Todos, and Work views. The Vite UI ships in `dist/ui`. It polls every 15 seconds, refreshes after writes, and shows when the host is unreachable.
 
 To work on it, run it against a local board with sample items. It needs no sudo and no host install:
 

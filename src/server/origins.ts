@@ -1,5 +1,5 @@
 import { board, type Board, type MessageView } from '@vercel/board'
-import { attachmentOf } from '../shared/items.ts'
+import { attachmentOf, boundedLabel } from '../shared/items.ts'
 import { channels } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
@@ -10,26 +10,9 @@ import { allThreads, findOwn, foldThread, originEnv, setLabelsUnlessDeleted, typ
 /** The roots that show an origin (hub plan §2.2): todos and work items. */
 const originChannels = [channels.todos, channels.work] as const
 
-/** Board's most characters in a label value. */
-const labelLimit = 256
-
-/**
- * A T3 thread title as a label value (`labelValue`): control characters as spaces, runs of space as
- * one, no lone surrogate, and at most 256 UTF-16 units, cut between code points. Null when nothing
- * is left, or when the server guard refuses the cleaned title or its cut: the title is text from
- * another machine, and a cut can leave out the part the guard holds.
- */
+/** T3 titles must pass the guard both before and after the label cut. */
 export function titleLabel(title: string) {
-  // Iterating a string yields code points, and a lone surrogate alone: one UTF-16 unit in that range.
-  const points = Array.from(title.replace(/\p{Cc}/gu, ' ')).filter((point) => !/^[\uD800-\uDFFF]$/.test(point))
-  const cleaned = points.join('').replace(/\s+/gu, ' ').trim()
-  let cut = ''
-  for (const point of cleaned) {
-    if (cut.length + point.length > labelLimit) break
-    cut += point
-  }
-  cut = cut.trimEnd()
-  return cut === '' || guardReason(cleaned) !== null || guardReason(cut) !== null ? null : cut
+  return boundedLabel(title, (value) => guardReason(value) === null)
 }
 
 /** The title a launch gives its T3 thread when the user's text names none the guard passes. */

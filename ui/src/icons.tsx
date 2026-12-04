@@ -5,6 +5,7 @@ export function IconSprite() {
       <symbol id="i-send" viewBox="0 0 16 16"><path d="M14.5 1.5 10 14.5l-2.5-6-6-2.5z" /><path d="M14.5 1.5l-7 7" /></symbol>
       <symbol id="i-check" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M5.8 8.2l1.5 1.5 2.9-3" /></symbol>
       <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></symbol>
+      <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></symbol>
       <symbol id="i-more" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></symbol>
       <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" /></symbol>
       <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></symbol>
@@ -19,6 +20,6 @@ export function IconSprite() {
   )
 }
 
-export const Icon = ({ name }: { name: 'send' | 'check' | 'close' | 'search' | 'menu' | 'more' | 'alert' | 'bold' | 'italic' | 'code' | 'codeblock' | 'list' | 'link' }) => (
+export const Icon = ({ name }: { name: 'send' | 'check' | 'close' | 'search' | 'menu' | 'more' | 'plus' | 'alert' | 'bold' | 'italic' | 'code' | 'codeblock' | 'list' | 'link' }) => (
   <svg className="icon" aria-hidden="true"><use href={`#i-${name}`} /></svg>
 )

@@ -1,3 +1,4 @@
+import { isPostRefusal, postRefusals } from '../../src/shared/post-refusals.ts'
 import type { DeliveryState } from '../../src/shared/delivery.ts'
 import type { T3State } from '../../src/server/t3-port.ts'
 import type { Harness, UserWrite } from '../../src/shared/layout.ts'
@@ -11,6 +12,7 @@ export type Message = {
   re: string | null
   labels: Record<string, string>
   createdAt: string
+  deleted?: boolean
 }
 /** A thread at a glance: its root, its reply count, and its newest reply. */
 /** `turn` comes with Needs you only: the post the root's `turn` label names, if any. */
@@ -210,7 +212,7 @@ export type WriteOutcome =
   | { ok: false; settled: boolean; message: string }
 
 /** The answers that refuse a body for good: an invalid write, a rid conflict, or the text guard. */
-const settles = new Set([400, 409, 422])
+const settles = new Set([400, 404, 409, 422])
 
 /** What each refusal tells the user. None repeats the refused text: it may hold a secret. */
 const refusals: Record<string, string> = {
@@ -268,6 +270,10 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
     return { ok: false, settled: false, message: `Not sent: devchat had an error. ${kept} is kept; retry to send it once.` }
   }
   const reason = await refusalOf(response)
+  const itemWrite = body.kind === 'item' || body.kind === 'edit' || body.kind === 'comment' || body.kind === 'start' || body.kind === 'reopen'
+  if (itemWrite && reason.refused && isPostRefusal(reason.refused)) {
+    return { ok: false, settled: settles.has(response.status), message: postRefusals[reason.refused][1] }
+  }
   if (response.status === 422) {
     const why = reason.detail ? ` (${reason.detail})` : ''
     return { ok: false, settled: true, message: `Not saved: the text guard refused this text${why}. Remove that part and send again.` }

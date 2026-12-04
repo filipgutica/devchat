@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import type { Settings } from '../host/settings.ts'
 import { channels, rid, uiRid, userWriteSchema, type GuideWrite, type LaunchWrite, type UserWrite } from '../shared/layout.ts'
+import { postRefusals } from '../shared/post-refusals.ts'
 import type { Bridge } from './bridge.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { Guard } from './guard.ts'
@@ -11,7 +12,7 @@ import { pushEndpointSchema, pushSubscriptionSchema, type Push } from './push.ts
 import { modelHarness, type LaunchRefusal, type SendWork } from './send-work.ts'
 import { approvalCode, T3ConnectError, type T3Mcp } from './t3-mcp.ts'
 import type { T3Status } from './t3-port.ts'
-import { allThreads, findOwn, readWholeThread, withTurn, type StateWriter, type UserWriteRefusal } from './writer.ts'
+import { allThreads, findOwn, readWholeThread, withTurn, type StateWriter } from './writer.ts'
 
 export type UiRouteOptions = {
   settings: Pick<Settings, 'login' | 'host' | 'httpsPort' | 'allowlist'>
@@ -48,8 +49,6 @@ const viewChannels = [channels.todos, channels.work, channels.msg] as const
 type ViewChannel = typeof viewChannels[number]
 const isViewChannel = (value: string | null): value is ViewChannel => viewChannels.some((channel) => channel === value)
 
-/** The HTTP status of each reason the writer refuses a UI write. */
-const refusalStatus: Record<UserWriteRefusal, number> = { repo: 400, root: 404, re: 400, invalid: 400, conflict: 409 }
 /** The HTTP status of each reason a guidance write is refused: see `GuideWriteResult`. */
 const guideRefusalStatus = { record: 404, stale: 409, state: 409, wording: 409, text: 400, taken: 409, invalid: 400, incomplete: 409 } as const
 const isGuideWrite = (write: UserWrite): write is GuideWrite => write.kind.startsWith('guide-')
@@ -68,13 +67,13 @@ const maxDeliveries = 50
  * text. A 400 or 409 settles a write in the browser; a 503 leaves it to retry.
  */
 const launchRefusals: Record<LaunchRefusal, [number, string]> = {
-  machine: [400, 'not a machine of the host\'s map'],
-  model: [400, 'not one of the host\'s launch models'],
-  repo: [400, 'the project\'s repo is not on the allowlist'],
-  project: [409, 'the project is not in the machine\'s T3 project list now'],
-  offline: [409, 'the machine is offline'],
-  'link-expired': [409, 'the host\'s link to the machine expired'],
-  t3: [503, 'T3 did not answer'],
+  machine: [postRefusals['machine'][0], 'not a machine of the host\'s map'],
+  model: [postRefusals['model'][0], 'not one of the host\'s launch models'],
+  repo: [postRefusals['repo'][0], 'the project\'s repo is not on the allowlist'],
+  project: [postRefusals['project'][0], 'the project is not in the machine\'s T3 project list now'],
+  offline: [postRefusals['offline'][0], 'the machine is offline'],
+  'link-expired': [postRefusals['link-expired'][0], 'the host\'s link to the machine expired'],
+  t3: [postRefusals['t3'][0], 'T3 did not answer'],
 }
 
 export const json = (response: ServerResponse, status: number, body: unknown) => void response
@@ -155,6 +154,14 @@ const reads: Record<string, (port: BoardPort, query: URLSearchParams) => Promise
     const repos = new Set((await viewThreads(port, ['repo'])).flatMap(({ message }) => message.labels.repo ?? []))
     return [200, { repos: [...repos].sort() }]
   },
+  async items(port, query) {
+    const repo = query.get('repo')
+    const q = query.get('q')?.trim() ?? ''
+    if (q.length > maxQuery) return [400, { error: `q must be at most ${maxQuery} characters` }]
+    const threads = await allThreads(port, { channel: channels.work, ...(q ? { text: q } : {}) })
+    const scoped = repo === null ? threads : threads.filter(({ message }) => (message.labels.repo ?? '').toLowerCase() === repo.toLowerCase())
+    return [200, { threads: q ? scoped.slice(0, searchLimit) : scoped }]
+  },
   // One channel's open threads, or with `resolved=1` its resolved ones, a page at a time: pass
   // `older` back as `before` until it is null.
   async threads(port, query) {
@@ -199,7 +206,7 @@ function readWrite(body: unknown, guard: Guard): { write: UserWrite } | { status
   if (!parsed.success) return { status: 400, error: { error: 'invalid write', issues: parsed.error.issues } }
   // Every string the request writes to the board, its `repo` too.
   const reason = Object.values(parsed.data).flatMap((value) => (typeof value === 'string' ? guard(value) ?? [] : []))[0]
-  if (reason) return { status: 422, error: { error: `the guard refused the text: ${reason}`, refused: 'guard' } }
+  if (reason) return { status: postRefusals.guard[0], error: { error: `the guard refused the text: ${reason}`, refused: 'guard' } }
   return { write: parsed.data }
 }
 
@@ -295,7 +302,7 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     if (isGuideWrite(parsed.write)) return guideWrite(parsed.write, guard, response)
     if (parsed.write.kind === 'launch') return launch(parsed.write, response)
     const result = await writer.writeUser(parsed.write)
-    if ('refused' in result) return json(response, refusalStatus[result.refused], { error: 'refused', refused: result.refused })
+    if ('refused' in result) return json(response, postRefusals[result.refused][0], { error: 'refused', refused: result.refused })
     const { replayed, ...written } = result
     json(response, replayed ? 200 : 201, written)
     onWrite?.()
@@ -313,9 +320,8 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
     const result = await writer.launch(write, () => sendWork.check(write))
     if ('refused' in result) {
       const { refused } = result
-      if (refused === 'conflict' || refused === 'invalid' || refused === 'root' || refused === 're') return json(response, refusalStatus[refused], { error: 'refused', refused })
-      const [status, error] = launchRefusals[refused]
-      return json(response, status, { error, refused })
+      const error = refused in launchRefusals ? launchRefusals[refused as LaunchRefusal][1] : 'refused'
+      return json(response, postRefusals[refused][0], { error, refused })
     }
     const { replayed, ...written } = result
     json(response, replayed ? 200 : 201, written)
@@ -352,6 +358,15 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       return [status, { error, refused: read.refused }]
     }
     return [200, { machine, projects: read.projects }]
+  }
+
+  /** The eligible GitHub repos across the host's reachable T3 machines, for Capture. */
+  async function itemProjects(): Promise<[number, unknown]> {
+    const listed = await sendWork?.machines()
+    if (!listed || !sendWork) return [200, { repos: [] }]
+    const projects = await Promise.all(listed.machines.filter(({ state }) => state === 'reachable')
+      .map(({ name }) => sendWork.projects(name)))
+    return [200, { repos: [...new Set(projects.flatMap((result) => 'projects' in result ? result.projects.map(({ repo }) => repo) : []))].sort() }]
   }
 
   /**
@@ -498,6 +513,7 @@ export function createUiRoute({ settings, guard, writer, openBoard, onWrite, bri
       return subscription(request, response)
     }
     const read = name === 'deliveries' ? deliveries : name === 'guide' ? guide : name === 'push' ? pushInfo : name === 't3' ? t3Info
+      : name === 'item-projects' ? itemProjects
       : name === 'send-work' ? sendWorkInfo : name === 'send-work/projects' ? sendWorkProjects
       : Object.hasOwn(reads, name) ? reads[name] : undefined
     if (!read) return void response.writeHead(404).end()

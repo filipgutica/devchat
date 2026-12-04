@@ -568,6 +568,14 @@ const blockedByPending = (labels, post) => post.by !== 'user' && labels.ask === 
 /** Returns a root's labels after one more post in its thread, `post` being that post's labels (spec §2). */
 export const foldStep = (labels, post, channel) => {
   const state = { ...labels }
+  if (channel === workChannel && post.kind === 'edit') {
+    if (post.name !== undefined) state.name = post.name
+    return state
+  }
+  if (channel === workChannel && post.kind === 'reopen') {
+    if (isResolved(state) && state.ask !== 'open') state.status = 'open'
+    return state
+  }
   if (channel === workChannel && post.kind === 'start') {
     state.stage = 'started'
     if (isResolved(state)) state.status = 'open'
@@ -1488,6 +1496,8 @@ const postToBoard = async ({ client, entry }) => {
   return { inboxId: answer.message.id }
 }
 
+export const postRefusalReceipt = (reason) => `the host refused it: ${reason}`
+
 // Posts one checked outbox file, through the host's MCP `post` when it has one, and records what came of it.
 const sendEntry = async ({ client, env, name, path, entry, epoch, app, out, outcomes }) => {
   const answer = app?.mcp === 1 ? await postThroughMcp({ client, entry }) : await postToBoard({ client, entry })
@@ -1500,7 +1510,7 @@ const sendEntry = async ({ client, env, name, path, entry, epoch, app, out, outc
   }
   // The host refused it and wrote nothing, so no `inbox` post carries the refusal for sync to read.
   if (answer.refused) {
-    rejectOutboxFile({ env, name, problem: `the host refused it: ${answer.refused}`, out })
+    rejectOutboxFile({ env, name, problem: postRefusalReceipt(answer.refused), out })
     outcomes.set(name, { refused: answer.refused })
     return
   }
@@ -2429,13 +2439,17 @@ const workShow = ({ args, env, cwd, out }) => {
 const showConversation = ({ item, out, status = item.labels.status ?? 'open', itemCommand = false }) => {
   const { repo, issue } = item.labels
   out(`${item.rid}  ${item.source}  ${status}${repo ? `  ${repo}` : ''}${issue ? `  issue ${issue}` : ''}`)
-  if (item.text) out(item.text)
+  const text = itemCommand ? (item.replies ?? []).findLast(({ labels }) => labels.kind === 'edit')?.text ?? item.text : item.text
+  if (text) out(text)
   // A changed item's replies are older than its thread: show none, and no call, until a sync.
   if (item.changed) {
     out(`This item ${changedNote}.`)
     return
   }
-  for (const reply of item.replies ?? []) out(`  ${reply.labels.by ?? 'unknown'} (${reply.labels.kind ?? 'reply'}): ${reply.text}`)
+  for (const reply of item.replies ?? []) {
+    if (itemCommand && reply.labels.kind === 'edit') continue
+    out(`  ${reply.labels.by ?? 'unknown'} (${reply.labels.kind ?? 'reply'}): ${reply.text}`)
+  }
   if (isPending(item)) out(answerCall(item, itemCommand))
 }
 
@@ -2585,7 +2599,7 @@ const itemList = async ({ args, env, cwd, out }) => {
   const items = [...boardItems, ...local].filter((entry) => values.status === undefined || itemGroup(entry) === values.status)
   if (items.length === 0) out('No items.')
   for (const entry of items) {
-    const title = entry.text.split(/\r?\n/u).find((line) => line.trim()) ?? 'Untitled'
+    const title = entry.name ?? entry.labels.name ?? entry.text.split(/\r?\n/u).find((line) => line.trim()) ?? 'Untitled'
     out(`${entry.rid}  ${itemGroup(entry)}  ${entry.labels.repo ?? 'Inbox'}  ${entry.source}  ${title}`)
   }
 }

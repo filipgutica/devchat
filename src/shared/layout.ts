@@ -353,7 +353,10 @@ export type MigrationBundle = z.infer<typeof migrationBundle>
  * root and the post it reacts to (`re`), the root or a reply an agent wrote (§13).
  */
 export const userWriteSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.enum(['todo', 'work', 'msg']), rid: uiRid, text, repo: labelValue.optional() }),
+  z.strictObject({ kind: z.enum(['todo', 'work', 'msg', 'item']), rid: uiRid, text, repo: labelValue.optional() }),
+  z.strictObject({ kind: z.literal('comment'), rid: uiRid, root: rid, text }),
+  z.strictObject({ kind: z.literal('edit'), rid: uiRid, root: rid, base: rid, text }),
+  z.strictObject({ kind: z.enum(['start', 'reopen']), rid: uiRid, root: rid }),
   z.strictObject({ kind: z.literal('answer'), rid: uiRid, root: rid, re: rid.optional(), text }),
   z.strictObject({ kind: z.literal('done'), rid: uiRid, root: rid }),
   z.strictObject({ kind: z.literal('react'), rid: uiRid, root: rid, re: rid, react: z.enum(reactions) }),

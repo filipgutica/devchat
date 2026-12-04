@@ -590,6 +590,43 @@ export async function startUiHost({
         await seedSendWork()
       }
     },
+    /** Tracker items on the local board. Existing channel fixtures keep their own data. */
+    async seedItems() {
+      const demo = { v: 1, by: 'laptop-codex' } as const
+      const repo = 'example/project'
+      const planned = 'ui-10000000-0000-4000-8000-000000000001'
+      const local = 'ui-10000000-0000-4000-8000-000000000002'
+      const done = 'ui-10000000-0000-4000-8000-000000000003'
+      const delivered = 'ui-10000000-0000-4000-8000-000000000004'
+      const pending = 'ui-10000000-0000-4000-8000-000000000005'
+      const question = 'ui-10000000-0000-4000-8000-000000000006'
+      await writer.writeUser({ kind: 'item', rid: planned, repo, text: 'Check the backup schedule\n\nCompare the new schedule with the restore checklist.' })
+      await writer.writeUser({ kind: 'item', rid: local, text: 'Review the export checklist' })
+      await writer.writeUser({ kind: 'start', rid: 'ui-10000000-0000-4000-8000-000000000010', root: local })
+      await writer.writeUser({ kind: 'item', rid: done, repo, text: 'Document the backup settings' })
+      await writer.writeUser({ kind: 'edit', rid: 'ui-10000000-0000-4000-8000-000000000011', root: done, base: done, text: 'Document the restore settings\n\nKeep a copy of the settings with the backup.' })
+      await writer.writeUser({ kind: 'done', rid: 'ui-10000000-0000-4000-8000-000000000012', root: done })
+      await writer.writeUser({ kind: 'comment', rid: 'ui-10000000-0000-4000-8000-000000000013', root: done, text: 'The checklist is in the project notes.' })
+      await writer.writeUser({ kind: 'item', rid: question, repo, text: 'Verify the next restore\n\nCompare row counts and check that replies are included.' })
+      await submit({ ...demo, kind: 'ask', rid: 'seed-item-question', root: question, text: 'Use the oldest backup for the first check?', block: 1 })
+      if (bridge) {
+        links = [...links.filter(({ environmentId }) => environmentId !== 'env-laptop'),
+          { environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt }]
+        fake.setProjects([{ projectId: 'seed-project', title: 'Project', repository: { canonicalKey: 'github.com/example/project', owner: 'example', name: 'project' } }], 'env-laptop')
+      }
+      for (const [item, title, target] of [
+        [delivered, 'Verify the backup checksum', 'seed-checksum-thread'],
+        [pending, 'Review the restore timing', 'seed-restore-thread'],
+      ] as const) {
+        if (bridge && item === delivered) fake.addThread({ threadId: target, title, providerInstanceId: 'codex', environmentId: 'env-laptop' })
+        await writer.writeUser({ kind: 'item', rid: item, repo, text: title })
+        await submitVerified({ ...demo, kind: 'start', rid: `seed-start-${target}`, root: item, machine: 'laptop', harness: 'codex', thread: target })
+        await submit({ ...demo, kind: 'ask', rid: `seed-ask-${target}`, root: item, text: 'Should I compare against the previous run?' })
+        await writer.pass()
+        await writer.writeUser({ kind: 'answer', rid: item.replace(/00([45])$/, '02$1'), root: item, re: `seed-ask-${target}`, text: 'Yes, start with the previous run.' })
+      }
+      await pass()
+    },
     /** Lets the next UI write reach the app, and drops its answer. */
     dropNextWriteResponse() {
       dropNext = true

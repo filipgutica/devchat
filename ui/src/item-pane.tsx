@@ -1,0 +1,149 @@
+import { Button } from '@ui-sdk/react/button'
+import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu'
+import { useEffect, useId, useRef, useState } from 'react'
+import { attachmentOf, currentText, groupOf, itemParts, itemRevisions } from '../../src/shared/items.ts'
+import { AnswerActions } from './answer-actions.tsx'
+import { readThread, type Message, type Thread } from './api.ts'
+import { Composer } from './composer.tsx'
+import { DeliveryLine, isLaunchRoot } from './delivery.tsx'
+import { attachedName, byOf, readableName, waitingForAgent, when } from './format.ts'
+import { Icon } from './icons.tsx'
+import { EditItem } from './item-forms.tsx'
+import { useItemWrite } from './item-write.ts'
+import { MessageMarkdown } from './markdown.tsx'
+import { copyText, ThreadRefs } from './refs.tsx'
+
+const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' })
+const shortDate = ({ createdAt }: Message) => date.format(new Date(createdAt))
+
+type ItemPaneProps = {
+  rid: string
+  thread: Thread | null | undefined
+  readAt: number
+  offline: boolean
+  onClose: () => void
+  onSaved: (announcement: string) => Promise<void>
+}
+
+export function ItemPane({ rid, thread, readAt, offline, onClose, onSaved }: ItemPaneProps) {
+  const id = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
+  const composer = useRef<HTMLDivElement>(null)
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const [editing, setEditing] = useState(false)
+  const [notice, setNotice] = useState('')
+  const { pending, busy, status, save } = useItemWrite(`item-action:${rid}`)
+  const locked = offline || busy || pending !== null || (status.status === 'saved' && readAt <= status.stamp)
+  const loaded = thread?.root.channel === 'work'
+  useEffect(() => heading.current?.focus(), [rid, loaded])
+
+  async function act(kind?: 'start' | 'reopen' | 'done') {
+    const actual = pending?.body.kind ?? kind
+    if (await save(kind ? { kind, root: rid } : undefined)) {
+      heading.current?.focus()
+      await onSaved(actual === 'done' ? 'Item done' : actual === 'reopen' ? 'Item reopened' : 'Item in progress')
+    }
+  }
+
+  if (!thread || !loaded) return (
+    <aside className="item-pane" aria-labelledby={id}>
+      <h2 id={id} ref={heading} tabIndex={-1}>{thread === undefined ? 'Loading item…' : 'Item unavailable'}</h2>
+      <Button data-variant="secondary" onClick={onClose}>Back</Button>
+    </aside>
+  )
+
+  const { root } = thread
+  const replies = thread.replies.filter(({ deleted }) => !deleted)
+  const labels = root.labels
+  const group = groupOf(labels)
+  const done = group === 'done'
+  const attached = attachmentOf(labels)
+  const machine = attachedName(labels)
+  const turn = replies.find(({ labels: reply }) => reply.rid === labels.turn)
+  const question = labels.ask === 'open' && turn?.labels.kind === 'ask' && turn.labels.rid
+    ? { rid: turn.labels.rid, text: turn.text }
+    : undefined
+  const questionFrom = question && turn ? readableName(byOf(turn), attached?.machine ?? labels.machine) : null
+  const delivered = waitingForAgent(root, turn)
+  const closed = replies.filter(({ labels }) => labels.kind === 'done' || labels.kind === 'drop').at(-1)
+  const launching = !done && !question && isLaunchRoot(root) && !attached
+  const sentence = done ? (closed ? `Done ${shortDate(closed)}.` : 'Done.')
+    : questionFrom ? `${questionFrom} asked you a question.`
+    : machine ? delivered ? `Waiting for ${machine}.` : `In progress on ${machine}.`
+    : group === 'planned' ? 'Planned.' : 'In progress, no thread attached.'
+  const revision = currentText(thread)
+  const { name, body } = itemParts(revision.text)
+  const history = itemRevisions(thread)
+  const conversation = replies.filter(({ labels }) => labels.kind !== 'edit' && labels.kind !== 'react')
+  const messages = !done && Boolean(question || (attached && group !== 'planned'))
+  const composerLabel = question ? `Reply to ${questionFrom}` : messages ? `Message ${machine}` : 'Add a note'
+
+  return (
+    <aside className="item-pane" aria-labelledby={id}>
+      <div className="item-pane-scroll">
+        <header className="item-pane-nav">
+          <Button data-variant="ghost" onClick={onClose}>‹ {labels.repo?.split('/')[1] ?? 'Inbox'}</Button>
+          <Menu onAction={(action) => {
+            if (action === 'edit') setEditing(true)
+            if (action === 'start' || action === 'reopen') void act(action)
+            if (action === 'copy') void copyText(rid).then((copied) => setNotice(copied ? 'Copied item ID' : `Item ID: ${rid}`))
+          }}>
+            <MenuTrigger ref={menuButton} aria-label="More actions" disabled={busy}><Icon name="more" /></MenuTrigger>
+            <MenuContent side="bottom" align="end">
+              <MenuItem value="edit" disabled={locked}>Edit</MenuItem>
+              {group === 'planned' && <MenuItem value="start" disabled={locked}>Mark in progress</MenuItem>}
+              {done && <MenuItem value="reopen" disabled={locked}>Reopen</MenuItem>}
+              <MenuItem value="copy">Copy ID</MenuItem>
+            </MenuContent>
+          </Menu>
+        </header>
+        <div className="item-pane-content">
+          <h2 id={id} ref={heading} tabIndex={-1}>{name}</h2>
+          {launching ? <DeliveryLine message={root} /> : <p className="item-sentence" data-group={group}>{sentence}</p>}
+          {question && !done ? <Button onClick={() => composer.current?.querySelector<HTMLElement>('[role="textbox"]')?.focus()}>Reply</Button>
+            : group === 'planned' && !launching ? <Button disabled title="Starting a thread is unavailable">Start work</Button>
+            : !done && !launching && <Button onClick={() => void act('done')} disabled={locked}>Done</Button>}
+          <p className={notice ? 'item-meta' : 'sr-only'} role="status">{notice}</p>
+          {status.status === 'error' && <div role="alert">
+            <p>{status.message}</p>
+            {pending && <Button data-variant="secondary" disabled={offline} onClick={() => void act()}>Retry</Button>}
+          </div>}
+          <ThreadRefs root={root} />
+          {body && <div className="msg-body item-prose"><MessageMarkdown text={body} /></div>}
+          {history.length > 1 && <details className="item-history">
+            <summary>Edited {shortDate(revision)}</summary>
+            <ol>{history.slice(0, -1).reverse().map((old) => <li key={old.id}>
+              <time dateTime={old.createdAt}>{when(old.createdAt)}</time>
+              <div className="msg-body"><MessageMarkdown text={old.text} /></div>
+            </li>)}</ol>
+          </details>}
+          {conversation.length > 0 && <section className="item-conversation" aria-label="Conversation">
+            <ol>{conversation.map((reply) => {
+              const activeQuestion = reply.labels.rid === question?.rid
+              return <li key={reply.id} className={activeQuestion ? 'item-question' : undefined}>
+                <p className="item-meta"><strong>{readableName(byOf(reply), attached?.machine ?? labels.machine)}</strong>
+                  <time dateTime={reply.createdAt}>{when(reply.createdAt)}</time></p>
+                <div className="msg-body"><MessageMarkdown text={reply.text} /></div>
+                {activeQuestion && question && !done && <AnswerActions root={rid} question={question.rid} text={question.text}
+                  nameQuestion={false} offline={offline} onAnswered={() => { heading.current?.focus(); void onSaved('Answered') }} />}
+                <DeliveryLine message={reply} root={root} />
+              </li>
+            })}</ol>
+          </section>}
+        </div>
+      </div>
+      <div className="item-pane-foot" ref={composer}>
+        <Composer storeKey={`item:${rid}:${messages ? 'message' : 'note'}`} label={composerLabel} offline={offline}
+          question={done ? undefined : question} onSaved={() => onSaved('Saved to the board')}
+          toDraft={(text, re) => messages ? { kind: 'answer', root: rid, text, ...(re ? { re } : {}) } : { kind: 'comment', root: rid, text }} />
+      </div>
+      {editing && <EditItem root={rid} base={revision.labels.rid ?? rid} text={revision.text} offline={offline}
+        onSaved={() => onSaved('Item edited')} onClose={() => { setEditing(false); menuButton.current?.focus() }} reload={async () => {
+          const fresh = await readThread(rid)
+          if (!fresh) throw new Error('Item unavailable')
+          const revision = currentText(fresh)
+          return { text: revision.text, base: revision.labels.rid ?? rid }
+        }} />}
+    </aside>
+  )
+}

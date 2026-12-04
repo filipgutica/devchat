@@ -19,3 +19,36 @@ export function groupOf(labels: Readonly<Record<string, string>>): ItemGroup {
   if (labels.status === 'blocked' && labels.ask === 'open') return 'blocked'
   return labels.stage === 'started' ? 'in-progress' : 'planned'
 }
+
+/** Clean and cut a Board label at 256 UTF-16 units, between code points. */
+export function boundedLabel(text: string, accepts = (_value: string) => true) {
+  const clean = Array.from(text.replace(/\p{Cc}/gu, ' '))
+    .filter((point) => !/^[\uD800-\uDFFF]$/.test(point))
+    .join('').replace(/\s+/gu, ' ').trim()
+  let cut = ''
+  for (const point of clean) {
+    if (cut.length + point.length > 256) break
+    cut += point
+  }
+  cut = cut.trimEnd()
+  return cut && accepts(clean) && accepts(cut) ? cut : null
+}
+
+/** The title and Markdown details from the first non-blank line onward. */
+export function itemParts(text: string) {
+  const trimmed = text.trimStart()
+  const end = trimmed.indexOf('\n')
+  const title = end === -1 ? trimmed : trimmed.slice(0, end)
+  return { name: boundedLabel(title) ?? 'Untitled', body: end === -1 ? '' : trimmed.slice(end + 1).trim() }
+}
+
+type Revision = { text: string; labels: Readonly<Record<string, string>>; deleted?: boolean }
+
+/** Item revisions, oldest first. Deleted edits never supply text or a revision ID. */
+export function itemRevisions<T extends Revision>({ root, replies }: { root: T; replies: readonly T[] }) {
+  return [root, ...replies.filter(({ labels, deleted }) => !deleted && labels.kind === 'edit')]
+}
+
+export function currentText<T extends Revision>(thread: { root: T; replies: readonly T[] }): T {
+  return itemRevisions(thread).at(-1) ?? thread.root
+}

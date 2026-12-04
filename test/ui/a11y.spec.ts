@@ -117,3 +117,35 @@ test('The keyboard reaches every control in order, each with a visible focus rin
     expect(reached.some((name) => name.startsWith(control)), `${control} in ${reached.join(' | ')}`).toBe(true)
   }
 })
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`Tracker passes axe on phone and desktop in ${colorScheme}`, async ({ page, host }) => {
+    await host.seedItems()
+    await page.emulateMedia({ colorScheme })
+    const project = '#/items/repo/example/project'
+    const question = `${project}?thread=ui-10000000-0000-4000-8000-000000000006`
+    const screens = [
+      ['#/items', 'Use the oldest backup'],
+      ['#/items/in-progress', 'Review the export checklist'],
+      [project, 'Check the backup schedule'],
+      ['#/items/inbox', 'Review the export checklist'],
+      [question, 'asked you a question'],
+    ] as const
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const [hash, ready] of screens) {
+        await page.goto(host.url + hash)
+        await expect(page.getByText(ready).first()).toBeVisible()
+        const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']).analyze()
+        expect(violations.map(({ id, nodes }) => `${hash} at ${width}px: ${id} ${nodes.map((node) => node.target.join(' ')).join(', ')}`)).toEqual([])
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+      }
+      await page.goto(host.url + project)
+      await page.getByRole('button', { name: 'Capture', exact: true }).press('Enter')
+      const title = page.getByRole('textbox', { name: 'Title', exact: true })
+      await expect(title).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('button', { name: 'Capture', exact: true })).toBeFocused()
+    }
+  })
+}

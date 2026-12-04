@@ -1737,3 +1737,32 @@ test('Only the UI route makes a launch root: an intent cannot ask for one or set
   assert.deepEqual([refused.status, refused.json().refused], [404, 't3'])
   assert.equal((await off.call('/api/ui/send-work')).status, 404)
 })
+
+test('Tracker UI writes use committed state and never admit stale edits or unresolved reopens', async (t) => {
+  const host = await startHost(t)
+  const capture = { kind: 'item', rid: uiRid(), repo: 'Example/Project', text: 'Plan the restore' }
+  const { rid: root } = capture
+  assert.equal((await host.write(capture)).status, 201)
+  assert.equal((await host.write({ ...capture, repo: 'example/project' })).status, 200)
+  assert.equal((await host.write({ ...capture, text: 'Other text' })).status, 409)
+  const edit = { kind: 'edit', rid: uiRid(), root, base: root, text: 'Plan the next restore' }
+  assert.equal((await host.write(edit)).status, 201)
+  for (const [write, reason] of [
+    [{ ...edit, rid: uiRid() }, 'stale'],
+    [{ kind: 'reopen', rid: uiRid(), root }, 'unresolved'],
+  ] as const) {
+    const response = await host.write(write)
+    assert.equal(response.status, 409)
+    assert.equal(response.json().refused, reason)
+    await assert.rejects(host.posted(write.rid), { code: 'post_not_found' })
+  }
+  assert.equal((await host.write(edit)).status, 200)
+  assert.equal((await host.write({ kind: 'done', root })).status, 201)
+  assert.equal((await host.write({ kind: 'comment', root, text: 'Filed for reference.' })).status, 201)
+  const reopen = { kind: 'reopen', rid: uiRid(), root }
+  assert.equal((await host.write(reopen)).status, 201)
+  assert.equal((await host.write(reopen)).status, 200)
+  assert.equal((await host.posted(root)).labels.status, 'open')
+  assert.equal((await host.posted(root)).labels.name, 'Plan the next restore')
+  assert.deepEqual(await host.messages('out'), [])
+})

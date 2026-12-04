@@ -83,6 +83,17 @@ export function readableName(by: string, machine?: string) {
   return `${machine !== undefined && own.toLowerCase() === machine.toLowerCase() ? machine : own} · ${harnessNames[harness]}`
 }
 
+/** The current attachment's short display name, or null for board-local items. */
+export function attachedName(labels: Message['labels']) {
+  const attachment = attachmentOf(labels)
+  if (!attachment) return null
+  const machine = attachment.machine ?? attachment.env
+  return machine ? readableName(`${machine}-${attachment.harness ?? 't3'}`, machine) : 'the attached thread'
+}
+
+export const waitingForAgent = (root: Message, turn: Message | null | undefined) =>
+  root.labels.ask === 'answered' && Boolean(turn?.labels.fwd && attachmentOf(root.labels))
+
 /**
  * The displayed origin of a todo or work item. An attached item shows its thread's machine,
  * harness, and title. An unattached item shows the filer's machine and harness when recorded.
