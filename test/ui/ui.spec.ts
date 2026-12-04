@@ -2511,3 +2511,31 @@ test('An origin line shows whichever parts a root has, as plain text, and cuts a
   await open(page, host, '#/global?tab=work&thread=origin-partial')
   await expect(author).toHaveText('Codex · thread 0d6a71fb')
 })
+
+test.describe('retrying a stored coordinator delivery after attachment', () => {
+  test.use({ hostOptions: { t3: 'connected' } })
+
+  test('Stop trying leaves the recipient unnamed when the item has since attached', async ({ page, host }) => {
+    await host.pass()
+    await messageCoordinator(page, host, 'Start the coordinator.')
+    await host.pass()
+    await host.submit({ ...agent, rid: 'work-1', kind: 'item', channel: 'work', text: 'Plan the backup.' })
+    await host.pass()
+    const root = await host.owner.posted('app:work-1')
+    const rid = 'ui-00000000-0000-4000-8000-000000000098'
+    await host.owner.reply(root.id, { id: `app:${rid}`, text: 'Try the most recent backup.', labels: { by: 'user', kind: 'answer', rid } })
+    host.t3?.failNext({ kind: 'definite' })
+    await host.pass()
+    const record = await host.owner.posted(`out:${rid}`)
+    expect(record.labels.to).toBeTruthy()
+    expect(record.labels.thread).toBeUndefined()
+    await host.submitVerified({ ...agent, rid: 'start-1', kind: 'start', root: 'work-1', thread: 'different-thread', machine: 'desktop', harness: 'codex' })
+    await open(page, host, '#/global?tab=work&thread=work-1')
+    const reply = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Try the most recent backup.' })
+    await expect(reply.locator('.delivery')).toHaveText('Paused: T3 refuses this send')
+    await reply.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(reply).toContainText('devchat will stop trying to send this message.')
+    await reply.getByRole('button', { name: 'Stop trying' }).click()
+    await expect(reply.locator('.delivery')).toHaveText('Stopped: T3 refused this send')
+  })
+})

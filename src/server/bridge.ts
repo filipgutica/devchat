@@ -222,8 +222,7 @@ const summaryEnvelope = (id: string, key: string) => [
 /**
  * The envelope for a delivery to the root's own thread (hub plan §3.2): line 1, the user's whole
  * text, the question it answers as context (the post its `re` names, else the root), cut at 2,000
- * characters, how the answer reaches the user (`answerLine`: mirrored when `watched`, else with the
- * CLI), and last the attempt line. Only
+ * characters, how the answer reaches the user (mirrored when `watched`, else with the CLI), and last the attempt line. Only
  * line 1 and the last line are contract. The user's text passed the server guard when the UI route
  * wrote it; an agent's question never did, so the guard checks it here, whole and as quoted, and a
  * refused one is left out for a fixed line.
@@ -234,6 +233,11 @@ function originEnvelope({ id, key, message, root, replies, watched }: { id: stri
   const quoted = question.text.length > quoteLimit ? `${question.text.slice(0, quoteLimit)}…` : question.text
   const guarded = guardReason(question.text) !== null || guardReason(quoted) !== null
   const item = root.labels.rid ?? ''
+  // Item commands use the explicit rid even when the project in T3 differs from the filing repo.
+  const itemCommands = attachmentOf(root.labels)?.rid !== undefined || root.labels.repo === undefined
+  const comment = itemCommands ? 'devchat item comment' : 'devchat work note'
+  const answer = `${comment} ${item} --re ${id} "<text>"`
+  const done = itemCommands ? `devchat item update ${item} --done` : `devchat work done ${item}`
   return [
     envelopeLine(id),
     'The user answered in devchat:',
@@ -243,8 +247,8 @@ function originEnvelope({ id, key, message, root, replies, watched }: { id: stri
     guarded ? 'The question is held by devchat\'s guard; read it in devchat.' : quoted,
     '',
     watched
-      ? answerLine(item, id)
-      : `Answer with devchat work note ${item} --re ${id} "<text>"; use --ask only for a new question. Run devchat work done ${item} when the work is complete.`,
+      ? `Answer in this thread: devchat shows your final message to the user. Use \`${comment} --ask\` only for a new question. To close the item when the work is complete, post your answer with \`${answer}\` instead, then run \`${done}\`.`
+      : `Answer with ${answer}; use --ask only for a new question. Run ${done} when the work is complete.`,
     '',
     attemptLine(key),
   ].join('\n')
@@ -292,13 +296,6 @@ export function mirrorText({ text, truncated }: Pick<T3Message, 'text' | 'trunca
 
 /** The rid of the note that mirrors a delivery's answer: one per delivery, so no retry writes a second. */
 const mirrorRid = (id: string) => `t3-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`
-
-/**
- * How a watched thread answers the user (hub plan §3.2, §3.3): devchat mirrors the final message of
- * the turn the envelope starts, unless the thread's own `work note --re` answered first. A plain
- * `work done` sends nothing while the user's answer waits, so closing the item takes the note first.
- */
-const answerLine = (item: string, id: string) => `Answer in this thread: devchat shows your final message to the user. Use \`devchat work note --ask\` only for a new question. To close the item when the work is complete, post your answer with \`devchat work note ${item} --re ${id} "<text>"\` instead, then run \`devchat work done ${item}\`.`
 
 /** Whether a delivery ID is a morning summary's, `summary@<date>`. */
 const isSummaryId = (id: string) => parseDeliveryId(id)?.kind === 'summary'

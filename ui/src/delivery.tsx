@@ -113,6 +113,8 @@ const launchStateText: Partial<Record<DeliveryState, string>> = {
  * by its title and the watch of its first turn, as for an answer.
  */
 function launchText(root: Message, state: DeliveryState | undefined, t3: T3State, now: number) {
+  const attachment = root.labels.att === undefined ? null : originTarget(root)
+  if (attachment) return `Started ${attachment.name} on ${attachment.machine}`
   const machine = root.labels.machine ?? 'its machine'
   const { fwd, thread, title } = root.labels
   if (fwd) return (state && launchStateText[state]) ?? `Started ${threadName({ thread: thread ?? fwd, title })} on ${machine}`
@@ -176,11 +178,13 @@ export function Delivery({ message, root = message }: { message: Message; root?:
   const deliveries = useContext(DeliveriesInView)
   const text = deliveryText(message, deliveries, root)
   const target = originTarget(root)
-  const launch = isLaunchRoot(message)
+  const launch = isLaunchRoot(message) && message.labels.att === undefined
   const machine = message.labels.machine ?? 'its machine'
-  /** Who gets the message, and what the page announces once it is delivered. */
+  const attachment = attachmentOf(root.labels)
+  // A saved record can predate the attachment. The reply alone cannot identify its target.
   const recipient = launch ? { name: machine, sent: `Started on ${machine}` }
-    : target ? { name: target.name, sent: originText(target).sent } : { name: 'The coordinator', sent: 'Sent to the coordinator' }
+    : attachment?.rid !== undefined ? { sent: 'Delivered to T3' }
+      : target ? { name: target.name, sent: originText(target).sent } : { name: 'The coordinator', sent: 'Sent to the coordinator' }
   if (!text) return null
   const rid = message.labels.rid
   const state = rid === undefined ? undefined : deliveries.states[rid]
@@ -191,7 +195,7 @@ export function Delivery({ message, root = message }: { message: Message; root?:
   // A refused send can still have an earlier try T3 may have taken: one the user sent again.
   const mayHaveArrived = (launch ? state !== 'refused' && state !== 'model-unavailable' : text !== stateText.refused) || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
   // The thread an answer went to is gone (hub plan §3.5): offer a new thread on the same machine and repo, with this text.
-  const restartMachine = attachmentOf(root.labels)?.machine
+  const restartMachine = attachment?.machine
   const restart = message !== root && (state === 'undeliverable' || state === 'unconfirmed') && restartMachine !== undefined && root.labels.repo !== undefined
   return (
     <>
@@ -248,7 +252,7 @@ function SendAgain({ delivery, sent }: { delivery: string; sent: string }) {
  * try T3 may have taken (`mayHaveArrived`) says the message may have reached T3 already. The request
  * is retried as the same one while its answer is unknown; stopping is final, so a retry says so.
  */
-function StopTrying({ delivery, mayHaveArrived, recipient, launch = false }: { delivery: string; mayHaveArrived: boolean; recipient: { name: string; sent: string }; launch?: boolean }) {
+function StopTrying({ delivery, mayHaveArrived, recipient, launch = false }: { delivery: string; mayHaveArrived: boolean; recipient: { name?: string; sent: string }; launch?: boolean }) {
   const deliveries = useContext(DeliveriesInView)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -270,11 +274,13 @@ function StopTrying({ delivery, mayHaveArrived, recipient, launch = false }: { d
   if (!asking) {
     return <Button data-variant="text" data-size="sm" disabled={disabled} onClick={() => setAsking(true)}>Stop trying</Button>
   }
+  const alreadyTried = launch ? 'devchat will stop trying. T3 may already have started a thread.'
+    : 'devchat will stop trying. An earlier try may already have reached T3.'
+  const stopped = launch ? `devchat will not start this work on ${recipient.name}.`
+    : recipient.name === undefined ? 'devchat will stop trying to send this message.' : `${recipient.name} will not get this message.`
   return (
     <>
-      <span>{launch
-        ? mayHaveArrived ? 'devchat will stop trying. T3 may already have started a thread.' : `devchat will not start this work on ${recipient.name}.`
-        : mayHaveArrived ? 'devchat will stop trying. An earlier try may already have reached T3.' : `${recipient.name} will not get this message.`}</span>
+      <span>{mayHaveArrived ? alreadyTried : stopped}</span>
       <Button data-variant="text" data-size="sm" disabled={disabled} aria-busy={busy ? 'true' : undefined} onClick={() => void stop()}>Stop trying</Button>
       <Button data-variant="text" data-size="sm" disabled={busy} onClick={() => setAsking(false)}>Keep trying</Button>
       {error && <span role="alert">{error}</span>}

@@ -2845,6 +2845,9 @@ test('an attached Inbox item uses its new machine for its record, after bridge r
   assert.deepEqual(host.delivered('t-1'), [ui(1)])
   assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
   assert.deepEqual(await host.records(), [record])
+  const envelope = host.fake.messages('t-1').find(({ role }) => role === 'user')?.text ?? ''
+  assert.ok(envelope.includes(`devchat item comment ${item.rid} --re ${ui(1)} "<text>"`))
+  assert.ok(envelope.includes(`devchat item update ${item.rid} --done`))
   const runId = host.fake.runs('t-1').at(-1)?.runId
   assert.ok(runId)
   host.fake.post('t-1', 'assistant', 'Restored the backup.', { runId })
@@ -2890,4 +2893,28 @@ test('an attachment with its own environment does not need the legacy cutover to
   await host.write({ kind: 'answer', rid: ui(83), root: start.root, text: 'Restore the backup.' })
   await bridge.run()
   assert.deepEqual(host.delivered('t-1'), [ui(83)])
+})
+
+test('the writer projects a committed attachment before an answer can reach the bridge', async (t) => {
+  const host = await startOriginHost(t)
+  await host.submit(...askedWork)
+  const start = { ...agent, kind: 'start', rid: 'start-1', root: 'work-1', thread: 't-1' } as const
+  assert.ok('applied' in await host.writer.post({ intent: start, machine: 'laptop' }))
+  const root = await host.posted(start.root)
+  await host.handle.label(root.id, { unset: ['att', 'att.thread', 'att.machine', 'att.env'] })
+
+  const reply: typeof host.handle.reply = async (...args) => {
+    const result = await host.handle.reply(...args)
+    // The bridge can see the committed answer while the writer is still handling its reply.
+    await host.bridge().run()
+    return result
+  }
+  const writer = createStateWriter({
+    settings: { allowlist: ['example'], machines: { laptop: 'env-1' } },
+    stateFile: host.stateFile.replace(/bridge-state\.json$/u, 'app-state.json'),
+    openBoard: () => ({ ...host.handle, reply }),
+  })
+  await writer.writeUser({ kind: 'answer', rid: ui(84), root: start.root, re: 'ask-1', text: 'Restore it now.' })
+  assert.equal(host.coordinator.size, 0)
+  assert.deepEqual(host.delivered('t-1'), [ui(84)])
 })

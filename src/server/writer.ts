@@ -604,6 +604,14 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return decision
   }
 
+  async function answerLocalLabel({ port, root, state }: { port: BoardPort; root: MessageView; state: Labels }) {
+    const attachment = foldedAttachment(root, state)
+    // A bridge can see the answer as soon as it is written. Repair a previously interrupted
+    // attachment projection first, so the new answer cannot be routed as if it were unbound.
+    if (attachment?.rid !== undefined && attachment.rid !== root.labels.att) await foldThread(port, root.id)
+    return attachment === null ? '1' : undefined
+  }
+
   /** The live root a UI write goes under, in one of `channels`, or null. */
   async function userWriteRoot(port: BoardPort, rootRid: string, allowed: readonly string[]) {
     const root = await findOwn(port, `app:${rootRid}`)
@@ -655,7 +663,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (write.kind === 'answer' && post.channel === channels.work && post.parent !== null) {
       const { root, replies } = await readWholeThread(port, post.parent)
       if (root.deleted) return { refused: 'root' }
-      if (!foldedAttachment(root, stateOf(root, replies))) post.labels.local = '1'
+      const local = await answerLocalLabel({ port, root, state: stateOf(root, replies) })
+      if (local !== undefined) post.labels.local = local
     }
     const { channel, parent, ...content } = post
     const message = await writeCanonical(() => (parent ? port.reply(parent, { id, ...content }) : port.post(channel, { id, ...content })))
@@ -694,7 +703,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (current.deleted) return { refused: 'root' }
     const state = stateOf(current, replies)
     const accepted = target.labels.kind === 'ask' && state.ask === 'open' && state.turn === write.re
-    const local = accepted && root.channel === channels.work && !foldedAttachment(current, state) ? '1' : undefined
+    const local = accepted && root.channel === channels.work ? await answerLocalLabel({ port, root: current, state }) : undefined
     const { text, labels } = planned(accepted ? 'answer' : 'react', local)
     const message = await writeCanonical(() => port.reply(root.id, { id, text, labels }))
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }

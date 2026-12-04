@@ -300,3 +300,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
     }
   })
 }
+
+test('A stopped Send work item displays a later agent attachment', async ({ page, host }) => {
+  await host.seed()
+  const rid = 'ui-00000000-0000-4000-8000-000000000034'
+  const hash = `#/repo/example/devchat?tab=work&thread=${rid}`
+  await open(page, host, hash)
+  const root = page.getByRole('list', { name: 'Thread root' })
+  await root.getByRole('button', { name: 'Stop trying' }).click()
+  await root.getByRole('button', { name: 'Stop trying' }).click()
+  await expect(rootLine(page)).toHaveText('Stopped: not started')
+  host.t3?.addThread({ threadId: 'after-stop', title: 'Inspect the export', providerInstanceId: 'codex', environmentId: 'env-desktop' })
+  await host.submitVerified({ v: 1, by: 'desktop-codex', rid: 'start-after-stop', kind: 'start', root: rid, machine: 'desktop', thread: 'after-stop', harness: 'codex' })
+  await host.pass()
+  expect((await host.owner.posted(`app:${rid}`)).labels['att.title']).toBe('Inspect the export')
+  await page.reload()
+  await expect(rootLine(page)).toHaveText('Started Inspect the export on desktop')
+  await expect(root.getByRole('button', { name: 'Stop trying' })).toHaveCount(0)
+})
