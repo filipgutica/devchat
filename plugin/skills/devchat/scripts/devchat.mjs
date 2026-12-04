@@ -3041,7 +3041,10 @@ const localChecks = ({ config, env, cwd }) => {
   const newerShimAdvice = shimVersion && isNewerPluginVersion(shimVersion, pluginVersion(pluginRoot))
     ? `Install devchat ${shimVersion} or later if needed, then run its doctor.`
     : null
-  const shimIsCurrent = Boolean(shim) && !newerShimAdvice && shim === refreshedShimScript(shim)
+  // Every release stamps its version into the shim, so compare the rest: an update whose generated
+  // shim matches apart from the version line needs no activation.
+  const withoutVersion = (script) => script?.replace(shimVersionLine, '')
+  const shimIsCurrent = Boolean(shim) && !newerShimAdvice && withoutVersion(shim) === withoutVersion(refreshedShimScript(shim))
   const cached = shimIsCurrent ? resolveSyncPlugin() : null
   const syncPlugin = hasSyncTimer() ? syncPluginCheck({ shim, shimIsCurrent, cached, env, newerShimAdvice }) : null
   return [
@@ -3250,7 +3253,8 @@ const shimVersionLine = /^# devchat shim version: (.+)$/mu
 const noSyncPlugin = 'no complete devchat plugin in the Codex or Claude Code cache. Install devchat@devchat in either host.'
 
 // Keep the resolver and Node lookup inside the stable shim so they survive deletion of the plugin
-// folder that installed it. Doctor checks the installed shim against this release's generated script.
+// folder that installed it. Doctor checks the installed shim against this release's generated script,
+// apart from the version line.
 const cacheLauncherScript = () => {
   const runner = readFileSync(join(pluginRoot, 'scripts/run-node.sh'), 'utf8')
   const resolver = readFileSync(join(pluginRoot, 'scripts/resolve-sync-plugin.mjs'), 'utf8')
