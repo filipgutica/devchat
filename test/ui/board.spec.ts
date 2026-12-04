@@ -384,7 +384,6 @@ test.describe('Board on a touch phone', () => {
       const title = 'Document the restore settings'
       const refreshedTitle = 'Document the amended restore settings'
       let didRefresh = false
-      let dateReads = 0
       let showPlanned = scenario === 'repeat search'
       await page.route((url) => url.pathname === '/api/ui/items', async (route) => {
         const response = await route.fetch()
@@ -403,8 +402,8 @@ test.describe('Board on a touch phone', () => {
       let releaseHistory = () => {}
       const history = new Promise<void>((resolve) => { releaseHistory = resolve })
       await page.route('**/api/ui/thread?rid=' + seededDone, async (route) => {
-        dateReads += 1
-        if (scenario === 'failed date read' && dateReads === 1) {
+        // Fail every read until the test comes back online: a list refresh can retry the read before the check.
+        if (scenario === 'failed date read' && !didRefresh) {
           await history
           await route.fulfill({ status: 503 })
           return
