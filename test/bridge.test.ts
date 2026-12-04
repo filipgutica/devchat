@@ -152,6 +152,14 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   const write = async (...writes: UserPostWrite[]) => {
     for (const one of writes) assert.ok(!('refused' in await writer.writeUser(one)), JSON.stringify(one))
   }
+  /** Model stored pre-attachment answers so the legacy coordinator route can still be tested. */
+  const writeLegacy = async (...writes: UserPostWrite[]) => {
+    await write(...writes)
+    for (const { rid } of writes) {
+      const post = await handle.posted(`app:${rid}`)
+      if (post.labels.local === '1') await handle.label(post.id, { unset: ['local'] })
+    }
+  }
   const messages = async (channel: string) => {
     const all: MessageView[] = []
     for (let page = await handle.channel(channel).messages({ after: '0' }); page.messages.length > 0;
@@ -167,7 +175,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     return id ? [id] : []
   })
   const stateFile = join(dir, 'bridge-state.json')
-  return { handle, clock, writer, fake, coordinator, coordinatorThread, bridge, stateFile, submit, write, messages, posted, records, delivered }
+  return { handle, clock, writer, fake, coordinator, coordinatorThread, bridge, stateFile, submit, write, writeLegacy, messages, posted, records, delivered }
 }
 
 /** A restored board under the running app: the board marker's `epoch` changes in place, its post and Board ID kept. */
@@ -189,7 +197,7 @@ test('The forward table: only the user\'s messages, answers, and accepted reacti
   // First enable on an empty board: the cursor starts at each empty channel's head.
   await host.bridge().run()
   await host.submit(...askedWork)
-  await host.write(
+  await host.writeLegacy(
     { kind: 'msg', rid: ui(1), text: 'Rerun the nightly import.', repo: 'example/project' },
     { kind: 'react', rid: ui(2), root: 'work-1', re: 'ask-1', react: 'up' },
     // A second tap answers nothing: kind=react.
@@ -245,8 +253,8 @@ test('The forward table: only the user\'s messages, answers, and accepted reacti
 test('First enable on a board with release 1 replies writes no record and leaves pending roots pending; later messages go', async (t) => {
   const host = await startHost(t)
   await host.submit(...askedWork)
-  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
-  await host.write({ kind: 'msg', rid: ui(2), text: 'An earlier message.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
+  await host.writeLegacy({ kind: 'msg', rid: ui(2), text: 'An earlier message.' })
   assert.equal((await host.posted('work-1')).labels.ask, 'answered')
 
   // Release 1 wrote them, with no cutover: this release first starts after both.
@@ -258,17 +266,17 @@ test('First enable on a board with release 1 replies writes no record and leaves
   assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
   assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), {}, 'what first enable skipped never reads as waiting')
 
-  await host.write({ kind: 'answer', rid: ui(3), root: 'work-1', text: 'One more thing.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(3), root: 'work-1', text: 'One more thing.' })
   await host.bridge().run()
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3)])
   assert.equal((await host.posted('work-1')).labels.ask, 'answered', 'forwarding changes no root label')
 
   // A new epoch is a restored board: the app's next start records a new cutover, where the cursor starts.
-  await host.write({ kind: 'answer', rid: ui(4), root: 'work-1', text: 'On the restored board, before the restart.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(4), root: 'work-1', text: 'On the restored board, before the restart.' })
   await relabelEpoch(host, '2')
   await host.bridge().run()
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3)])
-  await host.write({ kind: 'answer', rid: ui(5), root: 'work-1', text: 'After the restart.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(5), root: 'work-1', text: 'After the restart.' })
   await host.bridge().run()
   assert.deepEqual((await host.records()).map(({ rid }) => rid), [ui(3), ui(5)])
 })
@@ -278,7 +286,7 @@ test('A definite failure is retried and never marked; two replies to one root, t
   await host.bridge().run()
   const to = await host.coordinatorThread('2026-12-02')
   await host.submit(...askedWork)
-  await host.write(
+  await host.writeLegacy(
     { kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'First.' },
     { kind: 'answer', rid: ui(2), root: 'work-1', text: 'Second.' },
   )
@@ -302,7 +310,7 @@ test('An accepted send whose answer was lost is found by the read and marked, no
       await host.bridge().run()
       const to = await host.coordinatorThread('2026-12-02')
       await host.submit(...askedWork)
-      await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
+      await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
       host.fake.failNext({ kind: 'lost' })
       await host.bridge().run()
       assert.equal(host.fake.accepted.send, 1)
@@ -343,7 +351,7 @@ test('A crash between send and mark holds the delivery; the user\'s resend names
   })
   await host.bridge().run()
   await host.submit(...askedWork)
-  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
 
   crash = 'before'
   await assert.rejects(host.bridge().run(), /died before the send/)
@@ -369,7 +377,7 @@ test('A crash between send and mark holds the delivery; the user\'s resend names
   assert.deepEqual(await host.records(), [record], 'one record, unchanged')
 
   // A crash after T3 accepted: the next process finds the envelope and only marks.
-  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Also this.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'Also this.' })
   crash = 'after'
   await assert.rejects(host.bridge().run(), /died before the mark/)
   crash = null
@@ -388,7 +396,7 @@ test('With the port failing every call, nothing is marked and /devchat.json says
   const bridge = host.bridge()
   await bridge.run()
   await host.submit(...askedWork)
-  await host.write({ kind: 'msg', rid: ui(1), text: 'Hello.' })
+  await host.writeLegacy({ kind: 'msg', rid: ui(1), text: 'Hello.' })
   host.fake.failAll('not-connected')
   await bridge.run()
   await bridge.run()
@@ -420,7 +428,7 @@ test('A message whose post, root, or answered question was deleted is skipped, a
   const host = await startHost(t)
   await host.bridge().run()
   await host.submit(...askedWork, { ...agent, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'And the docs?' })
-  await host.write(
+  await host.writeLegacy(
     { kind: 'msg', rid: ui(1), text: 'A message I delete.' },
     { kind: 'msg', rid: ui(2), text: 'A thread I delete.' },
     { kind: 'answer', rid: ui(3), root: ui(2), text: 'Its reply.' },
@@ -443,7 +451,7 @@ test('A reply deleted after the channel read and before the thread read is not s
   })
   await host.bridge().run()
   await host.submit(...askedWork, { ...agent, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'And the docs?' })
-  await host.write(
+  await host.writeLegacy(
     { kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Deleted mid-run.' },
     { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-2', text: 'Its question goes mid-run.' },
     { kind: 'answer', rid: ui(3), root: 'work-1', text: 'This one goes.' },
@@ -460,7 +468,7 @@ test('A send keeps the expiresAt the status check reported', async (t) => {
   const host = await startHost(t, { wrap: (port) => ({ ...port, status: async () => ({ state: 'connected', expiresAt }) }) })
   const bridge = host.bridge()
   await bridge.run()
-  await host.write({ kind: 'msg', rid: ui(1), text: 'Hello.' })
+  await host.writeLegacy({ kind: 'msg', rid: ui(1), text: 'Hello.' })
   await bridge.run()
   assert.equal(host.fake.accepted.send, 1)
   assert.deepEqual(bridge.status(), { state: 'connected', expiresAt })
@@ -480,7 +488,7 @@ for (const [name, offset] of [['a stale message from before the attempt', -60_00
     })
     await host.bridge().run()
     await host.submit(...askedWork)
-    await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
+    await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Yes.' })
     crash = true
     await assert.rejects(host.bridge().run(), /died before the send/)
     crash = false
@@ -552,11 +560,11 @@ test('A record whose to thread is gone, as a read confirms, is marked undelivera
   await host.submit(...askedWork)
   // A timeout never proves the thread gone.
   host.fake.failNext({ kind: 'lost' })
-  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Sent before the thread went.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Sent before the thread went.' })
   await host.bridge().run()
   assert.equal((await host.records())[0]?.undeliverable, undefined)
 
-  await host.write({ kind: 'msg', rid: ui(2), text: 'Its thread is gone.' })
+  await host.writeLegacy({ kind: 'msg', rid: ui(2), text: 'Its thread is gone.' })
   host.fake.removeThread(yesterday)
   await host.bridge().run()
   const [, gone] = await host.records()
@@ -570,7 +578,7 @@ test('A record whose to thread is gone, as a read confirms, is marked undelivera
 
   // The next day: a new message goes to that day's thread; the dead record is not written again.
   host.clock.now = new Date(host.clock.now.getTime() + day)
-  await host.write({ kind: 'answer', rid: ui(3), root: ui(2), text: 'A reply in the same thread.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(3), root: ui(2), text: 'A reply in the same thread.' })
   await host.bridge().run()
   const records = await host.records()
   assert.deepEqual(records.map(({ rid }) => rid), [ui(1), ui(2), ui(3)])
@@ -586,7 +594,7 @@ test('A definite failure in one thread holds only that thread: its later reply w
   await host.bridge().run()
   const to = await host.coordinatorThread('2026-12-02')
   await host.submit(...askedWork)
-  await host.write(
+  await host.writeLegacy(
     { kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'First in the work thread.' },
     { kind: 'answer', rid: ui(2), root: 'work-1', text: 'Second in the work thread.' },
     { kind: 'msg', rid: ui(3), text: 'Another thread.' },
@@ -619,12 +627,12 @@ test('A send whose answer was lost is held, never resent on its own, and holds t
   await host.bridge().run()
   const to = await host.coordinatorThread('2026-12-02')
   await host.submit(...askedWork)
-  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Lost in flight.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Lost in flight.' })
   lose = true
   await host.bridge().run()
   lose = false
-  await host.write({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'A later reply waits behind it.' })
-  await host.write({ kind: 'msg', rid: ui(3), text: 'Another thread goes on.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(2), root: 'work-1', text: 'A later reply waits behind it.' })
+  await host.writeLegacy({ kind: 'msg', rid: ui(3), text: 'Another thread goes on.' })
   // The reverse timing: a retry would begin while T3 has not shown the first send yet.
   host.fake.changeNamespace()
   await host.bridge().run()
@@ -648,11 +656,11 @@ test('A send whose answer was lost is held, never resent on its own, and holds t
     { ...agent, rid: 'work-2', kind: 'work', channel: 'work', text: 'Ship the second draft.' },
     { ...agent, rid: 'ask-2', kind: 'ask', root: 'work-2', text: 'Now?' },
   )
-  await host.write({ kind: 'answer', rid: ui(5), root: 'work-2', re: 'ask-2', text: 'Yes, now.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(5), root: 'work-2', re: 'ask-2', text: 'Yes, now.' })
   lose = true
   await host.bridge().run()
   lose = false
-  await host.write({ kind: 'answer', rid: ui(6), root: 'work-2', text: 'And tag it.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(6), root: 'work-2', text: 'And tag it.' })
   await host.bridge().run()
   assert.deepEqual(host.delivered(to).slice(3), [], 'the reply waits behind the held answer')
   assert.equal(await host.bridge().resend(ui(5), ui(901)), 'resend')
@@ -665,7 +673,7 @@ test('Send again for a lost send that T3 shows by now marks it and sends no seco
   await host.bridge().run()
   const to = await host.coordinatorThread('2026-12-02')
   await host.submit(...askedWork)
-  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Lost in flight.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'Lost in flight.' })
   // T3 records the send and the answer is lost; the user sends it again before the next run.
   host.fake.failNext({ kind: 'lost' })
   await host.bridge().run()
@@ -1495,7 +1503,7 @@ test('Without a coordinator, nothing is delivered for a root without env or thre
     ...originItem('work-2', 'phone', 't-phone'),
     ...originItem('work-3', 'laptop', 't-1'),
   )
-  await host.write(
+  await host.writeLegacy(
     { kind: 'msg', rid: ui(1), text: 'A message for no one.' },
     { kind: 'answer', rid: ui(2), root: ui(1), text: 'Still no one.' },
     { kind: 'answer', rid: ui(3), root: 'work-1', re: 'ask-1', text: 'No thread to go to.' },
@@ -1860,7 +1868,7 @@ test('Without a coordinator, a message past the cursor whose root names no threa
   await host.submit(...askedWork, ...originItem('work-3', 'laptop', 't-1'))
   const bridge = host.bridge()
   await bridge.run()
-  await host.write(
+  await host.writeLegacy(
     { kind: 'msg', rid: ui(1), text: 'A message for no one.' },
     { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'No thread to go to.' },
     { kind: 'answer', rid: ui(3), root: 'work-3', re: 'work-3-ask', text: 'This one goes next run.' },
@@ -1872,7 +1880,7 @@ test('With a coordinator set but T3 down, an answer under a root with no thread 
   const host = await startOriginHost(t)
   await host.submit(...askedWork)
   host.fake.failAll('not-connected')
-  await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'For the coordinator.' })
+  await host.writeLegacy({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: 'For the coordinator.' })
   await host.bridge().run()
   assert.deepEqual(await host.bridge().deliveries([ui(1)]), {})
   host.fake.failAll(null)
@@ -1883,7 +1891,7 @@ test('With a coordinator set but T3 down, an answer under a root with no thread 
 test('With a coordinator, a message root and an answer under a root with no thread still go to the coordinator; an origin answer goes to its thread', async (t) => {
   const host = await startOriginHost(t)
   await host.submit(...askedWork, ...originItem('work-2', 'laptop', 't-1'))
-  await host.write(
+  await host.writeLegacy(
     { kind: 'msg', rid: ui(1), text: 'For the coordinator.' },
     { kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'Also for the coordinator.' },
     { kind: 'answer', rid: ui(3), root: 'work-2', re: 'work-2-ask', text: 'For the thread.' },
@@ -2223,7 +2231,7 @@ test('mirrorText: whole, cut at the limit, held when T3 cut it or by the guard w
   assert.equal(mirrorText({ text: ' \n ' }), null)
 })
 
-test('No answer is mirrored, and its thread is not read, for a root off the allowlist or with no repo', async (t) => {
+test('An off-list project is not watched, while an Inbox thread’s answer is mirrored', async (t) => {
   const host = await startOriginHost(t, { coordinator: false, mirror: { allowlist: ['someone-else'] } })
   await host.submit(...originItem('work-1', 'laptop', 't-1'))
   const [root, ask] = originItem('work-2', 'laptop', 't-host')
@@ -2239,12 +2247,14 @@ test('No answer is mirrored, and its thread is not read, for a root off the allo
     host.fake.post(thread, 'assistant', 'Done.', { runId: run?.runId ?? '' })
     host.fake.setRun(run?.runId ?? '', 'completed')
   }
-  const reads = host.fake.calls.read
+  const targetsBefore = host.fake.targets.length
   await turn(host)
   await turn(host)
-  assert.equal(host.fake.calls.read, reads)
+  assert.deepEqual(new Set(host.fake.targets.slice(targetsBefore).map(({ threadId }) => threadId)), new Set(['t-host']))
   assert.deepEqual(await answers(host), [])
-  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), {})
+  const inbox = (await host.handle.thread((await host.posted('work-2')).id)).replies
+  assert.equal(inbox.find(({ labels }) => labels.via === 't3')?.text, 'Done.')
+  assert.deepEqual(await host.bridge().deliveries([ui(1), ui(2)]), { [ui(2)]: 'answered' })
 })
 
 test('A saved watch whose root left the allowlist is dropped on the next run, with no read of its thread and nothing mirrored', async (t) => {
@@ -2595,13 +2605,13 @@ test('A lost launch answer holds the launch as uncertain; no run launches again,
   })
 })
 
-test('A reply under a launch that has not started never goes to the coordinator: it waits for the thread, and under a stopped launch it goes nowhere', async (t) => {
+test('A legacy reply under a launch that has not started never goes to the coordinator: it waits for the thread, and under a stopped launch it goes nowhere', async (t) => {
   await t.test('held, then started by Send again: the reply goes to the new thread', async (t) => {
     const host = await startOriginHost(t, { coordinator: true })
     await launchRoot(host, 1)
     host.fake.failNext({ kind: 'ok' }, { kind: 'lost' })
     await host.bridge().run()
-    await host.write({ kind: 'answer', rid: ui(2), root: ui(1), text: 'Use the staging board.' })
+    await host.writeLegacy({ kind: 'answer', rid: ui(2), root: ui(1), text: 'Use the staging board.' })
     await host.bridge().run()
     assert.deepEqual(sends(host), [])
     assert.equal(host.coordinator.size, 0, 'no coordinator thread is started')
@@ -2620,7 +2630,7 @@ test('A reply under a launch that has not started never goes to the coordinator:
     host.fake.failNext({ kind: 'ok' }, { kind: 'timeout' })
     await host.bridge().run()
     assert.equal(await host.bridge().stop(ui(1), ui(901)), 'stopped')
-    await host.write({ kind: 'answer', rid: ui(2), root: ui(1), text: 'Use the staging board.' })
+    await host.writeLegacy({ kind: 'answer', rid: ui(2), root: ui(1), text: 'Use the staging board.' })
     await host.bridge().run()
     await host.bridge().run()
     assert.deepEqual(sends(host), [])
@@ -2790,4 +2800,94 @@ test('A launch T3 refuses for its model pauses as model-unavailable, also after 
   host.fake.failNext({ kind: 'ok' }, { kind: 'definite', reason: 'model-unavailable' })
   await bridge.run()
   assert.equal((await bridge.deliveries([ui(2)]))[ui(2)], 'model-unavailable')
+})
+
+test('answers saved locally stay local before and after a cross-machine attachment, even when replayed', async (t) => {
+  const host = await startOriginHost(t)
+  await host.submit(...askedWork)
+  const answer = { kind: 'answer', rid: ui(80), root: 'work-1', re: 'ask-1', text: 'Keep this on the board.' } as const
+  await host.write(answer)
+  await host.bridge().run()
+  assert.deepEqual(await host.records(), [])
+  assert.equal((await host.posted(answer.rid)).labels.local, '1')
+
+  await host.submit({ ...agent, kind: 'ask', rid: 'ask-2', root: answer.root, re: answer.rid, text: 'Continue?' })
+  const tap = { kind: 'react', rid: ui(81), root: answer.root, re: 'ask-2', react: 'down' } as const
+  await host.write(tap)
+  assert.equal((await host.posted(tap.rid)).labels.local, '1')
+  const start = { ...agent, kind: 'start', rid: 'start-1', root: answer.root, thread: 't-1', harness: 'codex' } as const
+  assert.ok('applied' in await host.writer.post({ intent: start, machine: 'laptop' }))
+  for (const write of [answer, tap]) {
+    const replay = await host.writer.writeUser(write)
+    assert.ok('replayed' in replay && replay.replayed)
+    assert.equal((await host.posted(write.rid)).labels.local, '1')
+  }
+  await host.bridge().run()
+  assert.deepEqual(await host.records(), [])
+  assert.equal(host.fake.calls.send, 0)
+  assert.equal(host.coordinator.size, 0)
+})
+
+test('an attached Inbox item uses its new machine for its record, after bridge restart, and for the mirrored author', async (t) => {
+  const host = await startOriginHost(t, { mirror: true, coordinator: false })
+  const item = { ...agent, kind: 'item', channel: 'work', rid: 'work-1', text: 'Plan a restore.', harness: 'claude' } as const
+  assert.ok('applied' in await host.writer.post({ intent: item, machine: 'desktop' }))
+  const start = { ...agent, kind: 'start', rid: 'start-1', root: item.rid, thread: 't-1', harness: 'codex' } as const
+  assert.ok('applied' in await host.writer.post({ intent: start, machine: 'laptop' }))
+  await host.write({ kind: 'answer', rid: ui(1), root: item.rid, text: 'Try the latest backup.' })
+  assert.equal((await host.posted(ui(1))).labels.local, undefined)
+  host.fake.failNext({ kind: 'ok' }, { kind: 'definite' })
+  await host.bridge().run()
+  const [record] = await host.records()
+  assert.deepEqual([record?.to, record?.thread, record?.machine, record?.env], ['t-1', 't-1', 'laptop', 'env-1'])
+  assert.equal((await host.posted(ui(1))).labels.fwd, undefined)
+  await host.bridge().run()
+  assert.deepEqual(host.delivered('t-1'), [ui(1)])
+  assert.equal((await host.posted(ui(1))).labels.fwd, 't-1')
+  assert.deepEqual(await host.records(), [record])
+  const runId = host.fake.runs('t-1').at(-1)?.runId
+  assert.ok(runId)
+  host.fake.post('t-1', 'assistant', 'Restored the backup.', { runId })
+  host.fake.setRun(runId, 'completed')
+  await turn(host)
+  await turn(host)
+  const [note] = await answers(host)
+  assert.equal(note?.labels.by, 'laptop-codex')
+  assert.equal(note?.text, 'Restored the backup.')
+})
+
+test('a restart keeps an older coordinator record’s target after the item gains its own attachment', async (t) => {
+  const host = await startOriginHost(t)
+  await host.submit(...askedWork)
+  const to = await host.coordinatorThread('2026-12-02')
+  await host.writeLegacy({ kind: 'answer', rid: ui(82), root: 'work-1', re: 'ask-1', text: 'Use the latest backup.' })
+  host.fake.failNext({ kind: 'definite' })
+  await host.bridge().run()
+  const [record] = await host.records()
+  assert.equal(record?.to, to)
+  assert.equal((await host.posted(ui(82))).labels.fwd, undefined)
+  const start = { ...agent, kind: 'start', rid: 'start-bound', root: 'work-1', thread: 't-1' } as const
+  const { labels: before } = await host.posted(start.root)
+  assert.ok('applied' in await host.writer.post({ intent: start, machine: 'laptop' }))
+  const { att, 'att.thread': thread, 'att.machine': machine, 'att.env': env, ...after } = (await host.posted(start.root)).labels
+  assert.deepEqual({ att, thread, machine, env }, { att: start.rid, thread: start.thread, machine: 'laptop', env: 'env-1' })
+  assert.deepEqual(after, before, 'the legacy root keeps its filing labels and pending answer')
+  await host.bridge().run()
+  assert.deepEqual(host.delivered(to), [ui(82)])
+  assert.deepEqual(host.delivered('t-1'), [])
+  assert.deepEqual(await host.records(), [record])
+})
+
+test('an attachment with its own environment does not need the legacy cutover to deliver', async (t) => {
+  const host = await startOriginHost(t, { coordinator: false })
+  const bridge = host.bridge()
+  await bridge.run()
+  await host.submit({ ...agent, kind: 'item', channel: 'work', rid: 'work-1', text: 'Plan the restore.' })
+  assert.equal((await host.posted('work-1')).labels.env, undefined)
+  const start = { ...agent, kind: 'start', rid: 'start-1', root: 'work-1', thread: 't-1' } as const
+  assert.ok('applied' in await host.writer.post({ intent: start, machine: 'laptop' }))
+  await rm(cutoverFileOf(host.stateFile))
+  await host.write({ kind: 'answer', rid: ui(83), root: start.root, text: 'Restore the backup.' })
+  await bridge.run()
+  assert.deepEqual(host.delivered('t-1'), [ui(83)])
 })

@@ -8,9 +8,10 @@ import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, localD
 import { boardMarker, boardTextLimit, channels, isStorable, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
-import { launchTitle, originEnv } from './origins.ts'
+import { attachmentOf } from '../shared/items.ts'
+import { launchTitle } from './origins.ts'
 import { linkState, T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
-import { channelPages, findOwn, isAllowlisted, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
+import { canMirrorRepo, channelPages, findOwn, originEnv, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
 
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
 const messageChannels = [channels.work, channels.msg] as const
@@ -371,13 +372,14 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * its `machine` (`originEnv`). Null when the root lacks either, as a message root in `msg` does.
    */
   const originOf = (root: MessageView) => {
-    const { thread } = root.labels
-    const env = originEnv(root.labels, machines)
-    return thread !== undefined && env !== undefined ? { thread, env } : null
+    const attachment = attachmentOf(root.labels)
+    if (!attachment) return null
+    const env = originEnv(attachment, machines)
+    return env === undefined ? null : { ...attachment, env }
   }
 
   /** Whether a message under this root goes to its own thread on a machine the map gives, as the root names no `env`. */
-  const derived = (root: MessageView) => root.labels.env === undefined && originOf(root) !== null
+  const derived = (root: MessageView) => attachmentOf(root.labels)?.env === undefined && originOf(root) !== null
 
   /**
    * Whether `message` was written before the app's start that recorded `boundary`. Undefined when the
@@ -557,8 +559,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const date = localDate(now())
     const to = origin ? origin.thread : await dayThread(date)
     // The record keeps the `env` it was sent to, derived or not, so a later run sends to the same machine.
-    const { repo, machine, thread, dest } = root.labels
-    const env = origin?.env ?? root.labels.env
+    const { repo, dest } = root.labels
+    const { machine, thread, env } = origin ?? attachmentOf(root.labels) ?? (root.labels.item === '1' ? {} : root.labels)
     const { channel, ...record } = deliveryRecord({
       id,
       kind: message === root ? 'order' : 'answer',
@@ -625,8 +627,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /** Whether `message` may be a message to deliver, from its own labels alone: a launch root is one until T3 started its thread. */
   const isCandidate = (message: MessageView) => !message.deleted && message.labels.by === 'user'
-    && message.labels.fwd === undefined && message.labels.rid !== undefined
-    && (message.re === null ? message.channel === channels.msg || (isLaunchRoot(message) && message.labels.thread === undefined) : message.labels.kind === 'answer')
+    && message.labels.local !== '1' && message.labels.fwd === undefined && message.labels.rid !== undefined
+    && (message.re === null ? message.channel === channels.msg || (isLaunchRoot(message) && !attachmentOf(message.labels)) : message.labels.kind === 'answer')
 
   /**
    * Whether T3 confirms the thread is gone: a read that answers `thread-missing`. Any other
@@ -654,7 +656,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const shown = message.re === null ? root : replies.find((reply) => reply.id === message.id)
     const asked = shown?.labels.re === undefined
       || replies.some((reply) => !reply.deleted && reply.labels.rid === shown.labels.re && reply.labels.kind === 'ask')
-    if (root.deleted || !shown || shown.deleted || shown.labels.fwd !== undefined || !asked) return null
+    if (root.deleted || !shown || !isCandidate(shown) || !asked) return null
     return { shown, root, replies }
   }
 
@@ -723,6 +725,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     return forward({
       port, state, id, record, env, target: null,
       call: async (key) => t3.launch({ title, projectId: project, model, message: `${root.text}\n\n${attemptLine(key)}`, clientRequestId: id, ...await onMachine(env) }),
+      // Legacy Send work created a root before its thread existed. Keep that completion write.
       mark: async ({ threadId }) => setLabelsUnlessDeleted(port, root.id, { set: { thread: threadId ?? '', title, fwd: threadId ?? '' } }),
       ...(mirrors(root) ? { watch: ({ threadId }: Taken) => ({ root: id, thread: threadId ?? '', env }) } : {}),
     })
@@ -733,7 +736,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * mirror set, a work root whose repo is on the allowlist. A thread devchat started itself is H4's.
    */
   const mirrors = (root: MessageView) => mirror !== undefined && root.channel === channels.work && root.labels.rid !== undefined
-    && root.labels.repo !== undefined && isAllowlisted(root.labels.repo, mirror.allowlist)
+    && canMirrorRepo(root.labels.repo, mirror.allowlist)
 
   /**
    * Sends a try of a delivery whose record is written and usable, or settles it from its earlier
@@ -1117,7 +1120,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         await settle('ended')
         continue
       }
-      const { machine, harness } = root.labels
+      const { machine, harness } = attachmentOf(root.labels) ?? {}
       const written = await mirror.write({ root: watch.root, re: id, rid: mirrorRid(id), by: `${machine ?? 'devchat'}-${harness ?? 't3'}`, text })
       if (written === 'refused') console.error(`devchat: bridge: the board refused the answer to out:${id}; it is not mirrored`)
       await settle(written === 'refused' ? null : 'answered')

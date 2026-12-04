@@ -1176,6 +1176,30 @@
         "issue": "#42"
       },
       "refused": "invalid"
+    },
+    {
+      "name": "start attaches a filed item",
+      "intent": {
+        "v": 1,
+        "rid": "start-1",
+        "kind": "start",
+        "root": "work-1",
+        "by": "laptop-claude",
+        "machine": "laptop",
+        "thread": "thread-1",
+        "harness": "claude"
+      },
+      "post": {
+        "channel": "work",
+        "root": "work-1",
+        "text": "Started.",
+        "labels": {
+          "rid": "start-1",
+          "kind": "start",
+          "by": "laptop-claude",
+          "req": "1:878408ac2f0d94177e780b9335fd99ee5c016c21fe3f22712334d31127a6855e"
+        }
+      }
     }
   ]
 }

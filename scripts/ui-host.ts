@@ -181,7 +181,7 @@ export async function startUiHost({
     } : {}),
   })
   /** With `t3`, the origin fill: a root's title and harness from its T3 thread, once the token works. */
-  const origins = t3 && createOriginFill({ t3: t3Port, machines })
+  const origins = t3 && createOriginFill({ t3: t3Port, machines, serialize: writer.serialize })
   /** With `t3`, Send work: the seed's machines, their links, and each machine's projects in the fake. */
   const sendWork = t3 ? createSendWork({ t3: t3Port, settings: { machines, allowlist } }) : undefined
 
@@ -277,7 +277,7 @@ export async function startUiHost({
   }
 
   /** Seeds a root through the writer as if MCP already verified its machine. */
-  async function submitVerified(intent: Extract<Intent, { kind: 'item' | 'work' }> & { machine: string }) {
+  async function submitVerified(intent: Extract<Intent, { kind: 'item' | 'work' | 'start' }> & { machine: string }) {
     const decision = await writer.post({ intent, machine: intent.machine })
     if ('refused' in decision) throw new Error(`the seed's verified write was refused: ${decision.refused}`)
   }
@@ -412,8 +412,7 @@ export async function startUiHost({
       // a T3 thread on desktop, written before the host had a machine map (release 1.4.0): its root has
       // `machine` and `thread` but no `env`. The map spells the machine name in another case.
       // The bridge sends to it through the map now, but never sends that old reply ("Not sent: … Send it
-      // again."). The other names no thread: its reply goes to the coordinator, and with `coordinator`
-      // off it has nowhere to go ("Saved. No thread to deliver to.").
+      // again."). The other names no thread, so the writer saves the answer on the board.
       const oldThread = '6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61'
       fake.addThread({ threadId: oldThread, title: 'Restore the board backup to the old drive', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })
       await this.owner.post('work', {
@@ -448,7 +447,7 @@ export async function startUiHost({
       }
       const agent = { v: 1, by: 'laptop-claude' } as const
       if (bridge) {
-        // Two work items' threads as T3 shows them: once connected, their roots take these titles,
+        // Two work items' threads as T3 shows them: once connected, their origins take these titles,
         // and seed-work-4's harness becomes Claude Code, as T3 runs it, over the T3 Code it claimed.
         fake.addThread({ threadId: '4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28', title: 'Docs preview deploys for pull requests', providerInstanceId: 'codex', environmentId: 'env-desktop' })
         fake.addThread({ threadId: 'a3f81c0e-2d7b-4c95-8e61-0b4f7a2d9c53', title: 'Restore the board from a backup', providerInstanceId: 'claudeAgent', environmentId: 'env-laptop' })
@@ -496,8 +495,14 @@ export async function startUiHost({
         { ...agent, rid: 'seed-work-2', kind: 'work', channel: 'work', text: 'annoterm: render Markdown tables', repo: 'example/annoterm',
           machine: 'build-workstation-in-the-back-office-rack', harness: 'claude', thread: 'e52b7d14-9c0a-4f3e-a8d6-1f7c4b2e0a95' },
         { ...agent, rid: 'seed-ask-2', kind: 'ask', root: 'seed-work-2', text: 'Should wide tables scroll sideways in narrow terminals?' },
-        { ...agent, by: 'desktop-codex', rid: 'seed-work-3', kind: 'work', channel: 'work', text: 'Docs preview deploys', repo: 'example/devchat',
-          machine: 'desktop', harness: 'codex', thread: '4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28' },
+        ...(bridge ? [
+          { ...agent, rid: 'seed-work-3', kind: 'item', channel: 'work', text: 'Docs preview deploys', repo: 'example/devchat', machine: 'laptop', harness: 'claude' },
+          { ...agent, by: 'desktop-codex', rid: 'seed-start-3', kind: 'start', root: 'seed-work-3',
+            machine: 'desktop', harness: 'codex', thread: '4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28' },
+        ] as const : [
+          { ...agent, by: 'desktop-codex', rid: 'seed-work-3', kind: 'work', channel: 'work', text: 'Docs preview deploys', repo: 'example/devchat',
+            machine: 'desktop', harness: 'codex', thread: '4b9e2c17-8a3d-4e6f-b1c2-7d5a9f0e3c28' },
+        ] as const),
         { ...agent, rid: 'seed-work-4', kind: 'work', channel: 'work', text: 'Document how to restore the board from a backup', repo: 'example/devchat',
           machine: 'laptop', harness: 't3', thread: 'a3f81c0e-2d7b-4c95-8e61-0b4f7a2d9c53' },
         { ...agent, rid: 'seed-work-5', kind: 'work', channel: 'work', text: 'Add a local seed for browser checks', repo: 'example/devchat' },
@@ -520,7 +525,9 @@ export async function startUiHost({
       )
       for (const intent of intents) {
         if (intent.kind === 'todo') await this.seedLegacyTodo(intent)
-        else if (intent.kind === 'work' && intent.thread && intent.machine && Object.hasOwn(machines, intent.machine)) {
+        else if ((intent.kind === 'item' || intent.kind === 'start') && intent.machine) {
+          await submitVerified({ ...intent, machine: intent.machine })
+        } else if (intent.kind === 'work' && intent.thread && intent.machine && Object.hasOwn(machines, intent.machine)) {
           await submitVerified({ ...intent, machine: intent.machine })
         } else if (intent.kind === 'work' && intent.thread && intent.machine && intent.repo && intent.harness) {
           // A legacy root whose machine has no entry in the map.

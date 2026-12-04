@@ -1,3 +1,4 @@
+import { attachmentOf } from '../../src/shared/items.ts'
 import type { Harness } from '../../src/shared/layout.ts'
 import type { Message } from './api.ts'
 
@@ -89,7 +90,9 @@ export function readableName(by: string, machine?: string) {
  * item reads "You · devchat", unless Send work started it on a machine: then it reads as that
  * machine's.
  */
-export function originLine({ by, machine, harness, thread, title }: Record<string, string | undefined>) {
+export function originLine(labels: Record<string, string | undefined>) {
+  const { by } = labels
+  const { machine, harness, thread, title } = attachmentOf(labels) ?? (labels.item === '1' ? {} : labels)
   if (by === 'user' && machine === undefined) return 'You · devchat'
   const name = harness && isHarness(harness) ? harnessNames[harness] : undefined
   const shown = thread && threadName({ thread, title })
@@ -108,8 +111,8 @@ export const showsOrigin = (message: Message) => message.channel === 'todos' || 
  */
 export function postAuthor(message: Message, root: Message = message) {
   const { by = 'unknown', machine, harness, thread } = message.labels
-  const origin = message.re === null && showsOrigin(message) && (by === 'user' || machine !== undefined || harness !== undefined || thread !== undefined)
-  return origin ? originLine(message.labels) : readableName(by, root.labels.machine)
+  const origin = message.re === null && showsOrigin(message) && (by === 'user' || message.labels.att !== undefined || machine !== undefined || harness !== undefined || thread !== undefined)
+  return origin ? originLine(message.labels) : readableName(by, attachmentOf(root.labels)?.machine ?? root.labels.machine)
 }
 
 export const replyCount = (count: number) => (count === 0 ? 'Open thread' : count === 1 ? '1 reply' : `${count} replies`)

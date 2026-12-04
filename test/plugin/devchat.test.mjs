@@ -5180,3 +5180,38 @@ test('live item reads include canonical roots when the host epoch is null', asyn
   assert.match((await devchatAsync({ args: ['item', 'list'] })).stdout, /item-no-epoch {2}planned/u)
   assert.match((await devchatAsync({ args: ['item', 'show', rid] })).stdout, /item-no-epoch {2}board {2}planned/u)
 })
+
+test('item start is sent through MCP and idless commands need exactly one open item in the T3 thread', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const calls = playMcp()
+  const post = proxy.mcp
+  const rid = 'item-attachment'
+  const savedItem = { text: 'Plan the backup.', labels: { rid, repo: `${allowed}/tools`, stage: 'planned', status: 'open' }, replies: [] }
+  const reads = []
+  let matches = []
+  proxy.mcp = (request, body) => {
+    const { id, params } = JSON.parse(body)
+    if (params.name === 'post') return post(request, body)
+    reads.push(params)
+    const structuredContent = { epoch: '1', ...(params.name === 'item_list' ? { items: matches } : { item: savedItem }) }
+    return { status: 200, body: { jsonrpc: '2.0', id, result: { structuredContent } } }
+  }
+  const sessionEnv = { ...boardSession, T3CODE_THREAD_ID: 'thread-1' }
+  const started = await devchatAsync({ args: ['item', 'update', rid, '--start'], sessionEnv })
+  assert.equal(started.status, 0, started.stderr)
+  assert.equal(calls[0]?.params.name, 'post')
+  const intent = calls[0].params.arguments
+  assert.deepEqual(intent, { ...fixtureCase('start attaches a filed item').intent, rid: intent.rid, root: rid, by: profile, machine, thread: sessionEnv.T3CODE_THREAD_ID, harness: 'claude' })
+  assert.match(started.stdout, /: sent$/mu)
+  assert.deepEqual(boardPosts(), [])
+  const comment = () => devchatAsync({ args: ['item', 'comment', 'Check the new copy.'], sessionEnv })
+  assert.match((await comment()).stderr, /no open item.*give its rid/u)
+  matches = [savedItem, { ...savedItem, labels: { ...savedItem.labels, rid: 'item-other' } }]
+  assert.match((await comment()).stderr, /2 open items.*give one rid/u)
+  assert.equal(calls.length, 1)
+  matches = [savedItem]
+  assert.equal((await comment()).status, 0)
+  assert.equal(calls[1]?.params.arguments.root, rid)
+  assert.deepEqual(reads.find(({ name }) => name === 'item_list'), { name: 'item_list', arguments: { thread: sessionEnv.T3CODE_THREAD_ID } })
+})

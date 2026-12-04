@@ -1358,7 +1358,7 @@ test.describe('delivery lines with a coordinator', () => {
     await expect(rows(page, 'Open messages in #devchat').filter({ hasText: 'Draft the release notes for 0.3.' }).locator('.delivery')).toHaveText('Saved to the board')
   })
 
-  test('A forwarded answer in a work thread reads Sent to the coordinator, and the thread still waits for the agent', async ({ page, host }) => {
+  test('A board-local answer reads Saved to the board with a coordinator configured, and the thread still waits for the agent', async ({ page, host }) => {
     await host.pass()
     await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
     await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
@@ -1371,7 +1371,7 @@ test.describe('delivery lines with a coordinator', () => {
     await host.pass()
     await page.reload()
     const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' })
-    await expect(answer.locator('.delivery')).toHaveText('Sent to the coordinator')
+    await expect(answer.locator('.delivery')).toHaveText('Saved to the board')
     await expect(page.locator('.composer-hint')).toHaveText('Waiting for the agent.')
   })
 
@@ -2269,15 +2269,15 @@ test.describe('with T3 connected', () => {
 test.describe('with T3 connected and no coordinator, as the hub runs', () => {
   test.use({ hostOptions: { t3: 'connected', coordinator: false } })
 
-  test('A reply under a root with no thread reads Saved. No thread to deliver to., as the bridge reports it', async ({ page, host }) => {
+  test('A board-local answer reads Saved to the board with T3 connected', async ({ page, host }) => {
     await host.seed()
     await open(page, host, '#/global?tab=work&thread=seed-work-42')
     await expect(page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use the old drive for now.' }).locator('.delivery'))
-      .toHaveText('Saved. No thread to deliver to.')
+      .toHaveText('Saved to the board')
   })
 })
 
-test('With T3 off, a reply under a root with no thread reads Saved. No thread to deliver to.', async ({ page, host }) => {
+test('With T3 off, a board-local answer reads Saved to the board', async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
@@ -2286,10 +2286,10 @@ test('With T3 off, a reply under a root with no thread reads Saved. No thread to
   await composer(page, 'Answer laptop · Claude Code').press('Enter')
   await expect(page.getByRole('list', { name: 'Replies' })).toContainText('Use port 4101.')
   await page.reload()
-  await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved. No thread to deliver to.')
+  await expect(page.locator('.thread-pane .delivery')).toHaveText('Saved to the board')
 })
 
-test('With T3 off, a reply under a root with no thread reads Saved to the board until the T3 status says off', async ({ page, host }) => {
+test('A board-local answer reads Saved to the board before and after the T3 status check', async ({ page, host }) => {
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.' })
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.pass()
@@ -2308,7 +2308,7 @@ test('With T3 off, a reply under a root with no thread reads Saved to the board 
   const delivery = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Use port 4101.' }).locator('.delivery')
   await expect(delivery).toHaveText('Saved to the board')
   release()
-  await expect(delivery).toHaveText('Saved. No thread to deliver to.')
+  await expect(delivery).toHaveText('Saved to the board')
 })
 
 test.describe('with a coordinator set but T3 not connected', () => {

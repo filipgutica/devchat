@@ -1,11 +1,11 @@
 import { board, type Board, type MessageView } from '@vercel/board'
-import { machineKey } from '../host/settings.ts'
+import { attachmentOf } from '../shared/items.ts'
 import { channels } from '../shared/layout.ts'
 import { createBoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
 import { harnessOf } from './send-work.ts'
 import { T3Error, type T3Port } from './t3-port.ts'
-import { allThreads, setLabelsUnlessDeleted } from './writer.ts'
+import { allThreads, findOwn, foldThread, originEnv, setLabelsUnlessDeleted, type StateWriter } from './writer.ts'
 
 /** The roots that show an origin (hub plan §2.2): todos and work items. */
 const originChannels = [channels.todos, channels.work] as const
@@ -30,19 +30,6 @@ export function titleLabel(title: string) {
   }
   cut = cut.trimEnd()
   return cut === '' || guardReason(cleaned) !== null || guardReason(cut) !== null ? null : cut
-}
-
-/**
- * The T3 environment of the machine a todo or work root came from: its `env` label, or, for a root
- * written before the host had a machine map (release 1.4.0) or under a name the map spells in
- * another case, the map's entry for its `machine`, matched ignoring case. Derived each time and
- * never written to the root: the writer set `env` once, from the intent, and nothing rewrites it.
- * Undefined when neither names one.
- */
-export function originEnv(labels: Readonly<Record<string, string | undefined>>, machines: Readonly<Record<string, string>>) {
-  if (labels.env !== undefined) return labels.env
-  const key = labels.machine === undefined ? undefined : machineKey(machines, labels.machine)
-  return key === undefined ? undefined : machines[key]
 }
 
 /** The title a launch gives its T3 thread when the user's text names none the guard passes. */
@@ -70,31 +57,21 @@ type OriginFillOptions = {
   readsPerRun?: number
   /** The host's machine map, for a root with `machine` and `thread` but no `env` (`originEnv`). */
   machines?: Readonly<Record<string, string>>
+  serialize?: StateWriter['serialize']
 }
 
 /**
- * The origin fill (hub plan §2.1, §2.3): a todo or work root that names a T3 thread on a machine of
- * the host's map, `env` (or one `originEnv` derives from its `machine`) and `thread`, gets the thread's `title` from T3, and the `harness` of the
- * provider T3 runs it on, which wins over the harness the client claimed. A client never sends a
- * title: the app writes both labels, once per root, with one read in the root's `env`. A root with a
- * `title` is done, so a later run reads nothing for it; old roots get theirs on the run after the
- * release, with no fold (`foldVersion` stays: the fold neither writes nor reads `title`).
- *
- * It runs after the bridge, in the loop's slot after the writer's pass, so it never writes the board
- * beside the writer. A thread T3 says is gone, or whose read names no usable title, is skipped for
- * the life of the process, with neither label written; a failure that says nothing of the thread,
- * such as a timeout, is read again on a later run. Each run reads the roots it tried least recently
- * first, so roots that keep failing cannot spend every run's reads, and a read that times out skips
- * the other roots in its `env` for the rest of the run, so a machine that is off costs one timeout
- * and not one per root while the writer waits. A failure of the connection itself ends the run. Logs name the root's rid, never the title.
+ * Reads the title and provider for an attached T3 thread. The start event holds both labels,
+ * and the writer projects them onto the item. Legacy roots still receive their origin in place.
+ * A later run repairs a projection interrupted after the event write without rereading T3.
  */
-export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 20, machines = {} }: OriginFillOptions) {
-  /** Board IDs of roots this process gave up on: the thread is gone, or T3 names no title. */
+export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 20, machines = {}, serialize = (task) => task() }: OriginFillOptions) {
   const skipped = new Set<string>()
 
-  const envOf = (root: MessageView) => originEnv(root.labels, machines)
-  const wanted = (root: MessageView) => root.labels.title === undefined && root.labels.thread !== undefined
-    && envOf(root) !== undefined && !skipped.has(root.id)
+  const wanted = (root: MessageView) => {
+    const attachment = attachmentOf(root.labels)
+    return attachment !== null && attachment.title === undefined && originEnv(attachment, machines) !== undefined && !skipped.has(root.id)
+  }
 
   /** Gives up on a root for this process, with one fixed log line. */
   function skip(root: MessageView, why: string) {
@@ -102,14 +79,19 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     console.error(`devchat: origin: ${root.labels.rid ?? root.id} gets no title: ${why}`)
   }
 
-  /**
-   * Reads one root's thread in its `env` and writes its title and harness; false when the run must
-   * end. `timedOut` collects the envs whose read ran out of time in this run.
-   */
+  /** Reads one thread and writes the origin on its attaching event (or on its legacy root). */
   async function fill(port: ReturnType<typeof createBoardPort>, root: MessageView, timedOut: Set<string>) {
-    const { thread: threadId } = root.labels
-    const env = envOf(root)
-    if (threadId === undefined || env === undefined) return true
+    const attachment = attachmentOf(root.labels)
+    if (!attachment) return true
+    const { thread: threadId, rid } = attachment
+    const env = originEnv(attachment, machines)
+    if (env === undefined || timedOut.has(env)) return true
+    const event = rid === undefined ? root : await findOwn(port, `app:${rid}`)
+    if (!event || event.deleted || (rid !== undefined && event.re !== root.id)) return true
+    if (event.labels.title !== undefined) {
+      if (rid !== undefined) await serialize(() => foldThread(port, root.id))
+      return true
+    }
     let thread
     try {
       thread = (await t3.read({ threadId, environmentId: env, limit: 1 })).thread
@@ -126,12 +108,15 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     }
     const title = titleLabel(thread.title)
     if (title === null) {
-      // No harness either: the writer ignores a root's harness on a replay only once it has a title.
+      // No harness either: a legacy root replay compares its harness until it has a title.
       skip(root, 'its T3 title is empty or held by the guard')
       return true
     }
     const harness = harnessOf(thread.providerInstanceId)
-    await setLabelsUnlessDeleted(port, root.id, { set: { title, ...(root.labels.harness === harness ? {} : { harness }) } })
+    await serialize(async () => {
+      await setLabelsUnlessDeleted(port, event.id, { set: { title, ...(event.labels.harness === harness ? {} : { harness }) } })
+      if (rid !== undefined) await foldThread(port, root.id)
+    })
     return true
   }
 
@@ -146,6 +131,9 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     const roots: MessageView[] = []
     for (const channel of originChannels) {
       for (const { message: root } of await allThreads(port, { channel, label: ['thread'] })) if (wanted(root)) roots.push(root)
+      if (channel === channels.work) {
+        for (const { message: root } of await allThreads(port, { channel, label: ['att'] })) if (root.labels.thread === undefined && wanted(root)) roots.push(root)
+      }
     }
     // A stable sort: roots never tried (0) keep Board's order ahead of the ones tried before.
     const current = new Set(roots.map(({ id }) => id))
@@ -155,7 +143,8 @@ export function createOriginFill({ t3, openBoard = () => board(), readsPerRun = 
     let reads = 0
     for (const root of roots) {
       if (reads >= readsPerRun) return
-      if (timedOut.has(envOf(root) ?? '')) continue
+      const attachment = attachmentOf(root.labels)
+      if (!attachment || timedOut.has(originEnv(attachment, machines) ?? '')) continue
       reads += 1
       lastTried.set(root.id, runs)
       if (!await fill(port, root, timedOut)) return

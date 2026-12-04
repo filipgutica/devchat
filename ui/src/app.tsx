@@ -28,7 +28,7 @@ const viewKey = (view: View) => JSON.stringify(view)
  */
 function undelivered(open: (Message | null | undefined)[], listed: (Message | null | undefined)[]) {
   const waiting = (posts: (Message | null | undefined)[]) => posts
-    .filter((post): post is Message => Boolean(post && isUserMessage(post) && !post.labels.fwd && post.labels.rid))
+    .filter((post): post is Message => Boolean(post && isUserMessage(post) && post.labels.local !== '1' && !post.labels.fwd && post.labels.rid))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((post) => post.labels.rid!)
   const opened = [...new Set(waiting(open))]

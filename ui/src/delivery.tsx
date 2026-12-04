@@ -1,5 +1,6 @@
 import { Button } from '@ui-sdk/react/button'
 import { createContext, useContext, useRef, useState } from 'react'
+import { attachmentOf } from '../../src/shared/items.ts'
 import { newRid, sendWrite, type DeliveryState, type Message, type T3State } from './api.ts'
 import { threadName } from './format.ts'
 import { Icon } from './icons.tsx'
@@ -72,9 +73,11 @@ const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string>
  * origin here too; the bridge reports nothing for its answers when no coordinator is set.
  */
 export function originTarget(root: Message) {
-  const { thread, env, machine, title } = root.labels
+  const attachment = attachmentOf(root.labels)
+  if (!attachment) return null
+  const { thread, env, machine, title } = attachment
   const on = machine ?? env
-  return thread && on ? { thread, name: threadName({ thread, title }), machine: on } : null
+  return on ? { thread, name: threadName({ thread, title }), machine: on } : null
 }
 
 /**
@@ -137,9 +140,10 @@ function launchText(root: Message, state: DeliveryState | undefined, t3: T3State
  */
 export function deliveryText(message: Message, { t3, t3Off, states }: Pick<Deliveries, 't3' | 't3Off' | 'states'>, root: Message = message, now = Date.now()) {
   if (!isUserMessage(message)) return null
+  if (message.labels.local === '1') return 'Saved to the board'
   if (isLaunchRoot(message)) return launchText(message, message.labels.rid === undefined ? undefined : states[message.labels.rid], t3, now)
   // An answer under Send work's item goes only to the thread it starts, never to the coordinator.
-  if (isLaunchRoot(root) && !root.labels.thread) {
+  if (isLaunchRoot(root) && !attachmentOf(root.labels)) {
     const start = root.labels.rid === undefined ? undefined : states[root.labels.rid]
     return start === 'given-up' || start === 'given-up-unconfirmed' ? 'Not sent: the start was stopped' : 'Sent once the thread starts'
   }
@@ -187,7 +191,8 @@ export function Delivery({ message, root = message }: { message: Message; root?:
   // A refused send can still have an earlier try T3 may have taken: one the user sent again.
   const mayHaveArrived = (launch ? state !== 'refused' && state !== 'model-unavailable' : text !== stateText.refused) || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
   // The thread an answer went to is gone (hub plan §3.5): offer a new thread on the same machine and repo, with this text.
-  const restart = message !== root && (state === 'undeliverable' || state === 'unconfirmed') && root.labels.machine !== undefined && root.labels.repo !== undefined
+  const restartMachine = attachmentOf(root.labels)?.machine
+  const restart = message !== root && (state === 'undeliverable' || state === 'unconfirmed') && restartMachine !== undefined && root.labels.repo !== undefined
   return (
     <>
       <span className="delivery">{message.labels.fwd && <Icon name="check" />}{text}</span>
@@ -196,7 +201,7 @@ export function Delivery({ message, root = message }: { message: Message; root?:
       {rid && stoppable && <StopTrying delivery={rid} mayHaveArrived={mayHaveArrived} recipient={recipient} launch={launch} />}
       {restart && (
         <Button data-variant="text" data-size="sm" disabled={deliveries.offline}
-          onClick={() => openSendWork({ machine: root.labels.machine, repo: root.labels.repo, text: message.text })}>
+          onClick={() => openSendWork({ machine: restartMachine, repo: root.labels.repo, text: message.text })}>
           Start a new thread with this
         </Button>
       )}

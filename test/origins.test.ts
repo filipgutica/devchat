@@ -216,3 +216,26 @@ test('launchTitle: the first line with text, without its Markdown mark, cut at 8
   assert.equal(launchTitle('Use api_key=<secret> to deploy.\nThen check.'), launchFallbackTitle)
   assert.equal(launchTitle('#\n\n'), launchFallbackTitle)
 })
+
+test('the origin fill writes the attaching event, then repairs a crash before projection without rereading T3', async (t) => {
+  const host = await startHost(t, { desktop: 'env-desktop' })
+  const item = { ...agent, kind: 'item', channel: 'work', rid: 'item-a', text: 'Plan the export.', harness: 'claude' } as const
+  await host.writer.post({ intent: item, machine: 'desktop' })
+  const start = { ...agent, kind: 'start', rid: 'start-a', root: item.rid, thread: 'thread-a', harness: 'claude' } as const
+  assert.ok('applied' in await host.writer.post({ intent: start, machine: 'laptop' }))
+  const before = await host.labels(item.rid)
+  const parent = (await host.handle.posted('app:item-a')).id
+  host.fake.addThread({ threadId: 'thread-a', title: 'Fix the export', providerInstanceId: 'codex', environmentId: 'env-laptop' })
+  const label: typeof host.handle.label = async (id, change) => {
+    if (id === parent) throw new Error('crash before projection')
+    return host.handle.label(id, change)
+  }
+  const fill = createOriginFill({ t3: host.fake.port, openBoard: () => ({ ...host.handle, label }), serialize: host.writer.serialize })
+  await assert.rejects(fill.run(), /crash before projection/)
+  assert.equal((await host.labels(start.rid)).title, 'Fix the export')
+  assert.deepEqual(await host.labels(item.rid), before)
+  await host.fill.run()
+  assert.equal(host.fake.calls.read, 1)
+  assert.deepEqual(await host.labels(item.rid), { ...before, 'att.title': 'Fix the export', 'att.harness': 'codex' })
+  assert.ok('applied' in await host.writer.post({ intent: start, machine: 'laptop' }))
+})

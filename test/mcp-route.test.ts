@@ -562,3 +562,25 @@ test('items in Inbox need qualified issues on either ingress', async (t) => {
   assert.equal((await host.post({ ...item, rid: 'inbox-bare-mcp' }))?.refused, 'invalid')
   assert.equal((await host.post({ ...item, issue: 'example/project#42', rid: 'inbox-qualified' }))?.applied, true)
 })
+
+test('implicit item lookup uses the verified environment and excludes resolved items', async (t) => {
+  const host = await startHost(t)
+  const capture = { v: 1, kind: 'item', channel: 'work', by: 'desktop-claude', text: 'A saved item.' }
+  const start = { v: 1, kind: 'start', by: 'laptop-codex', thread: 'shared-thread', harness: 'codex' }
+  for (const [rid, peer] of [['item-a', peers.laptop], ['item-b', peers.desktop], ['item-c', peers.laptop]] as const) {
+    assert.equal((await host.post({ ...capture, rid }, peers.desktop))?.applied, true)
+    assert.equal((await host.post({ ...start, rid: 'start-' + rid, root: rid }, peer))?.applied, true)
+  }
+  const list = async (peer: string, thread = 'shared-thread') => {
+    const result = await host.tool('item_list', { thread }, served(peer))
+    return (result.structuredContent?.items as { labels: { rid: string } }[]).map(({ labels }) => labels.rid).sort()
+  }
+  assert.deepEqual(await list(peers.laptop), ['item-a', 'item-c'])
+  assert.deepEqual(await list(peers.desktop), ['item-b'])
+  assert.deepEqual(await list(peers.laptop, 'other-thread'), [])
+  await host.post({ v: 1, kind: 'done', rid: 'done-c', root: 'item-c', by: 'laptop-codex', text: '' })
+  assert.deepEqual(await list(peers.laptop), ['item-a'])
+  const result = await host.tool('item_show', { rid: 'item-a' })
+  assert.deepEqual((result.structuredContent?.item as { attachment: unknown }).attachment,
+    { rid: 'start-item-a', thread: 'shared-thread', env: 'env-laptop', machine: 'laptop', harness: 'codex' })
+})

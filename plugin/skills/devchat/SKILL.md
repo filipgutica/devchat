@@ -18,8 +18,9 @@ devchat work done [<rid>] [--re <id>]                                          #
 devchat item add "<title>" [--body-file <path>] [--repo <owner>/<repo> | --inbox] [--issue <ref>]
 devchat item list [--repo <owner>/<repo> | --inbox | --all] [--status planned|in-progress|blocked|done]
 devchat item show <rid>
-devchat item comment <rid> "<text>" [--pr <url>] [--ask|--blocked] [--re <id>]
-devchat item update <rid> --done [--re <id>]
+devchat item comment [<rid>] "<text>" [--pr <url>] [--ask|--blocked] [--re <id>]
+devchat item update [<rid>] --start
+devchat item update [<rid>] --done [--re <id>]
 ```
 
 Run `devchat` through the launcher in this skill's base directory. It finds a supported Node installation when PATH has no `node`:
@@ -29,7 +30,8 @@ Run `devchat` through the launcher in this skill's base directory. It finds a su
 ```
 
 - Pass `--repo` when the item is about a repo other than the working directory's. Use `--inbox` to file without a repo. `todo add` sends the same planned item for this release.
-- Run `item show <rid>` before working on an existing item. Include its id in each `item comment` or `item update` call.
+- Run `item show <rid>` before working on an existing item. Run `item update <rid> --start` to start it and attach it to your current T3 thread when available. Before attaching, use its rid. After attaching, you can omit the rid from `item comment` and `item update` when exactly one open item matches your T3 thread on this machine.
+- The user's answers from before attachment stay on the board. Read them with `item show <rid>`.
 - `work start` prints the new work item's `rid`, then this repo's replies waiting for you, open work items, and open todos. Act on each waiting reply only when you take that work on.
 - A waiting reply shows the call that answers it: `devchat work note <rid> --re <id> "<text>"`. Use that call exactly, with what you did or your next question. Without `--re`, a note on that item changes nothing, and `work done` sends nothing.
 - `work start` cuts each waiting reply short. Before you answer, read the item's waiting replies whole and in order with `devchat work show <rid>`. The one call names the newest and answers them all, so your note must answer each.
