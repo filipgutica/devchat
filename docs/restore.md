@@ -153,18 +153,14 @@ Use the same configuration and state directories as the client timer for the arc
   done
   printf '%s\n' "$archive"
   find "$archive" -type f -print
+  case "$(uname -s)" in
+    Linux|Darwin) /bin/sh "${plugin_root:?Set plugin_root to the installed plugin directory}/skills/devchat/scripts/devchat.sh" sync ;;
+    *) devchat sync ;;
+  esac
 )
 ```
 
-The archive contains queued writes even when their epoch is unknown, guidance writes, sent and rejected receipts, and the old snapshot.
-
-After the archive command succeeds, sync on Linux or macOS with the same installed launcher.
-
-```sh
-/bin/sh "$plugin_root/skills/devchat/scripts/devchat.sh" sync
-```
-
-On other clients, run the `devchat sync` command from that client's scheduler. Check that sync reports the new epoch. Keep archived files for review and re-enter approved writes through the normal UI or CLI so they get fresh IDs.
+The archive contains queued writes even when their epoch is unknown, guidance writes, sent and rejected receipts, and the old snapshot. Check that sync reports the new epoch. Keep archived files for review and re-enter approved writes through the normal UI or CLI so they get fresh IDs.
 
 List the archived files for each machine. Compare the pre-restore JSON export with the backup's JSON export to find new or changed records since the backup. Check T3 for starts or replies already sent, then get the user's decision on what to re-enter. Resume writers and start the client scheduler after recovery. If the shim needs replacement, move the current entry aside if present and rerun setup as the step that starts the scheduler. For an existing working shim, use the platform command below.
 
