@@ -8,7 +8,7 @@ import {
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
-import { createBoardPort, type BoardPort } from './board-port.ts'
+import { cancelInboxSchedules, createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, foldVersion, isStateLabel, stateChange } from './fold.ts'
 import { guardReason } from './guard.ts'
 import { modelHarness, type LaunchRefusal } from './send-work.ts'
@@ -250,12 +250,6 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return run
   }
 
-  async function cancelInboxSchedules(port: BoardPort) {
-    for (const schedule of await port.listSchedules({ channel: channels.inbox, all: true })) {
-      if (schedule.state === 'pending' && (await port.cancelSchedule(schedule.id)).canceled) inboxSchedulesCanceled += 1
-    }
-  }
-
   /**
    * The text and labels of the canonical post `intent` stands for. A root's routing labels are set
    * here, once; no later post or fold changes them.
@@ -387,6 +381,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   /** Writes the canonical post for one inbox root, or returns the refusal to record there. */
   async function ingest(port: BoardPort, message: MessageView, epoch: string | null): Promise<RefusalReason | null> {
+    // A native Board schedule can finish sending after cancellation and cross the restore cursor.
+    if (message.schedule !== undefined) return 'invalid'
     if (message.re !== null) return 'reply'
     const { canonical, rid } = message.labels
     // MCP already matched this request before Board could rewrite any mentions in its text.
@@ -450,9 +446,10 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   async function runPass() {
     // Board caches its owner token and never rereads it, and a board restart mints a new one (app.ts).
     const port = createBoardPort(openBoard())
-    await cancelInboxSchedules(port)
+    await cancelInboxSchedules(port, () => { inboxSchedulesCanceled += 1 })
 
-    const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
+    const boardLabels = (await findOwn(port, boardMarker.id))?.labels
+    const epoch = boardLabels?.epoch ?? null
     const saved = await readAppState(stateFile)
     // A new epoch means a restored board: every cursor holds an old board's message IDs.
     const fresh = saved === null || saved.epoch !== epoch
@@ -461,7 +458,11 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
     const marker = await findOwn(port, appMarker.id)
       ?? await port.post(appMarker.channel, { id: appMarker.id, text: 'devchat app marker' })
-    await ingestInbox(port, marker, fresh ? '0' : marker.labels.applied ?? '0', epoch)
+    const applied = fresh ? '0' : marker.labels.applied ?? '0'
+    const restoredThrough = boardLabels?.['restored-through']
+    // Keep the floor on later passes too: an empty pass leaves applied at its backed-up value.
+    const after = restoredThrough !== undefined && BigInt(applied) < BigInt(restoredThrough) ? restoredThrough : applied
+    await ingestInbox(port, marker, after, epoch)
 
     // Recovery, and the posts this pass wrote: fold every thread with a post after the fold cursor.
     for (const channel of conversationChannels) {
@@ -491,13 +492,17 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const { rid } = intent
     const id = mcpInboxId(rid)
     const { text, labels } = withDigest<{ text: string; labels: Labels }>({ text: JSON.stringify(intent), labels: {} })
+    const boardLabels = (await findOwn(port, boardMarker.id))?.labels
+    const restoredThrough = boardLabels?.['restored-through']
     const receipt = await findOwn(port, id)
     if (receipt) {
+      // A later applied cursor never decides an inbox receipt from the restored snapshot.
+      if (restoredThrough !== undefined && BigInt(receipt.id) <= BigInt(restoredThrough)) return { rid, refused: 'rid' }
       if (receipt.labels.digest !== labels.digest) return { rid, refused: 'rid' }
       const decided = await decisionOf(port, rid, receipt)
       if (decided) return decided
     } else {
-      const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch
+      const epoch = boardLabels?.epoch
       const verified = epoch !== undefined && receiptMachine !== null
       let replay: MessageView | 'rid' | null = null
       if (intent.kind !== 'ack') {

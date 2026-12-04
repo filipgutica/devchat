@@ -1,4 +1,5 @@
 import type { Board, PostOptions } from '@vercel/board'
+import { channels } from '../shared/layout.ts'
 
 type Post = Pick<PostOptions, 'text' | 'labels'> & { id: string }
 type MessagePageQuery = { after?: string; limit?: number }
@@ -25,3 +26,10 @@ export function createBoardPort(handle: Board) {
 }
 
 export type BoardPort = ReturnType<typeof createBoardPort>
+
+/** Disarm native Board schedules, which would otherwise post straight into the inbox. */
+export async function cancelInboxSchedules(port: BoardPort, onCancel?: () => void) {
+  for (const schedule of await port.listSchedules({ channel: channels.inbox, all: true })) {
+    if (schedule.state === 'pending' && (await port.cancelSchedule(schedule.id)).canceled) onCancel?.()
+  }
+}

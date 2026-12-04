@@ -4,7 +4,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, type DeliveryState } from '../shared/delivery.ts'
+import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, localDate, type DeliveryState } from '../shared/delivery.ts'
 import { boardMarker, boardTextLimit, channels, isStorable, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
@@ -180,10 +180,6 @@ async function writeBridgeState(file: string, state: BridgeState) {
   await writeFile(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 })
   await rename(`${file}.tmp`, file)
 }
-
-/** The host's calendar date, `YYYY-MM-DD`: a record's `date`, and the day of the coordinator thread. */
-export const localDate = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
 /** Each post the envelope quotes is cut here (plan §1, "Envelope"). */
 const quoteLimit = 2_000
@@ -1009,9 +1005,11 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * existing record keeps its `to`. A day the bridge missed gets no summary late, and an earlier
    * day's unsettled tries are dropped: the record stays, and nothing sends it again.
    */
-  async function runSummary(port: BoardPort, state: BridgeState) {
+  async function runSummary(port: BoardPort, state: BridgeState, restoredOn?: string) {
     if (summary === undefined) return
     const date = localDate(now())
+    // The old epoch may already have sent this day's summary after the backup.
+    if (date === restoredOn) return
     const id = `summary@${date}`
     const stale = Object.keys(state.attempts).filter((other) => isSummaryId(other) && other !== id)
     if (stale.length > 0) {
@@ -1199,7 +1197,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    */
   async function run() {
     const port = createBoardPort(openBoard())
-    const epoch = await boardEpoch(port)
+    const boardLabels = (await findOwn(port, boardMarker.id))?.labels
+    const epoch = boardLabels?.epoch ?? null
     runBoundary = await boundaryFor(epoch)
     const state = await loadState(epoch, runBoundary)
     links = undefined
@@ -1211,7 +1210,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       await runAttempts(port, state, blocked)
       await runPending(port, state, blocked)
       await runChannels(port, state, blocked)
-      await runSummary(port, state)
+      await runSummary(port, state, boardLabels?.['restored-on'])
       await runWatches(port, state)
     } catch (error) {
       stopped(error)

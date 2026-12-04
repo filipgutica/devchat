@@ -129,3 +129,6 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  */
 export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'model-unavailable' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed' | 'offline' | 'link-expired' | 'unsent' | 'untargeted'
   | 'busy' | 'answered' | 'ended' | 'no-answer'
+/** The host's calendar date, used for delivery records and the daily coordinator. */
+export const localDate = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
