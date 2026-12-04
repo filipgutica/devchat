@@ -113,7 +113,7 @@ export async function setLabelsUnlessDeleted(port: BoardPort, id: string, change
 async function foldThread(port: BoardPort, rootId: string) {
   const { root, replies } = await readWholeThread(port, rootId)
   const live = replies.filter(({ deleted }) => !deleted)
-  const state = foldState({ root: root.labels, replies: live.map(({ labels }) => labels) })
+  const state = foldState({ channel: root.channel, root: root.labels, replies: live.map(({ labels }) => labels) })
   const change = stateChange(root.labels, state)
   if (change) await setLabelsUnlessDeleted(port, root.id, change)
   if (root.deleted) return state
@@ -136,8 +136,16 @@ export const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
 
 /** The PR number of a pull request URL, for its `pr.<n>` label, or null. */
 const prNumber = (url: string) => /\/pull\/(\d{1,9})\/?$/.exec(new URL(url).pathname)?.[1] ?? null
-const issueRef = /^(?:https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d{1,9}\/?|([^/]+\/[^/]+)#\d{1,9})$/iu
+const issueRef = /^(?:https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d{1,9})\/?|([^/]+\/[^/]+)#(\d{1,9})|#?(\d{1,9}))$/iu
 const pullRef = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d{1,9}\/?$/iu
+
+/** An issue's comparable name, using the filing repo for a bare number. */
+function normalizedIssue(value: string, repo: string | undefined) {
+  const match = issueRef.exec(value)
+  if (!match) return undefined
+  const [, urlRepo, urlNumber, shortRepo, shortNumber, bareNumber] = match
+  return `${(urlRepo ?? shortRepo ?? repo ?? '').toLowerCase()}#${Number(urlNumber ?? shortNumber ?? bareNumber)}`
+}
 
 const hasGuardedField = (intent: Intent) => Object.values(intent).some((value) => typeof value === 'string' && guardReason(value) !== null)
 
@@ -261,7 +269,10 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     }
     if (!('root' in intent)) {
       const { machine } = intent
-      return withDigest({
+      const submittedIssue = intent.kind === 'work' || intent.kind === 'item' ? intent.issue : undefined
+      const issue = intent.kind === 'item' && submittedIssue !== undefined
+        ? normalizedIssue(submittedIssue, intent.repo) ?? submittedIssue : submittedIssue
+      const post = withDigest({
         text: intent.text,
         labels: definedLabels({
           rid: intent.rid,
@@ -269,14 +280,21 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
           repo: intent.repo,
           machine,
           env: machine !== undefined && Object.hasOwn(settings.machines, machine) ? settings.machines[machine] : undefined,
-          thread: verified ? intent.thread : undefined,
+          thread: verified && 'thread' in intent ? intent.thread : undefined,
           harness: intent.harness,
-          issue: intent.kind === 'work' ? intent.issue : undefined,
-          work: intent.kind === 'todo' && intent.work === 1 ? '1' : undefined,
+          issue,
+          work: 'work' in intent && intent.work === 1 ? '1' : undefined,
+          item: intent.kind === 'item' ? '1' : undefined,
           // `mv`: whois verified `machine` (MCP `post`), so it is no client's claim.
           mv: verified ? '1' : undefined,
         }),
       })
+      if (intent.kind === 'item') {
+        const tuple = [intent.kind, intent.by, post.labels.digest, intent.repo?.toLowerCase(),
+          issue, machine, intent.harness, intent.work]
+        post.labels.req = `1:${createHash('sha256').update(JSON.stringify(tuple)).digest('hex')}`
+      }
+      return post
     }
     if (intent.kind === 'queue') {
       return withDigest({ text: 'Queued.', labels: definedLabels({ rid: intent.rid, by: intent.by, kind: intent.kind, dest: intent.dest }) })
@@ -295,6 +313,9 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
   /** Whether `written`, the app's post `app:<rid>`, is the canonical post of this very intent. A rid reused by another intent is not. */
   function isReplay(intent: PostIntent, written: MessageView, post: { text: string; labels: Labels }, target: MessageView | null) {
+    if (intent.kind === 'item' && written.labels.req !== undefined) {
+      return !written.deleted && written.channel === intent.channel && written.re === null && written.labels.req === post.labels.req
+    }
     if (!('root' in intent)) {
       const labels = { ...post.labels }
       // Older receipts can lack the verification labels. Replay an existing binding only when
@@ -313,13 +334,14 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   async function writeRoot(port: BoardPort, intent: Extract<Intent, { channel: string }>, post: { text: string; labels: Labels }) {
+    if (intent.kind === 'todo') return 'update'
     if (intent.kind === 'msg' && intent.by !== 'coordinator') return 'profile'
     if (intent.repo !== undefined && !isAllowlisted(intent.repo, settings.allowlist)) return 'repo'
-    if (intent.kind === 'work' && intent.issue !== undefined && !/^#?\d{1,9}$/.test(intent.issue)) {
+    if ((intent.kind === 'work' || intent.kind === 'item') && intent.issue !== undefined) {
       const match = issueRef.exec(intent.issue)
-      const repo = match?.[1] ?? match?.[2]
-      if (repo === undefined) return 'invalid'
-      if (!isAllowlisted(repo, settings.allowlist)) return 'repo'
+      if (!match) return 'invalid'
+      const repo = match[1] ?? match[3]
+      if (repo !== undefined && !isAllowlisted(repo, settings.allowlist)) return 'repo'
     }
     const root = await writeCanonical(() => port.post(intent.channel, { id: `app:${intent.rid}`, ...post }))
     if (typeof root === 'string') return root === 'taken' ? 'rid' : root
@@ -487,7 +509,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   /** MCP saves and applies new writes in the writer's queue, with provenance on the receipt itself. */
   async function postIntent({ intent: submitted, machine }: { intent: Intent; machine: string | null }): Promise<PostDecision> {
     const port = createBoardPort(openBoard())
-    const receiptMachine = submitted.kind === 'work' || (submitted.kind === 'todo' && submitted.work === undefined) ? machine : null
+    const receiptMachine = submitted.kind === 'work' || ((submitted.kind === 'todo' || submitted.kind === 'item') && submitted.work === undefined) ? machine : null
     const intent = receiptMachine === null ? submitted : { ...submitted, machine: receiptMachine }
     const { rid } = intent
     const id = mcpInboxId(rid)

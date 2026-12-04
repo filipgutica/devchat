@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { isGithubRepo } from './github.ts'
 
+export { groupOf, itemGroups, type ItemGroup } from './items.ts'
+
 export const channels = {
   inbox: 'inbox',
   todos: 'todos',
@@ -20,7 +22,7 @@ export const boardMarker = { id: 'board', channel: channels.sys } as const
 export const appMarker = { id: 'app', channel: channels.inbox } as const
 
 /** The values of `refused` on an `inbox` post the app rejected; docs/layout.md says what each means. */
-export const refusalReasons = ['reply', 'json', 'deferred', 'invalid', 'rid', 'guard', 'repo', 'root', 'profile', 'pr', 'pending', 'ack'] as const
+export const refusalReasons = ['reply', 'json', 'deferred', 'invalid', 'rid', 'guard', 'repo', 'root', 'profile', 'pr', 'pending', 'ack', 'update'] as const
 export type RefusalReason = typeof refusalReasons[number]
 
 export const labelKeys = [
@@ -31,7 +33,7 @@ export const labelKeys = [
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
   'private', 'block', 'react', 'digest', 'nonce', 'undeliverable', 'unconfirmed',
   'plan', 'sources', 'listed', 'edit', 'records', 'harness', 'title', 'via',
-  'mv', 'project', 'model', 'admitted', 'canonical',
+  'mv', 'project', 'model', 'admitted', 'canonical', 'item', 'stage', 'req',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const
@@ -142,6 +144,18 @@ const todoIntent = z.strictObject({
 
 export const intentSchema = z.discriminatedUnion('kind', [
   todoIntent,
+  z.strictObject({
+    ...base,
+    kind: z.literal('item'),
+    channel: z.literal(channels.work),
+    text,
+    repo: provenance.repo,
+    issue: labelValue.optional(),
+    machine: provenance.machine,
+    harness: provenance.harness,
+    work: z.literal(1).optional(),
+  }).refine((item) => item.work === undefined || (item.repo === undefined && item.issue === undefined && item.machine === undefined && item.harness === undefined),
+    'A work-lane item has no repo, issue, machine, or harness'),
   z.strictObject({
     ...base,
     ...provenance,

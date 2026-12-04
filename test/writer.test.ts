@@ -1,3 +1,5 @@
+import { seedLegacyTodo } from '../src/testing/legacy-todo.ts'
+import { groupOf } from '../src/shared/items.ts'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
@@ -110,7 +112,7 @@ const work = (rid: string, extra: object = {}) => ({ ...base, rid, kind: 'work',
 
 /** The intent an agent sends for a fixture post: the fixture is the canonical post it yields. */
 function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): Intent {
-  const { rid, by, re, kind, block, repo, dest } = labels
+  const { rid, by, re, kind, block, repo, dest, item } = labels
   assert.ok(rid && by)
   const pr = Object.entries(labels).find(([key]) => key.startsWith('pr.'))?.[1]
   const reply = { v: 1 as const, rid, by, root, ...(re ? { re } : {}) }
@@ -119,7 +121,7 @@ function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: 
     case 'summary':
       if (channel === 'msg') return { v: 1, rid, by, kind: 'msg', channel, text, ...(repo ? { repo } : {}), ...(kind ? { summary: 1 } : {}) }
       return channel === 'work'
-        ? { v: 1, rid, by, kind: 'work', channel, text, ...(repo ? { repo } : {}) }
+        ? { v: 1, rid, by, kind: item === '1' ? 'item' : 'work', channel, text, ...(repo ? { repo } : {}) }
         : { v: 1, rid, by, kind: 'todo', channel, text, ...(repo ? { repo } : {}) }
     case 'queue': return { v: 1, rid, by, root, kind, text: '', ...(dest ? { dest } : {}) }
     case 'note': return { ...reply, kind, text, ...(pr ? { pr } : {}) }
@@ -146,14 +148,19 @@ for (const { name, channel, steps } of foldFixture) {
     const writer = host.writer()
     const rootRid = steps[0]?.post.labels.rid
     assert.ok(rootRid)
-    for (const [index, { post, rootLabels }] of steps.entries()) {
+    for (const [index, { post, rootLabels, group }] of steps.entries()) {
       if (post.labels.by === 'user') {
         const result = await writer.writeUser(userWriteFor(channel, post, rootRid))
         assert.ok(!('refused' in result), `step ${index + 1} refused: ${JSON.stringify(result)}`)
-      } else await host.submit(intentFor(channel, post, rootRid))
+      } else {
+        const intent = intentFor(channel, post, rootRid)
+        if (intent.kind === 'todo') await seedLegacyTodo({ board: host.owner, todo: intent })
+        else await host.submit(intent)
+      }
       await writer.pass()
       assert.deepEqual(await host.rootLabels(rootRid), rootLabels, `after step ${index + 1} (${post.labels.kind ?? 'root'}`
         + ` by ${post.labels.by}${post.labels.block ? ', block' : ''}${post.labels.re ? `, re=${post.labels.re}` : ''}): ${post.text}`)
+      if (group) assert.equal(groupOf(await host.rootLabels(rootRid)), group)
       // Every post is stored as the fixture has it, also one the pending guard keeps from changing the root.
       const stored = (await host.canonical(post.labels.rid ?? ''))?.labels ?? {}
       assert.deepEqual(index === 0 ? Object.fromEntries(Object.entries(stored).filter(([key]) => !isStateLabel(key))) : stored, post.labels)
@@ -233,11 +240,11 @@ test('Ingest: an agent resolve without re is refused while a reply is pending, a
   assert.equal(await host.canonical('done-1'), null)
   assert.equal(await host.canonical('drop-1'), null)
   assert.deepEqual(await host.rootLabels('work-1'),
-    { rid: 'work-1', by: base.by, repo: 'example/project', status: 'blocked', ask: 'answered', turn: 'answer-1' })
+    { rid: 'work-1', by: base.by, repo: 'example/project', stage: 'started', status: 'blocked', ask: 'answered', turn: 'answer-1' })
 
   await host.submit({ ...base, rid: 'done-2', kind: 'done', root: 'work-1', text: '', re: 'answer-1' })
   await writer.pass()
-  assert.deepEqual(await host.rootLabels('work-1'), { rid: 'work-1', by: base.by, repo: 'example/project', status: 'done' })
+  assert.deepEqual(await host.rootLabels('work-1'), { rid: 'work-1', by: base.by, repo: 'example/project', stage: 'started', status: 'done' })
 })
 
 test('Ingest checks all submitted strings before promoting a direct inbox intent', async (t) => {
@@ -341,9 +348,9 @@ test('Ingest reads inbox in log order across pages, and applied names the last i
   const host = await startHost(t)
   const writer = host.writer()
   await writer.pass()
-  // A root and its replies in one batch, after more than one page of todos.
+  // A root and its replies in one batch, after more than one page of messages.
   for (let index = 0; index < 55; index += 1) {
-    await host.submit({ ...base, rid: `todo-${index}`, kind: 'todo', channel: 'todos', text: `Todo ${index}.` })
+    await host.submit({ ...base, rid: `filler-${index}`, kind: 'msg', channel: 'msg', by: 'coordinator', text: `Filler ${index}.` })
   }
   await host.submit(work('work-1'))
   await host.submit({ ...base, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Proceed?', block: 1 })
@@ -351,9 +358,9 @@ test('Ingest reads inbox in log order across pages, and applied names the last i
   await writer.pass()
 
   assert.deepEqual((await host.messages('inbox')).filter(({ labels }) => labels.refused), [])
-  assert.equal((await host.messages('todos')).length, 55)
+  assert.equal((await host.messages('msg')).length, 55)
   assert.deepEqual(await host.rootLabels('work-1'),
-    { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open', 'pr.7': 'https://github.com/example/project/pull/7' })
+    { rid: 'work-1', by: base.by, repo: 'example/project', stage: 'started', status: 'open', 'pr.7': 'https://github.com/example/project/pull/7' })
   assert.equal(await host.applied(), last)
 })
 
@@ -391,7 +398,7 @@ test('Ingest: a resolve applied before a crash, with a user reply written before
   assert.equal(inbox.find(({ id }) => id === resolve)?.labels.refused, undefined)
   assert.equal(await host.applied(), resolve)
   assert.deepEqual(await host.rootLabels('work-1'),
-    { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open', ask: 'answered', turn: 'answer-2' })
+    { rid: 'work-1', by: base.by, repo: 'example/project', stage: 'started', status: 'open', ask: 'answered', turn: 'answer-2' })
 })
 
 test('Ingest: an intent whose text has an @handle replays after a crash, though Board stored the mention resolved; another text with its rid is refused', async (t) => {
@@ -399,19 +406,19 @@ test('Ingest: an intent whose text has an @handle replays after a crash, though 
   // The tailnet login's first post makes it a Board actor with the handle `user`, after Board read
   // that post's text: the intent keeps `@user`, and the canonical post stores the resolved mention.
   const text = 'Review with @user.'
-  const todo = await host.submit({ ...base, rid: 'todo-1', kind: 'todo', channel: 'todos', text })
+  const todo = await host.submit({ ...base, rid: 'todo-1', kind: 'item', channel: 'work', text })
   await assert.rejects(host.writer(({ method, id }) => method === 'post' && id === 'app:todo-1').pass(), /crash/)
   const stored = await host.owner.posted('app:todo-1')
   assert.notEqual(stored.text, text, 'Board resolved the mention')
   assert.equal(stored.labels.digest, sha256(text))
 
-  const other = await host.submit({ ...base, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Review with @user later.' }, 'todo-1-again')
+  const other = await host.submit({ ...base, rid: 'todo-1', kind: 'item', channel: 'work', text: 'Review with @user later.' }, 'todo-1-again')
   await host.writer().pass()
   const inbox = await host.messages('inbox')
   assert.deepEqual([todo, other].map((id) => inbox.find((message) => message.id === id)?.labels.refused ?? null), [null, 'rid'])
   assert.equal(await host.applied(), other)
   assert.equal((await host.rootLabels('todo-1')).status, 'open')
-  assert.equal((await host.messages('todos')).length, 1)
+  assert.equal((await host.messages('work')).length, 1)
 })
 
 test('Ingest: a canonical post without digest never matches, so its intent is refused as rid (devchat#6)', async (t) => {
@@ -523,7 +530,7 @@ test('Ingest: a reused rid on a reply to another root, or with other text, is re
 
 test('Ingest: a reused rid on a root in another channel, or on a deleted canonical post, is refused as rid', async (t) => {
   const host = await startHost(t)
-  await host.submit({ ...base, rid: 'item-1', kind: 'todo', channel: 'todos', text: 'Same text.' })
+  await seedLegacyTodo({ board: host.owner, todo: { ...base, rid: 'item-1', kind: 'todo', channel: 'todos', text: 'Same text.' } })
   await host.writer().pass()
   const asWork = await host.submit({ ...base, rid: 'item-1', kind: 'work', channel: 'work', text: 'Same text.' }, 'item-1-work')
   await host.submit(work('work-1'))
@@ -548,12 +555,12 @@ test('Ingest: a root deleted on the board stalls nothing: its fold is skipped, a
   await assert.rejects(host.writer(({ method, id }) => method === 'reply' && id === 'app:note-1').pass(), /crash/)
   await host.owner.delete((await host.owner.posted('app:work-1')).id)
   const late = await host.submit({ ...base, rid: 'note-2', kind: 'note', root: 'work-1', text: 'Too late.' })
-  const last = await host.submit({ ...base, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Still lands.' })
+  const last = await host.submit({ ...base, rid: 'todo-1', kind: 'msg', channel: 'msg', by: 'coordinator', text: 'Still lands.' })
   await host.writer().pass()
 
   assert.equal((await host.messages('inbox')).find(({ id }) => id === late)?.labels.refused, 'root')
   assert.equal(await host.canonical('note-2'), null)
-  assert.deepEqual(await host.rootLabels('todo-1'), { rid: 'todo-1', by: base.by, status: 'open' })
+  assert.deepEqual(await host.rootLabels('todo-1'), { rid: 'todo-1', by: 'coordinator', status: 'open' })
   assert.equal(await host.applied(), last)
 })
 
@@ -592,8 +599,8 @@ async function assertAppliedCoversOnlyFolded(host: Awaited<ReturnType<typeof sta
     assert.ok(written, `applied covers an undecided intent: ${message.text}`)
     const { message: root, replies } = await host.owner.thread(written.re ?? written.id)
     const state = Object.fromEntries(Object.entries(root.labels).filter(([key]) => isStateLabel(key)))
-    const folds = replies.map((_, index) => foldState({ root: root.labels, replies: replies.slice(0, index + 1).map(({ labels }) => labels) }))
-    const covers = [foldState({ root: root.labels, replies: [] }), ...folds].slice(replies.findIndex(({ id }) => id === written.id) + 1)
+    const folds = replies.map((_, index) => foldState({ channel: root.channel, root: root.labels, replies: replies.slice(0, index + 1).map(({ labels }) => labels) }))
+    const covers = [foldState({ channel: root.channel, root: root.labels, replies: [] }), ...folds].slice(replies.findIndex(({ id }) => id === written.id) + 1)
     assert.ok(covers.some((fold) => isDeepStrictEqual(fold, state)), `root labels lag behind applied: ${message.text}`)
   }
 }
@@ -617,7 +624,7 @@ async function crashWorkload(host: Awaited<ReturnType<typeof startHost>>) {
   const note = { ...base, rid: 'note-1', kind: 'note', root: 'work-1', text: 'A late note.' }
   for (const intent of [
     note,
-    { ...base, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Check the queue.', machine: 'desktop' },
+    { ...base, rid: 'todo-1', kind: 'item', channel: 'work', text: 'Check the queue.', machine: 'desktop' },
     { ...base, rid: 'drop-1', kind: 'drop', root: 'todo-1', text: '' },
     { ...base, rid: 'note-2', kind: 'note', root: 'work-1', text: 'Done with that.', re: 'answer-1', pr: 'https://github.com/example/project/pull/2' },
     work('work-x', { repo: 'other/project' }),
@@ -672,11 +679,11 @@ test('State writer: a crash after any post, and a replay from an older cursor, l
 test('Routing labels are set once at root creation: env from the machine map, unset for an unmapped machine; no reply changes them', async (t) => {
   const host = await startHost(t, { machines: { laptop: 'env-1' } })
   await host.writer().post({ intent: intentSchema.parse(work('work-1', { thread: 'thread-1', issue: 'example/project#1' })), machine: 'laptop' })
-  await host.submit({ ...base, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Check.', machine: 'desktop', repo: 'EXAMPLE/other' })
-  await host.submit({ ...base, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Proto.', machine: 'constructor' })
+  await seedLegacyTodo({ board: host.owner, todo: { ...base, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Check.', machine: 'desktop', repo: 'EXAMPLE/other' } })
+  await seedLegacyTodo({ board: host.owner, todo: { ...base, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Proto.', machine: 'constructor' } })
   await host.writer().pass()
   const routing = { rid: 'work-1', by: base.by, repo: 'example/project', machine: 'laptop', env: 'env-1', thread: 'thread-1', issue: 'example/project#1', mv: '1' }
-  assert.deepEqual(await host.rootLabels('work-1'), { ...routing, status: 'open' })
+  assert.deepEqual(await host.rootLabels('work-1'), { ...routing, stage: 'started', status: 'open' })
   assert.deepEqual(await host.rootLabels('todo-1'), { rid: 'todo-1', by: base.by, repo: 'EXAMPLE/other', machine: 'desktop', status: 'open' })
   assert.deepEqual(await host.rootLabels('todo-2'), { rid: 'todo-2', by: base.by, machine: 'constructor', status: 'open' })
 
@@ -723,7 +730,7 @@ test('After a changed epoch the app drops its cursors: it ingests inbox from its
 
   await host.owner.label((await host.owner.posted(boardMarker.id)).id, { set: { epoch: '2' } })
   await host.writer().pass()
-  assert.deepEqual(await host.rootLabels('work-1'), { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open' })
+  assert.deepEqual(await host.rootLabels('work-1'), { rid: 'work-1', by: base.by, repo: 'example/project', stage: 'started', status: 'open' })
   assert.equal(JSON.parse(await readFile(host.stateFile, 'utf8')).epoch, '2')
 })
 
@@ -734,7 +741,7 @@ test('After a new fold version the app folds every thread again once: PR links a
   await host.submit({ ...base, rid: 'note-1', kind: 'note', root: 'work-1', text: 'First PR.', pr: first })
   await host.submit({ ...base, rid: 'note-2', kind: 'note', root: 'work-1', text: 'Second PR.', pr: second })
   await host.writer().pass()
-  const folded = { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open', 'pr.12': first, 'pr.12.2': second }
+  const folded = { rid: 'work-1', by: base.by, repo: 'example/project', stage: 'started', status: 'open', 'pr.12': first, 'pr.12.2': second }
   assert.deepEqual(await host.rootLabels('work-1'), folded)
 
   // The root and app state as release 1 left them: one link per PR number, the last, and no `fold`.
@@ -765,7 +772,7 @@ test('Pending inbox schedules are canceled before each pass and counted in /devc
   const response = await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/devchat.json`)
   const info: unknown = await response.json()
   assert.deepEqual(info, {
-    app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, inboxSchedulesCanceled: 1, contract: 4, t3: { state: 'off' }, push: { enabled: false },
+    app: 'devchat', version: '1.2.3', board: { reachable: true }, epoch: 1, inboxSchedulesCanceled: 1, contract: 5, t3: { state: 'off' }, push: { enabled: false },
   })
   // devchat-host verify's strict schema: any field outside it fails the host check.
   assert.deepEqual(appInfo.parse(info), info)
@@ -783,6 +790,7 @@ const intentsFixture = z.object({
     rootLabels: z.record(z.string(), z.string()).optional(),
     record: z.object({ id: z.string(), labels: z.record(z.string(), z.string()) }).optional(),
     refused: z.enum(refusalReasons).optional(),
+    legacy: z.boolean().optional(),
   })),
 }).parse(JSON.parse(readFileSync(new URL('../fixtures/intents.json', import.meta.url), 'utf8')))
 
@@ -794,7 +802,7 @@ async function seed(handle: Board, posts: readonly z.infer<typeof post>[]) {
   }
 }
 
-for (const { name, intent, post: expected, rootLabels, record, refused } of intentsFixture.cases) {
+for (const { name, intent, post: expected, rootLabels, record, refused, legacy } of intentsFixture.cases) {
   test(`intents.json: ${name}`, async (t) => {
     const memory = createMemoryBoard()
     t.after(memory.close)
@@ -803,6 +811,11 @@ for (const { name, intent, post: expected, rootLabels, record, refused } of inte
     t.after(() => rm(dir, { recursive: true, force: true }))
     const writer = createStateWriter({ settings: { allowlist: intentsFixture.allowlist, machines: {} }, stateFile: join(dir, 'state.json'), openBoard: () => handle })
     await seed(handle, intentsFixture.board)
+    if (legacy) {
+      const todo = intentSchema.parse(intent)
+      assert.equal(todo.kind, 'todo')
+      await seedLegacyTodo({ board: handle, todo })
+    }
     await writer.pass()
     const rid = String(intent.rid)
     const submitted = await handle.post('inbox', { id: rid, text: JSON.stringify(intent) })
@@ -879,7 +892,7 @@ test('A 👍 on an open ask writes one accepted reaction with the fixed text and
   const host = await askedHost(t)
   const tap = { kind: 'react', rid: ui(1), root: 'work-1', re: 'ask-1', react: 'up' } as const
   const first = await host.writer().writeUser(tap)
-  assert.deepEqual(first, { rid: ui(1), state: { status: 'open', ask: 'answered', turn: ui(1) }, replayed: false })
+  assert.deepEqual(first, { rid: ui(1), state: { status: 'open', stage: 'started', ask: 'answered', turn: ui(1) }, replayed: false })
   const accepted = { text: approve, labels: { rid: ui(1), by: 'user', kind: 'answer', react: 'up', re: 'ask-1' } }
   assert.deepEqual(await host.canonical(ui(1)).then((post) => post && { text: post.text, labels: post.labels }), accepted)
   assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
@@ -905,7 +918,7 @@ test('A 👍 after a replaced ask and a 👍 on another message write kind=react
   const host = await askedHost(t)
   await host.submit({ ...base, rid: 'ask-2', kind: 'ask', root: 'work-1', text: 'Or wait for review?' })
   await host.writer().pass()
-  const asked = { rid: 'work-1', by: base.by, repo: 'example/project', status: 'open', ask: 'open', turn: 'ask-2' }
+  const asked = { rid: 'work-1', by: base.by, repo: 'example/project', stage: 'started', status: 'open', ask: 'open', turn: 'ask-2' }
   assert.deepEqual(await host.rootLabels('work-1'), asked)
 
   for (const [n, re, text] of [[3, 'ask-1', approve], [4, 'note-1', '👍'], [5, 'work-1', '👍']] as const) {

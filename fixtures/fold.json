@@ -5,39 +5,39 @@
     "steps": [
       {
         "post": { "text": "Review the handoff.", "labels": { "rid": "work-1", "by": "agent", "repo": "example/project" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "stage": "started" }
       },
       {
         "post": { "text": "The draft is ready.", "labels": { "rid": "note-1", "by": "agent", "kind": "note", "pr.1": "https://github.com/example/project/pull/1" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "stage": "started" }
       },
       {
         "post": { "text": "Can we proceed?", "labels": { "rid": "ask-1", "by": "agent", "kind": "ask", "block": "1" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "blocked", "pr.1": "https://github.com/example/project/pull/1", "ask": "open", "turn": "ask-1" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "blocked", "pr.1": "https://github.com/example/project/pull/1", "ask": "open", "turn": "ask-1", "stage": "started" }
       },
       {
         "post": { "text": "Which draft should we use?", "labels": { "rid": "ask-2", "by": "agent", "kind": "ask" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "open", "turn": "ask-2" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "open", "turn": "ask-2", "stage": "started" }
       },
       {
         "post": { "text": "Use the latest draft.", "labels": { "rid": "answer-1", "by": "user", "kind": "answer", "re": "ask-2" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-1" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-1", "stage": "started" }
       },
       {
         "post": { "text": "A delayed update.", "labels": { "rid": "note-2", "by": "agent", "kind": "note" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-1" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-1", "stage": "started" }
       },
       {
         "post": { "text": "Resolved.", "labels": { "rid": "done-1", "by": "agent", "kind": "done", "re": "answer-1" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "done", "pr.1": "https://github.com/example/project/pull/1" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "done", "pr.1": "https://github.com/example/project/pull/1", "stage": "started" }
       },
       {
         "post": { "text": "Please revisit the draft.", "labels": { "rid": "answer-2", "by": "user", "kind": "answer" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-2" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-2", "stage": "started" }
       },
       {
         "post": { "text": "Picked up the request.", "labels": { "rid": "note-3", "by": "agent", "kind": "note", "re": "answer-2" } },
-        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1" }
+        "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "stage": "started" }
       }
     ]
   },
@@ -61,31 +61,31 @@
     "steps": [
       {
         "post": { "text": "Ship the import.", "labels": { "rid": "work-2", "by": "agent", "repo": "example/project" } },
-        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open" }
+        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "stage": "started" }
       },
       {
         "post": { "text": "Which format?", "labels": { "rid": "ask-3", "by": "agent", "kind": "ask" } },
-        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "open", "turn": "ask-3" }
+        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "open", "turn": "ask-3", "stage": "started" }
       },
       {
         "post": { "text": "Use CSV.", "labels": { "rid": "answer-3", "by": "user", "kind": "answer", "re": "ask-3" } },
-        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "answered", "turn": "answer-3" }
+        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "answered", "turn": "answer-3", "stage": "started" }
       },
       {
         "post": { "text": "A question from before the answer.", "labels": { "rid": "ask-4", "by": "agent", "kind": "ask", "block": "1" } },
-        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "answered", "turn": "answer-3" }
+        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "answered", "turn": "answer-3", "stage": "started" }
       },
       {
         "post": { "text": "CSV with headers?", "labels": { "rid": "ask-5", "by": "agent", "kind": "ask", "block": "1", "re": "answer-3" } },
-        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-5" }
+        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-5", "stage": "started" }
       },
       {
         "post": { "text": "Resolved.", "labels": { "rid": "done-2", "by": "agent", "kind": "done" } },
-        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "done" }
+        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "done", "stage": "started" }
       },
       {
         "post": { "text": "Found one more file.", "labels": { "rid": "note-4", "by": "agent", "kind": "note" } },
-        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open" }
+        "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "stage": "started" }
       }
     ]
   },
@@ -143,27 +143,27 @@
     "steps": [
       {
         "post": { "text": "Ship the export.", "labels": { "rid": "work-3", "by": "agent", "repo": "example/project" } },
-        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "open" }
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "open", "stage": "started" }
       },
       {
         "post": { "text": "The export is ready.", "labels": { "rid": "note-9", "by": "agent", "kind": "note" } },
-        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "open" }
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "open", "stage": "started" }
       },
       {
         "post": { "text": "Release it?", "labels": { "rid": "ask-6", "by": "agent", "kind": "ask", "block": "1" } },
-        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-6" }
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-6", "stage": "started" }
       },
       {
         "post": { "text": "👍", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000004", "by": "user", "kind": "react", "react": "up", "re": "note-9" } },
-        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-6" }
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-6", "stage": "started" }
       },
       {
         "post": { "text": "The user reacted 👍: yes, do your recommendation", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000005", "by": "user", "kind": "answer", "react": "up", "re": "ask-6" } },
-        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005" }
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005", "stage": "started" }
       },
       {
         "post": { "text": "The user reacted 👍: yes, do your recommendation", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000006", "by": "user", "kind": "react", "react": "up", "re": "ask-6" } },
-        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005" }
+        "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005", "stage": "started" }
       }
     ]
   },
@@ -209,23 +209,191 @@
     "steps": [
       {
         "post": { "text": "Ship it across repos.", "labels": { "rid": "work-4", "by": "agent", "repo": "example/project" } },
-        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open" }
+        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "stage": "started" }
       },
       {
         "post": { "text": "Opened the first PR.", "labels": { "rid": "note-10", "by": "agent", "kind": "note", "pr.7": "https://github.com/example/project/pull/7" } },
-        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7" }
+        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "stage": "started" }
       },
       {
         "post": { "text": "Opened the second PR.", "labels": { "rid": "note-11", "by": "agent", "kind": "note", "pr.7": "https://github.com/example/other/pull/7" } },
-        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7" }
+        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7", "stage": "started" }
       },
       {
         "post": { "text": "The second PR again.", "labels": { "rid": "note-12", "by": "agent", "kind": "note", "pr.7": "https://github.com/example/other/pull/7" } },
-        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7" }
+        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7", "stage": "started" }
       },
       {
         "post": { "text": "Opened the third PR.", "labels": { "rid": "note-13", "by": "agent", "kind": "note", "pr.7": "https://github.com/example/third/pull/7" } },
-        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7", "pr.7.3": "https://github.com/example/third/pull/7" }
+        "rootLabels": { "rid": "work-4", "by": "agent", "repo": "example/project", "status": "open", "pr.7": "https://github.com/example/project/pull/7", "pr.7.2": "https://github.com/example/other/pull/7", "pr.7.3": "https://github.com/example/third/pull/7", "stage": "started" }
+      }
+    ]
+  },
+  {
+    "name": "planned work: blocking question, pending guard, resolution, and PR note",
+    "channel": "work",
+    "steps": [
+      {
+        "post": {"text": "Review the backup.", "labels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "open", "stage": "planned"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Can we proceed?", "labels": {"rid": "blocked-ask", "by": "agent", "kind": "ask", "block": "1"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "planned", "ask": "open", "turn": "blocked-ask"},
+        "group": "blocked"
+      },
+      {
+        "post": {"text": "Proceed.", "labels": {"rid": "user-answer", "by": "user", "kind": "answer", "re": "blocked-ask"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "planned", "ask": "answered", "turn": "user-answer"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "An earlier PR.", "labels": {"rid": "ignored-pr", "by": "agent", "kind": "note", "pr.18": "https://github.com/example/project/pull/18"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "planned", "ask": "answered", "turn": "user-answer"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Another question?", "labels": {"rid": "ask-after-answer", "by": "agent", "kind": "ask", "re": "user-answer"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "open", "stage": "planned", "ask": "open", "turn": "ask-after-answer"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Pause?", "labels": {"rid": "new-block", "by": "agent", "kind": "ask", "block": "1"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "planned", "ask": "open", "turn": "new-block"},
+        "group": "blocked"
+      },
+      {
+        "post": {"text": "Going ahead.", "labels": {"rid": "plain-after-block", "by": "agent", "kind": "note"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "open", "stage": "planned"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Resolved.", "labels": {"rid": "resolved-item", "by": "agent", "kind": "done"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "done", "stage": "planned"},
+        "group": "done"
+      },
+      {
+        "post": {"text": "PR up.", "labels": {"rid": "pr-after-done", "by": "agent", "kind": "note", "pr.18": "https://github.com/example/project/pull/18"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "done", "stage": "planned", "pr.18": "https://github.com/example/project/pull/18"},
+        "group": "done"
+      },
+      {
+        "post": {"text": "Found another case.", "labels": {"rid": "plain-after-done", "by": "agent", "kind": "note"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "open", "stage": "planned", "pr.18": "https://github.com/example/project/pull/18"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Dropped.", "labels": {"rid": "dropped-item", "by": "agent", "kind": "drop"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "dropped", "stage": "planned", "pr.18": "https://github.com/example/project/pull/18"},
+        "group": "done"
+      },
+      {
+        "post": {"text": "Related PR.", "labels": {"rid": "pr-after-drop", "by": "agent", "kind": "note", "pr.19": "https://github.com/example/project/pull/19"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "dropped", "stage": "planned", "pr.18": "https://github.com/example/project/pull/18", "pr.19": "https://github.com/example/project/pull/19"},
+        "group": "done"
+      }
+    ]
+  },
+  {
+    "name": "started work: blocking question, pending guard, resolution, and PR note",
+    "channel": "work",
+    "steps": [
+      {
+        "post": {"text": "Review the backup.", "labels": {"rid": "legacy-work", "by": "agent", "repo": "example/project"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "open", "stage": "started"},
+        "group": "in-progress"
+      },
+      {
+        "post": {"text": "Can we proceed?", "labels": {"rid": "blocked-ask", "by": "agent", "kind": "ask", "block": "1"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "blocked", "stage": "started", "ask": "open", "turn": "blocked-ask"},
+        "group": "blocked"
+      },
+      {
+        "post": {"text": "Proceed.", "labels": {"rid": "user-answer", "by": "user", "kind": "answer", "re": "blocked-ask"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "blocked", "stage": "started", "ask": "answered", "turn": "user-answer"},
+        "group": "in-progress"
+      },
+      {
+        "post": {"text": "An earlier PR.", "labels": {"rid": "ignored-pr", "by": "agent", "kind": "note", "pr.18": "https://github.com/example/project/pull/18"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "blocked", "stage": "started", "ask": "answered", "turn": "user-answer"},
+        "group": "in-progress"
+      },
+      {
+        "post": {"text": "Another question?", "labels": {"rid": "ask-after-answer", "by": "agent", "kind": "ask", "re": "user-answer"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "open", "stage": "started", "ask": "open", "turn": "ask-after-answer"},
+        "group": "in-progress"
+      },
+      {
+        "post": {"text": "Pause?", "labels": {"rid": "new-block", "by": "agent", "kind": "ask", "block": "1"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "blocked", "stage": "started", "ask": "open", "turn": "new-block"},
+        "group": "blocked"
+      },
+      {
+        "post": {"text": "Going ahead.", "labels": {"rid": "plain-after-block", "by": "agent", "kind": "note"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "open", "stage": "started"},
+        "group": "in-progress"
+      },
+      {
+        "post": {"text": "Resolved.", "labels": {"rid": "resolved-item", "by": "agent", "kind": "done"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "done", "stage": "started"},
+        "group": "done"
+      },
+      {
+        "post": {"text": "PR up.", "labels": {"rid": "pr-after-done", "by": "agent", "kind": "note", "pr.18": "https://github.com/example/project/pull/18"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "done", "stage": "started", "pr.18": "https://github.com/example/project/pull/18"},
+        "group": "done"
+      },
+      {
+        "post": {"text": "Found another case.", "labels": {"rid": "plain-after-done", "by": "agent", "kind": "note"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "open", "stage": "started", "pr.18": "https://github.com/example/project/pull/18"},
+        "group": "in-progress"
+      },
+      {
+        "post": {"text": "Dropped.", "labels": {"rid": "dropped-item", "by": "agent", "kind": "drop"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "dropped", "stage": "started", "pr.18": "https://github.com/example/project/pull/18"},
+        "group": "done"
+      },
+      {
+        "post": {"text": "Related PR.", "labels": {"rid": "pr-after-drop", "by": "agent", "kind": "note", "pr.19": "https://github.com/example/project/pull/19"}},
+        "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "dropped", "stage": "started", "pr.18": "https://github.com/example/project/pull/18", "pr.19": "https://github.com/example/project/pull/19"},
+        "group": "done"
+      }
+    ]
+  },
+  {
+    "name": "PR note reopens a resolved todos root",
+    "channel": "todos",
+    "steps": [
+      {
+        "post": {"text": "Review the backup.", "labels": {"rid": "previous-root", "by": "agent"}},
+        "rootLabels": {"rid": "previous-root", "by": "agent", "status": "open"}
+      },
+      {
+        "post": {"text": "Resolved.", "labels": {"rid": "resolved-item", "by": "agent", "kind": "done"}},
+        "rootLabels": {"rid": "previous-root", "by": "agent", "status": "done"}
+      },
+      {
+        "post": {"text": "PR up.", "labels": {"rid": "pr-after-done", "by": "agent", "kind": "note", "pr.18": "https://github.com/example/project/pull/18"}},
+        "rootLabels": {"rid": "previous-root", "by": "agent", "status": "open", "pr.18": "https://github.com/example/project/pull/18"}
+      }
+    ]
+  },
+  {
+    "name": "PR note reopens a resolved msg root",
+    "channel": "msg",
+    "steps": [
+      {
+        "post": {"text": "Review the backup.", "labels": {"rid": "previous-root", "by": "coordinator"}},
+        "rootLabels": {"rid": "previous-root", "by": "coordinator", "status": "open"}
+      },
+      {
+        "post": {"text": "Resolved.", "labels": {"rid": "resolved-item", "by": "coordinator", "kind": "done"}},
+        "rootLabels": {"rid": "previous-root", "by": "coordinator", "status": "done"}
+      },
+      {
+        "post": {"text": "PR up.", "labels": {"rid": "pr-after-done", "by": "coordinator", "kind": "note", "pr.18": "https://github.com/example/project/pull/18"}},
+        "rootLabels": {"rid": "previous-root", "by": "coordinator", "status": "open", "pr.18": "https://github.com/example/project/pull/18"}
       }
     ]
   }

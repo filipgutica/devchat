@@ -15,6 +15,7 @@ import { T3Error, type T3Link } from '../src/server/t3-port.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { createPush, type PushSend } from '../src/server/push.ts'
 import { createStateWriter } from '../src/server/writer.ts'
+import { seedLegacyTodo } from '../src/testing/legacy-todo.ts'
 import type { Intent } from '../src/shared/layout.ts'
 import { createT3Fake, startBoardServer } from '../src/testing/index.ts'
 
@@ -84,7 +85,7 @@ export async function startUiHost({
   const stateDir = await mkdtemp(join(directory, 'app-'))
   // The seed's machines, so a root from any gets `env`, and with `t3` its thread's title and its answers' delivery.
   // `studio` is the host itself, whose T3 has no project devchat may show (P10).
-  const machines = { desktop: 'env-desktop', laptop: 'env-laptop', server: 'env-server', studio: 'env-host' }
+  const machines: Record<string, string> = { desktop: 'env-desktop', laptop: 'env-laptop', server: 'env-server', studio: 'env-host' }
   const writer = createStateWriter({ settings: { allowlist, machines }, stateFile: join(stateDir, 'app-state.json') })
   // The coordinator: one T3 thread a day, as S2.2 will start it with the brief.
   const fake = createT3Fake()
@@ -276,7 +277,7 @@ export async function startUiHost({
   }
 
   /** Seeds a root through the writer as if MCP already verified its machine. */
-  async function submitVerified(intent: Extract<Intent, { kind: 'todo' | 'work' }> & { machine: string }) {
+  async function submitVerified(intent: Extract<Intent, { kind: 'item' | 'work' }> & { machine: string }) {
     const decision = await writer.post({ intent, machine: intent.machine })
     if ('refused' in decision) throw new Error(`the seed's verified write was refused: ${decision.refused}`)
   }
@@ -386,6 +387,10 @@ export async function startUiHost({
     /** Posts an agent's intent in `inbox`, as the tailnet login; a pass applies it. */
     submit,
     submitVerified,
+    seedLegacyTodo: (todo: Extract<Intent, { kind: 'todo' }>) => {
+      const env = todo.machine !== undefined && Object.hasOwn(machines, todo.machine) ? machines[todo.machine] : undefined
+      return seedLegacyTodo({ board: board(), todo, ...(env ? { env, verified: todo.thread !== undefined } : {}) })
+    },
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
      * todos in #global and a project channel, among them the user's own, a long one, a resolved todo, every
@@ -497,6 +502,9 @@ export async function startUiHost({
           machine: 'laptop', harness: 't3', thread: 'a3f81c0e-2d7b-4c95-8e61-0b4f7a2d9c53' },
         { ...agent, rid: 'seed-work-5', kind: 'work', channel: 'work', text: 'Add a local seed for browser checks', repo: 'example/devchat' },
         { ...agent, rid: 'seed-done-5', kind: 'done', root: 'seed-work-5', text: '' },
+        { ...agent, rid: 'seed-pr-after-done', kind: 'note', root: 'seed-work-5', text: 'The seed change is up.', pr: 'https://github.com/example/devchat/pull/18' },
+        { ...agent, rid: 'seed-item-1', kind: 'item', channel: 'work', text: 'Plan the snapshot cleanup', repo: 'example/design-system' },
+        { ...agent, rid: 'seed-item-2', kind: 'item', channel: 'work', text: 'Review the release checklist', by: 'devchat-work', work: 1 },
         { ...agent, by: 'desktop-codex', rid: 'seed-ask-3', kind: 'ask', root: 'seed-work-3', text: 'Deploy previews for every branch, or only for pull requests?' },
         { ...agent, rid: 'seed-ask-5', kind: 'ask', root: 'seed-work-4', text: 'Restore into a fresh board, or over the current one?' },
         { ...agent, by: 'server-codex', rid: 'seed-work-6', kind: 'work', channel: 'work', text: 'Rotate the nightly backup to the new drive',
@@ -511,7 +519,8 @@ export async function startUiHost({
         { ...agent, rid: 'seed-ask-4', kind: 'ask', root: message, re: message, text: 'Post the totals in this thread, as a table?' },
       )
       for (const intent of intents) {
-        if ((intent.kind === 'work' || intent.kind === 'todo') && intent.thread && intent.machine && Object.hasOwn(machines, intent.machine)) {
+        if (intent.kind === 'todo') await this.seedLegacyTodo(intent)
+        else if (intent.kind === 'work' && intent.thread && intent.machine && Object.hasOwn(machines, intent.machine)) {
           await submitVerified({ ...intent, machine: intent.machine })
         } else if (intent.kind === 'work' && intent.thread && intent.machine && intent.repo && intent.harness) {
           // A legacy root whose machine has no entry in the map.

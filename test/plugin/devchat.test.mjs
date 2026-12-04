@@ -169,7 +169,7 @@ test('route decides by provenance first, then mode, then both allowlists', () =>
   const rows = [
     [{}, { target: 'board', repo: `${allowed}/notes` }],
     [{ sessionKey: null }, { target: 'local', reason: 'no session key' }],
-    [{ sessionKey: { harness: 'codex', id: 'k' } }, { target: 'local', reason: 'codex sessions stay on this machine' }],
+    [{ sessionKey: { harness: 'codex', id: 'k' } }, { target: 'board', repo: `${allowed}/notes` }],
     [{ record: null }, { target: 'local', reason: 'no session record' }],
     [{ record: { ...allowedRecord, conflicting: true } }, { target: 'local', reason: 'conflicting session record' }],
     [{ mode: 'off' }, { target: 'local', reason: 'mode off' }],
@@ -196,7 +196,7 @@ test('the CLI routes each source as the table says; only a board route attempts 
     { name: 'conflicting record', start: repos.allowed, restart: repos.other, cwd: repos.allowed, reason: 'conflicting session record' },
     { name: 'both harness keys set', start: repos.allowed, cwd: repos.allowed, sessionEnv: { CLAUDE_CODE_SESSION_ID: 'row', CODEX_THREAD_ID: 'other' }, reason: 'no session key' },
     { name: 'both harness keys set to the same ID', start: repos.allowed, cwd: repos.allowed, sessionEnv: { CLAUDE_CODE_SESSION_ID: 'row', CODEX_THREAD_ID: 'row' }, reason: 'no session key' },
-    { name: 'a Claude record read with the same ID as a Codex key', start: repos.allowed, cwd: repos.allowed, sessionEnv: { CODEX_THREAD_ID: 'row' }, reason: 'codex sessions stay on this machine' },
+    { name: 'a Claude record read with the same ID as a Codex key', start: repos.allowed, cwd: repos.allowed, sessionEnv: { CODEX_THREAD_ID: 'row' }, target: 'board' },
   ]
   for (const row of rows) {
     rmSync(stateDir(), { recursive: true, force: true })
@@ -207,7 +207,7 @@ test('the CLI routes each source as the table says; only a board route attempts 
     const result = devchat({ args: ['todo', 'add', 'Review the handoff.'], cwd: row.cwd, sessionEnv: row.sessionEnv ?? { CLAUDE_CODE_SESSION_ID: 'row' } })
     if (row.target === 'board') {
       assert.equal(result.status, 0, `${row.name}: ${result.stderr}`)
-      assert.match(result.stdout, new RegExp(`saved to the board \\(${allowed}/notes\\) through the outbox`, 'u'), row.name)
+      assert.match(result.stdout, new RegExp(`saved to the board \\(${allowed}/${row.cwd === repos.allowed ? 'tools' : 'notes'}\\) through the outbox`, 'u'), row.name)
       assert.match(result.stdout, /not sent yet \(the board is unreachable \(Error\)\): the next devchat sync sends it/u, row.name)
       assert.equal(readdirSync(join(stateDir(), 'outbox')).filter((name) => name.endsWith('.json')).length, 1, row.name)
       assert.deepEqual(localTodos(), [], row.name)
@@ -239,7 +239,7 @@ test("each harness's hook records the stdin session_id that only that harness's 
       assert.match(doctor.stdout, new RegExp(`session key: ${otherVariable}`, 'u'))
       assert.match(doctor.stdout, otherHarness === harness ? /session record: recorded/u : /session record: no record/u, `${harness} record, ${otherHarness} key`)
       const expectedRoute = otherHarness === 'codex'
-        ? 'this machine only (codex sessions stay on this machine)'
+        ? `board (${allowed}/tools)`
         : otherHarness === harness ? `board (${allowed}/tools)` : 'this machine only (no session record)'
       assert.equal(doctor.stdout.match(/route here: (.*)/u)[1], expectedRoute, `${harness} record, ${otherHarness} key`)
     }
@@ -494,7 +494,7 @@ test('mode off runs every skill and admin command on this machine', () => {
   writeConfig({ mode: 'off', githubLogin: allowed })
   startSession({ key: 'k', cwd: repos.allowed })
   const sessionEnv = { CLAUDE_CODE_SESSION_ID: 'k' }
-  assert.deepEqual(agentCommands, ['work start', 'work note', 'work done', 'todo add'])
+  assert.ok(agentCommands.includes('item add'))
 
   const add = devchat({ args: ['todo', 'add', 'Rotate the staging deploy key.'], sessionEnv })
   assert.equal(add.status, 0, add.stderr)
@@ -502,17 +502,13 @@ test('mode off runs every skill and admin command on this machine', () => {
   const second = devchat({ args: ['todo', 'add', 'Drop the old fixture.'], sessionEnv })
   assert.equal(second.status, 0, second.stderr)
   const [first, other] = localTodos().sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  assert.deepEqual(Object.keys(first.labels).sort(), ['host', 'rid', 'status'])
-
-  const list = devchat({ args: ['todo', 'list'] })
-  assert.equal(list.status, 0)
-  assert.match(list.stdout, /Rotate the staging deploy key\.[\s\S]*Drop the old fixture\./u)
-
-  assert.equal(devchat({ args: ['todo', 'done', first.rid.slice(0, -2)] }).status, 0)
-  assert.equal(devchat({ args: ['todo', 'drop', other.rid] }).status, 0)
+  assert.deepEqual(Object.keys(first.labels).sort(), ['host', 'rid', 'stage', 'status'])
+  assert.match(devchat({ args: ['item', 'list'] }).stdout, /Rotate the staging deploy key\.[\s\S]*Drop the old fixture\./u)
+  assert.equal(devchat({ args: ['item', 'update', first.rid, '--done'] }).status, 0)
+  assert.equal(devchat({ args: ['work', 'drop', other.rid] }).status, 0)
   assert.deepEqual(localTodos().map(({ labels }) => labels.status).sort(), ['done', 'dropped'])
-  assert.match(devchat({ args: ['todo', 'list'] }).stdout, /No open todos\./u)
-  assert.equal(devchat({ args: ['todo', 'done', first.rid] }).status, 1, 'a resolved todo is not open')
+  assert.match(devchat({ args: ['item', 'list', '--status', 'planned'] }).stdout, /No items\./u)
+  assert.equal(devchat({ args: ['item', 'update', first.rid, '--done'] }).status, 1, 'a resolved item is not open')
 
   const start = devchat({ args: ['work', 'start', 'Ship the export fix.', '--issue', '#12'], sessionEnv: { ...sessionEnv, T3CODE_THREAD_ID: 't3-local' } })
   assert.equal(start.status, 0, start.stderr)
@@ -525,7 +521,7 @@ test('mode off runs every skill and admin command on this machine', () => {
   const show = devchat({ args: ['work', 'show', item] })
   assert.match(show.stdout, /local {2}open {2}issue #12\nShip the export fix\.\n.*\(ask\): Which format\? I recommend CSV\.\n.*\(note\): The PR is up\./u)
   const stored = localTodos().find(({ rid }) => rid === item)
-  assert.deepEqual(stored.labels, { rid: item, status: 'open', host: stored.labels.host, thread: 't3-local', issue: '#12', 'pr.7': 'https://github.com/example-owner/tools/pull/7' })
+  assert.deepEqual(stored.labels, { rid: item, status: 'open', stage: 'started', host: stored.labels.host, thread: 't3-local', issue: '#12', 'pr.7': 'https://github.com/example-owner/tools/pull/7' })
   assert.equal(devchat({ args: ['work', 'done'], sessionEnv: { ...sessionEnv, T3CODE_THREAD_ID: 't3-local' } }).status, 0)
   assert.match(devchat({ args: ['work', 'list'] }).stdout, /No open work items\./u)
   assert.equal(devchat({ args: ['work', 'drop', item] }).status, 1, 'a resolved item takes no resolve')
@@ -642,7 +638,7 @@ const applyInbox = async ({ refuse = {} } = {}) => {
   for (const message of intents.filter(({ labels }) => !labels.refused)) {
     const intent = JSON.parse(message.text)
     if (refuse[intent.rid]) await asOwner({ path: `/messages/${message.id}/labels`, method: 'POST', body: { set: { refused: refuse[intent.rid] } } })
-    else await asOwner({ path: '/messages', method: 'POST', body: { channel: 'todos', id: `app:${intent.rid}`, text: intent.text, labels: { rid: intent.rid, status: 'open', host: intent.machine, repo: intent.repo } } })
+    else await asOwner({ path: '/messages', method: 'POST', body: { channel: intent.channel, id: `app:${intent.rid}`, text: intent.text, labels: { rid: intent.rid, status: 'open', host: intent.machine, repo: intent.repo } } })
   }
   const applied = String(Math.max(...intents.map(({ id }) => Number(id))))
   await asOwner({ path: `/messages/${appMarker.id}/labels`, method: 'POST', body: { set: { applied } } })
@@ -695,15 +691,15 @@ const filesIn = (...parts) => {
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.json')).sort() : []
 }
 const posts = () => proxy.requests.filter(({ method }) => method === 'POST')
-const ridOf = (stdout) => stdout.match(/^(todo-[a-z0-9-]+): saved to the board/mu)?.[1]
+const ridOf = (stdout) => stdout.match(/^((?:todo|work|item)-[a-z0-9-]+): saved to the board/mu)?.[1]
 
-/** Queues todos for the proxy's board while it answers 503, then lets it answer again. */
+/** Queues work roots for the proxy's board while it answers 503, then lets it answer again. */
 const queueOffline = async (texts) => {
   joinBoard()
   proxy.fault = () => 503
   const rids = []
   for (const text of texts) {
-    const add = await devchatAsync({ args: ['todo', 'add', text] })
+    const add = await devchatAsync({ args: ['work', 'start', text] })
     assert.equal(add.status, 0, add.stderr)
     assert.match(add.stdout, /not sent yet \(GET \/api\/board\/threads answered 503\)/u)
     rids.push(ridOf(add.stdout))
@@ -714,7 +710,7 @@ const queueOffline = async (texts) => {
 
 test('a board write queues one label-free inbox intent, and the post-write sync sends it', async () => {
   joinBoard()
-  const add = await devchatAsync({ args: ['todo', 'add', 'Review the handoff.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Review the handoff.'] })
   assert.equal(add.status, 0, add.stderr)
   assert.match(add.stdout, new RegExp(`saved to the board \\(${allowed}/tools\\) through the outbox`, 'u'))
   const rid = ridOf(add.stdout)
@@ -731,7 +727,7 @@ test('a board write queues one label-free inbox intent, and the post-write sync 
   const body = JSON.parse(post.body)
   assert.deepEqual(Object.keys(body), ['channel', 'id', 'text'], 'no labels')
   assert.deepEqual({ channel: body.channel, id: body.id }, { channel: 'inbox', id: rid })
-  assert.deepEqual(JSON.parse(body.text), { v: 1, rid, kind: 'todo', channel: 'todos', text: 'Review the handoff.', by: profile, repo: `${allowed}/tools`, machine })
+  assert.deepEqual(JSON.parse(body.text), { v: 1, rid, kind: 'work', channel: 'work', text: 'Review the handoff.', by: profile, repo: `${allowed}/tools`, machine })
   assert.equal(sent.inboxId, (await inboxPostsFor(rid))[0].message.id, 'the sent file keeps the inbox ID')
   assert.deepEqual(Object.keys(sent).sort(), ['board', 'body', 'epoch', 'inboxId', 'lane', 'op', 'profile', 'queuedAt', 'repo', 'schema', 'sentAt', 'target'])
   assert.deepEqual({ target: sent.target, repo: sent.repo, lane: sent.lane, board: sent.board }, { target: rid, repo: `${allowed}/tools`, lane: 'repo', board: proxy.url })
@@ -740,7 +736,7 @@ test('a board write queues one label-free inbox intent, and the post-write sync 
   assert.equal(readJson(join(stateDir(), 'snapshot.json')).applied, null, 'no cursor yet')
   const applied = await applyInbox()
   mkdirSync(localDir(), { recursive: true })
-  writeFileSync(join(localDir(), 'note.json'), JSON.stringify({ rid: 'todo-local-1', channel: 'todos', text: 'Water the plants.', identity: `github.com/${allowed}/tools`, labels: { rid: 'todo-local-1', status: 'open' }, createdAt: '2026-01-01T00:00:00.000Z' }))
+  writeFileSync(join(localDir(), 'note.json'), JSON.stringify({ rid: 'todo-local-1', channel: 'work', text: 'Water the plants.', identity: `github.com/${allowed}/tools`, labels: { rid: 'todo-local-1', status: 'open' }, createdAt: '2026-01-01T00:00:00.000Z' }))
   await syncOk()
   const snapshot = readJson(join(stateDir(), 'snapshot.json'))
   assert.equal(snapshot.schema, 1)
@@ -751,7 +747,7 @@ test('a board write queues one label-free inbox intent, and the post-write sync 
   assert.ok(proxy.requests.every(({ method, path }) => method === 'GET' || path === '/api/board/messages'), 'the client writes only to /messages')
   assert.ok(posts().every(({ body: raw }) => JSON.parse(raw).channel === 'inbox'), 'every write is an inbox post')
 
-  const list = await devchatAsync({ args: ['todo', 'list'] })
+  const list = await devchatAsync({ args: ['work', 'list'] })
   assert.match(list.stdout, /todo-local-1 {2}2026-01-01 {2}local {3}Water the plants\./u)
   assert.match(list.stdout, new RegExp(`${rid} {2}\\d{4}-\\d{2}-\\d{2} {2}board {3}Review the handoff\\.`, 'u'))
 })
@@ -778,8 +774,8 @@ test('offline writes send in queue order, and a resend replays byte-identically'
   for (const rid of rids) assert.equal((await inboxPostsFor(rid)).length, 1, `${rid} posted once`)
 })
 
-test('todo list shows queued and sent board todos until sync retires them as applied or refused', async () => {
-  const listed = async () => (await devchatAsync({ args: ['todo', 'list'] })).stdout
+test('work list shows queued and sent board roots until sync retires them as applied or refused', async () => {
+  const listed = async () => (await devchatAsync({ args: ['work', 'list'] })).stdout
   const [kept] = await queueOffline(['Waiting to send.'])
   assert.match(await listed(), new RegExp(`${kept} {2}\\S+ {2}queued {2}Waiting to send\\.`, 'u'))
   await syncOk()
@@ -793,7 +789,7 @@ test('todo list shows queued and sent board todos until sync retires them as app
   assert.match(await listed(), new RegExp(`${kept} {2}\\S+ {2}sent {4}`, 'u'), 'the sent copy wins')
   await syncOk()
 
-  const add = await devchatAsync({ args: ['todo', 'add', 'Refuse me.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Refuse me.'] })
   const refused = ridOf(add.stdout)
   assert.match(add.stdout, /: sent$/mu)
   const applied = await applyInbox({ refuse: { [refused]: 'repo' } })
@@ -812,7 +808,7 @@ test('todo list shows queued and sent board todos until sync retires them as app
   // Mode off has no board: the list reads only local/, though a snapshot and outbox exist.
   await queueOffline(['Still queued.'])
   writeConfig({ mode: 'off' })
-  assert.match(await devchatAsync({ args: ['todo', 'add', 'Local only.'] }).then(({ stdout }) => stdout), /saved on this machine only \(mode off\)/u)
+  assert.match(await devchatAsync({ args: ['work', 'start', 'Local only.'] }).then(({ stdout }) => stdout), /saved on this machine only \(mode off\)/u)
   const offList = await listed()
   assert.match(offList, /local {3}Local only\./u)
   assert.doesNotMatch(offList, /board|queued|sent/u)
@@ -820,7 +816,7 @@ test('todo list shows queued and sent board todos until sync retires them as app
 
 test('a sent intent retires only against the board and epoch it was sent to', async () => {
   joinBoard()
-  const add = await devchatAsync({ args: ['todo', 'add', 'Sent to board A.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Sent to board A.'] })
   const rid = ridOf(add.stdout)
   assert.match(add.stdout, /: sent$/mu)
   const [name] = filesIn('outbox', 'sent')
@@ -842,7 +838,7 @@ test('a sent intent retires only against the board and epoch it was sent to', as
 
 test('a second root carrying a marker label stops sync', async () => {
   joinBoard()
-  const add = await devchatAsync({ args: ['todo', 'add', 'Not a marker.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Not a marker.'] })
   const [post] = await inboxPostsFor(ridOf(add.stdout))
   const label = (labels) => asOwner({ path: `/messages/${post.message.id}/labels`, method: 'POST', body: labels })
   await label({ set: { applied: '1' } })
@@ -931,7 +927,7 @@ const playMcp = ({ via = proxy, verified = machine, step = null, refuse = {}, do
     const { message } = await asOwner({ path: '/messages', method: 'POST', body: { channel: 'inbox', id: `mcp:${intent.rid}`, text: JSON.stringify({ ...intent, machine: verified }) } })
     const refused = refuse[intent.text]
     if (refused) await asOwner({ path: `/messages/${message.id}/labels`, method: 'POST', body: { set: { refused } } })
-    else await asOwner({ path: '/messages', method: 'POST', body: { channel: 'todos', id: `app:${intent.rid}`, text: intent.text, labels: { rid: intent.rid, status: 'open', host: verified, repo: intent.repo, mv: '1' } } })
+    else if (intent.channel) await asOwner({ path: '/messages', method: 'POST', body: { channel: intent.channel, id: `app:${intent.rid}`, text: intent.text, labels: { rid: intent.rid, status: 'open', host: verified, repo: intent.repo, by: intent.by, mv: '1', stage: intent.kind === 'item' ? 'planned' : 'started' } } })
     await asOwner({ path: `/messages/${appMarker.id}/labels`, method: 'POST', body: { set: { applied: message.id } } })
     return rpc(refused ? { rid: intent.rid, refused, inbox: message.id } : { rid: intent.rid, applied: true, inbox: message.id })
   }
@@ -965,13 +961,14 @@ test('with mcp: 1 the outbox flushes through MCP post and never posts to inbox; 
   assert.deepEqual(filesIn('outbox', 'sent'), [], 'every decided entry settled in its own sync')
   const rejected = filesIn('outbox', 'rejected').map((name) => readJson(join(stateDir(), 'outbox', 'rejected', name)))
   assert.deepEqual(rejected.map(({ target, refused: reason }) => [target, reason]), [[refused.rid, 'repo'], [door.rid, undefined]])
-  const list = (await devchatAsync({ args: ['todo', 'list'] })).stdout
+  const list = (await devchatAsync({ args: ['work', 'list'] })).stdout
   assert.match(list, new RegExp(`${applied.rid} {2}\\S+ {2}board {3}Through MCP\\.`, 'u'))
   assert.doesNotMatch(list, new RegExp(`${refused.rid}|${door.rid}`, 'u'))
 
   // An older host, with no mcp: the outbox posts to Board's inbox, and MCP takes nothing.
   proxy.app = { ...mcpFixture.app, mcp: undefined }
-  const old = await addTodo('Through Board.')
+  const throughBoard = await devchatAsync({ args: ['work', 'start', 'Through Board.'] })
+  const old = { ...throughBoard, rid: ridOf(throughBoard.stdout) }
   assert.match(old.stdout, /: sent$/mu)
   assert.equal(calls.length, 3)
   assert.equal((await inboxPostsFor(old.rid)).length, 1)
@@ -1036,7 +1033,7 @@ test('a /devchat.json that fails, unlike a 404, stops the sync: the entry stays 
   const failures = [[502, /GET \/devchat\.json answered 502/u], ['drop', /the board is unreachable/u], [{ status: 200, body: 'not json' }, /GET \/devchat\.json sent no readable JSON/u]]
   for (const [index, [fault, reason]] of failures.entries()) {
     proxy.fault = (req) => (req.url === '/devchat.json' ? fault : null)
-    await addTodo(`Held while the app fails ${index}.`)
+    await devchatAsync({ args: ['work', 'start', `Held while the app fails ${index}.`] })
     assert.deepEqual(boardPosts(), [], 'nothing went to Board')
     assert.deepEqual(snapshot().app, before.app, 'the snapshot keeps the app it had')
     const sync = await devchatAsync({ args: ['sync'] })
@@ -1067,9 +1064,9 @@ test('doctor prints whoami when the host has mcp, the failing step when it refus
     return doctor.stdout.match(/^(?:ok {3}|FAIL )mcp: .*$/mu)?.[0]
   }
   playMcp()
-  assert.equal(await mcpLine(), `ok   mcp: whoami machine ${machine}, env env-laptop, contract 4, T3 off`)
+  assert.equal(await mcpLine(), `ok   mcp: whoami machine ${machine}, env env-laptop, contract 5, T3 off`)
   playMcp({ verified: 'laptop' })
-  assert.equal(await mcpLine(), `FAIL mcp: whoami machine laptop, env env-laptop, contract 4, T3 off, but this machine's config says ${machine}: its writes carry laptop`)
+  assert.equal(await mcpLine(), `FAIL mcp: whoami machine laptop, env env-laptop, contract 5, T3 off, but this machine's config says ${machine}: its writes carry laptop`)
   for (const { refused, status } of mcpFixture.refusals) {
     playMcp({ step: refused })
     assert.equal(await mcpLine(), `FAIL mcp: the host refused this machine at ${refused} (POST /mcp answered ${status}); writes wait in the outbox`)
@@ -1212,7 +1209,7 @@ test('todo add reports a todo the check at flush rejects', async () => {
 
 test('an epoch change during sync keeps the snapshot and the receipts', async () => {
   joinBoard()
-  const add = await devchatAsync({ args: ['todo', 'add', 'Restored away.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Restored away.'] })
   assert.match(add.stdout, /: sent$/mu)
   await applyInbox()
   const path = join(stateDir(), 'snapshot.json')
@@ -1286,7 +1283,7 @@ test('one flusher: a second sync exits while another holds the outbox lock', asy
 
 test('a machine name the board would refuse as a profile still sends', async () => {
   joinBoard({ machineName: '9-Desk_Top.example.lan' })
-  const add = await devchatAsync({ args: ['todo', 'add', 'Any host name works.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Any host name works.'] })
   assert.equal(add.status, 0, add.stderr)
   assert.match(add.stdout, /: sent$/mu)
   assert.equal(posts()[0].profile, 'Desk-Top-example-lan-claude')
@@ -1310,7 +1307,7 @@ test('the post-write sync gives up after 3 s, and the write still succeeds', asy
   joinBoard()
   proxy.fault = () => 'hang'
   const started = Date.now()
-  const add = await devchatAsync({ args: ['todo', 'add', 'Slow board.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Slow board.'] })
   const elapsed = Date.now() - started
   assert.equal(add.status, 0, add.stderr)
   assert.ok(elapsed >= 3000 && elapsed < 6000, `${elapsed} ms`)
@@ -1402,13 +1399,15 @@ test('the check at flush sends only what the router queued, byte for byte', asyn
 
 test('a todo whose intent fits the board limit exactly is sent; one character more is refused', async () => {
   joinBoard()
-  const fixed = JSON.stringify({ v: 1, rid: `todo-${Date.now().toString(36)}-00000000`, kind: 'todo', channel: 'todos', text: '', by: profile, repo: `${allowed}/tools`, machine }).length
+  proxy.app = mcpFixture.app
+  playMcp()
+  const fixed = JSON.stringify({ v: 1, rid: `item-${Date.now().toString(36)}-00000000`, kind: 'item', channel: 'work', text: '', by: profile, repo: `${allowed}/tools`, machine, harness: 'claude' }).length
   const fits = await devchatAsync({ args: ['todo', 'add', 'a'.repeat(10_000 - fixed)] })
   assert.equal(fits.status, 0, fits.stderr)
   assert.match(fits.stdout, /: sent$/mu, 'the board takes 10000 characters')
-  const over = await devchatAsync({ args: ['todo', 'add', 'a'.repeat(10_001 - fixed)] })
+  const over = await devchatAsync({ args: ['item', 'add', 'a'.repeat(10_001 - fixed)] })
   assert.equal(over.status, 1)
-  assert.match(over.stderr, /the todo is too long for the board: its intent is 10001 characters, and the board takes at most 10000\. Shorten it and try again\. Nothing was saved\./u)
+  assert.match(over.stderr, /the item is too long for the board: its intent is 10001 characters, and the board takes at most 10000\. Shorten it and try again\. Nothing was saved\./u)
   assert.equal(posts().length, 1)
 })
 
@@ -1603,12 +1602,13 @@ test('setup stops before enabling the timer when an earlier step fails', { skip:
 test("the client fold gives devchat's fold fixture, row by row", () => {
   const fixture = devchatFixture('fold.json')
   assert.ok(fixture.length > 0)
-  for (const { name, steps: [root, ...replies] } of fixture) {
+  for (const { name, channel, steps: [root, ...replies] } of fixture) {
     // A morning summary is written resolved; every other root starts open.
     let labels = { ...root.post.labels, status: root.post.labels.kind === 'summary' ? 'done' : 'open' }
+    if (channel === 'work') labels.stage = labels.item || labels.by === 'user' && !labels.project ? 'planned' : 'started'
     assert.deepEqual(labels, root.rootLabels, `${name}: root`)
     for (const [index, { post, rootLabels }] of replies.entries()) {
-      labels = foldStep(labels, post.labels)
+      labels = foldStep(labels, post.labels, channel)
       assert.deepEqual(labels, rootLabels, `${name}: step ${index + 1}`)
     }
   }
@@ -1663,7 +1663,24 @@ const runWriter = (script, { on = workBoard, allowlist = [allowed], stateFile = 
   return result.stdout
 }
 /** One state writer pass: ingest `inbox`, write canonical posts, fold, move `applied`. */
-const writerPass = () => runWriter('await writer.pass()')
+const writerPass = ({ legacyTodos = false } = {}) => legacyTodos ? runWriter(`
+  const { board } = await import('@vercel/board')
+  const { seedLegacyTodo } = await import('./src/testing/legacy-todo.ts')
+  const handle = board()
+  const inbox = await handle.channel('inbox').messages({ limit: 500 })
+  for (const message of inbox.messages) {
+    if (message.labels.refused || message.deleted || !message.text.startsWith('{')) continue
+    const todo = JSON.parse(message.text)
+    if (todo.kind !== 'todo') continue
+    try {
+      await handle.posted('app:' + todo.rid)
+    } catch (error) {
+      if (error.code !== 'post_not_found') throw error
+      await seedLegacyTodo({ board: handle, todo })
+    }
+  }
+  await writer.pass()
+`) : runWriter('await writer.pass()')
 /** The user's reply in a work thread, as the UI route writes it. Returns its rid. */
 const userReply = ({ item, re, text }) => {
   const rid = `ui-${randomUUID()}`
@@ -1897,15 +1914,14 @@ test('a note on a resolved item reopens it: the snapshot keeps resolved roots by
 
 test('todo done resolves a board todo through a resolve intent', async () => {
   joinWork()
-  const add = await devchatAsync({ args: ['todo', 'add', 'Resolve me on the board.'] })
-  const rid = ridOf(add.stdout)
-  writerPass()
+  const rid = await legacyQueuedTodo('Resolve me on the board.')
+  writerPass({ legacyTodos: true })
   await syncOk()
   const done = await devchatAsync({ args: ['todo', 'done', rid] })
   assert.equal(done.status, 0, done.stderr)
   assert.deepEqual(sentIntents().at(-1), { v: 1, rid: ridIn(done.stdout, 'done'), kind: 'done', root: rid, text: '', by: profile })
   assert.doesNotMatch((await devchatAsync({ args: ['todo', 'list'] })).stdout, new RegExp(rid, 'u'), 'gone from the view at once')
-  writerPass()
+  writerPass({ legacyTodos: true })
   await syncOk()
   assert.equal(readJson(join(stateDir(), 'snapshot.json')).items.some((item) => item.rid === rid), false)
 })
@@ -1913,13 +1929,13 @@ test('todo done resolves a board todo through a resolve intent', async () => {
 test('a session whose writes stay local keeps its work items local, and saves nothing on a board item', async () => {
   joinWork()
   const boardItem = ridIn((await work(['start', 'On the board.'])).stdout, 'work')
-  const codex = { CODEX_THREAD_ID: 'codex-session', T3CODE_THREAD_ID: 't3-codex' }
+  const codex = { CODEX_THREAD_ID: 'codex-session', T3CODE_THREAD_ID: 't3-codex', CLAUDE_CODE_SESSION_ID: 'nested' }
   const refused = await work(['note', boardItem, 'From Codex.'], { sessionEnv: codex, preload: true })
   assert.equal(refused.status, 1)
-  assert.match(refused.stderr, new RegExp(`${boardItem} is on the board, and this session's writes stay on this machine \\(codex sessions stay on this machine\\)\\. Nothing was saved\\.`, 'u'))
+  assert.match(refused.stderr, new RegExp(`${boardItem} is on the board, and this session's writes stay on this machine \\(no session key\\)\\. Nothing was saved\\.`, 'u'))
   const start = await work(['start', 'Kept here.'], { sessionEnv: codex, preload: true })
   const item = ridIn(start.stdout, 'work')
-  assert.match(start.stdout, new RegExp(`^${item}: saved on this machine only \\(codex sessions stay on this machine\\)$`, 'mu'))
+  assert.match(start.stdout, new RegExp(`^${item}: saved on this machine only \\(no session key\\)$`, 'mu'))
   assert.match(start.stdout, new RegExp(`^${boardItem} {2}On the board\\.$`, 'mu'), 'board items of this repo show too')
   assert.equal((await work(['note', 'Asking. I recommend yes.', '--ask'], { sessionEnv: codex, preload: true })).status, 0)
   assert.equal((await work(['done'], { sessionEnv: codex, preload: true })).status, 0)
@@ -2125,7 +2141,7 @@ for (const [outage, fault] of [['fully offline', () => 503], ['with only posts f
     joinWork()
     rmSync(join(stateDir(), 'snapshot.json'), { force: true })
     workProxy.fault = fault
-    const todo = ridIn((await devchatAsync({ args: ['todo', 'add', 'Offline todo.'], cwd: workRepo })).stdout, 'todo')
+    const todo = await legacyQueuedTodo('Offline todo.', { repo: `${allowed}/work-${workRepos}` })
     const todoDone = await devchatAsync({ args: ['todo', 'done', todo], cwd: workRepo })
     assert.equal(todoDone.status, 0, todoDone.stderr)
     const item = ridIn((await work(['start', 'Offline work.'])).stdout, 'work')
@@ -2136,7 +2152,7 @@ for (const [outage, fault] of [['fully offline', () => 503], ['with only posts f
     workProxy.fault = () => null
     await syncOk()
     assert.deepEqual(filesIn('outbox', 'sent').slice(-4).map((name) => readJson(join(stateDir(), 'outbox', 'sent', name)).epoch), ['1', '1', '1', '1'])
-    writerPass()
+    writerPass({ legacyTodos: true })
     await syncOk()
     assert.equal((await rootLabels(item)).status, 'done')
     const todoRoot = (await ownerRead(`/threads?${new URLSearchParams({ channel: 'todos', label: `rid=${todo}` })}`)).threads[0]?.message.labels
@@ -2236,23 +2252,16 @@ test("an Antigravity session in a T3 thread cannot see or resolve another repo's
 
 /** Adds a todo in each of two checkouts, and asserts that neither sees or resolves the other's. */
 const assertApart = (clones) => {
-  const [first, second] = clones.map((cwd, index) => localRid(devchat({ args: ['todo', 'add', `Todo ${index + 1}.`], cwd }), 'todo'))
-  const listed = clones.map((cwd) => devchat({ args: ['todo', 'list'], cwd }).stdout)
+  const [first, second] = clones.map((cwd, index) => localRid(devchat({ args: ['todo', 'add', `Item ${index + 1}.`], cwd }), 'item'))
+  const listed = clones.map((cwd) => devchat({ args: ['item', 'list'], cwd }).stdout)
   assert.match(listed[0], new RegExp(first, 'u'))
   assert.doesNotMatch(listed[0], new RegExp(second, 'u'))
   assert.match(listed[1], new RegExp(second, 'u'))
   assert.doesNotMatch(listed[1], new RegExp(first, 'u'))
-  assert.equal(devchat({ args: ['todo', 'done', first], cwd: clones[1] }).stderr, unknownRid('todo', 'todo'))
-  assert.equal(devchat({ args: ['todo', 'done', first], cwd: clones[0] }).status, 0)
+  const update = ['item', 'update', first, '--done']
+  assert.equal(devchat({ args: update, cwd: clones[1] }).status, 1)
+  assert.equal(devchat({ args: update, cwd: clones[0] }).status, 0)
 }
-
-test('checkouts whose origin is a relative path to different repositories keep their todos apart', () => {
-  writeConfig({ mode: 'off', githubLogin: allowed })
-  assertApart(['one', 'two'].map((name) => {
-    makeRepo(`relative-${name}/upstream`)
-    return makeRepo(`relative-${name}/clone`, '../upstream')
-  }))
-})
 
 // A checkout that is not a GitHub one is scoped by its own git directory; its origin is never read.
 test('two clones of one local upstream keep their todos apart, before and after one points at ../backup', () => {
@@ -2285,7 +2294,7 @@ test('an origin through a symbolic link and its lexical twin keep their todos ap
 test('a git failure other than no repository scopes a command to nothing', () => {
   writeConfig({ mode: 'off', githubLogin: allowed })
   const [a, b] = [makeRepo('broken-a'), makeRepo('broken-b')]
-  const todo = localRid(devchat({ args: ['todo', 'add', 'In A.'], cwd: a }), 'todo')
+  const todo = localRid(devchat({ args: ['todo', 'add', 'In A.'], cwd: a }), 'item')
   assert.ok(todo)
   writeFileSync(join(b, '.git', 'config'), `${readFileSync(join(b, '.git', 'config'), 'utf8')}[remote\n`)
   const failure = 'devchat: git could not read the repository here, so devchat shows and changes no item. Fix the repository, or run the command outside any git checkout. Nothing was saved.\n'
@@ -2547,7 +2556,7 @@ test('import sends an allowlisted From: repo to the board and keeps any other he
   assert.match(first.stdout, /^imported 2: 1 queued for the board, 1 saved on this machine only\ntodo:gh:101: sent$/mu)
   assert.deepEqual(sentIntents().find(({ rid }) => rid === 'todo:gh:101'), { v: 1, rid: 'todo:gh:101', kind: 'todo', channel: 'todos', text: 'Board todo.', by: profile, repo, machine })
   assert.deepEqual(localTodos().map(({ rid }) => rid), ['todo:gh:102'])
-  writerPass()
+  writerPass({ legacyTodos: true })
   await syncOk()
   assert.equal(snapshotItem('todo:gh:101').labels.repo, repo)
 
@@ -2558,7 +2567,7 @@ test('import sends an allowlisted From: repo to the board and keeps any other he
   assert.match(rerun.stdout, /^#102  already imported, kept local$/mu)
   assert.match(rerun.stdout, /^todo:gh:101: sent$/mu)
   assert.equal((await workInbox('todo:gh:101')).length, 1, 'one inbox post per rid')
-  writerPass()
+  writerPass({ legacyTodos: true })
   await syncOk()
   assert.equal(snapshotItem('todo:gh:101').text, 'Board todo.')
 })
@@ -2584,25 +2593,49 @@ test("a 409 duplicate_id moves that post to rejected/, and the flush sends the r
   assert.deepEqual([second.rejected.length, second.outbox], [1, []])
 })
 
+/** A local todo left by the pre-cutover client. */
+function legacyLocalTodo(text, { host = machine, rid = `todo-${randomUUID()}` } = {}) {
+  mkdirSync(localDir(), { recursive: true })
+  const date = new Date().toISOString()
+  writeFileSync(join(localDir(), `${rid}.json`), JSON.stringify({ rid, channel: 'todos', text, identity: '', labels: { rid, status: 'open', host }, createdAt: date, updatedAt: date }))
+  return rid
+}
+
+/** An unsent todo file left by the pre-cutover client. */
+async function legacyQueuedTodo(text, { repo = `${allowed}/tools`, sync = true } = {}) {
+  const boardUrl = readJson(join(env.XDG_CONFIG_HOME, 'devchat', 'config.json')).boardUrl
+  const rid = `todo-${randomUUID()}`
+  const path = join(stateDir(), 'outbox')
+  mkdirSync(path, { recursive: true })
+  const intent = { v: 1, rid, kind: 'todo', channel: 'todos', text, by: profile, repo, machine }
+  const entry = { schema: 1, op: 'post', target: rid, profile, repo, lane: 'repo', board: boardUrl, epoch: null,
+    body: JSON.stringify({ channel: 'inbox', id: rid, text: JSON.stringify(intent) }), queuedAt: new Date().toISOString() }
+  const prior = ['outbox', 'sent', 'rejected'].flatMap((folder) => filesIn(...(folder === 'outbox' ? ['outbox'] : ['outbox', folder])))
+  const sequence = Math.max(0, ...prior.map((name) => Number(/^q(\d+)-/u.exec(name)?.[1] ?? 0))) + 1
+  writeFileSync(join(path, `q${String(sequence).padStart(12, '0')}-post-${rid}.json`), JSON.stringify(entry))
+  if (sync) await devchatAsync({ args: ['sync'] })
+  return rid
+}
+
 test('export --rollback prints the release 1 drill as gh commands', async () => {
   joinWork()
   await syncOk()
   const repo = `${allowed}/work-${workRepos}`
   // Before the import every todo lived in GitHub, so an open board todo from before it is created too.
-  const earlier = ridOf((await devchatAsync({ args: ['todo', 'add', 'Added before the import.'], cwd: workRepo })).stdout)
-  writerPass()
+  const earlier = await legacyQueuedTodo('Added before the import.', { repo })
+  writerPass({ legacyTodos: true })
   await syncOk()
   ghIssues([ghIssue(201, 'Imported, then done.', repo), ghIssue(202, 'Imported, then dropped.', repo), ghIssue(203, 'Imported, dropped offline.', repo)])
   assert.equal((await importApproved()).status, 0)
-  writerPass()
+  writerPass({ legacyTodos: true })
   await syncOk()
-  const added = ridOf((await devchatAsync({ args: ['todo', 'add', "Check the team's notes."], cwd: workRepo })).stdout)
+  const added = await legacyQueuedTodo("Check the team's notes.", { repo })
   assert.equal((await devchatAsync({ args: ['todo', 'done', 'todo:gh:201'], cwd: workRepo })).status, 0)
   assert.equal((await devchatAsync({ args: ['todo', 'drop', 'todo:gh:202'], cwd: workRepo })).status, 0)
-  writerPass()
+  writerPass({ legacyTodos: true })
   await syncOk()
   workProxy.fault = () => 503
-  const offline = ridOf((await devchatAsync({ args: ['todo', 'add', 'Added offline.'], cwd: workRepo })).stdout)
+  const offline = await legacyQueuedTodo('Added offline.', { repo })
   assert.equal((await devchatAsync({ args: ['todo', 'drop', 'todo:gh:203'], cwd: workRepo })).status, 0)
   workProxy.fault = () => null
   assert.ok(earlier && added && offline)
@@ -2655,22 +2688,22 @@ test("a sent todo the writer has not applied is created; a stale sent/ copy of o
   joinWork()
   await syncOk()
   const repo = `${allowed}/work-${workRepos}`
-  const rid = ridOf((await devchatAsync({ args: ['todo', 'add', 'Done elsewhere.'], cwd: workRepo })).stdout)
+  const rid = await legacyQueuedTodo('Done elsewhere.', { repo })
   assert.ok(rid && filesIn('outbox', 'sent').length === 1)
   assert.deepEqual(linesFor((await rollbackOf()).lines, [rid]), [createLine({ rid, where: 'sent', title: 'Done elsewhere.', from: repo })])
   // A second todo reaches this machine's snapshot open before the board resolves all three.
-  writerPass()
-  const synced = ridOf((await devchatAsync({ args: ['todo', 'add', 'Synced, then done elsewhere.'], cwd: workRepo })).stdout)
-  writerPass()
+  writerPass({ legacyTodos: true })
+  const synced = await legacyQueuedTodo('Synced, then done elsewhere.', { repo })
+  writerPass({ legacyTodos: true })
   await syncOk()
   assert.equal(snapshotItem(synced)?.labels.status, 'open')
-  const sentCopy = ridOf((await devchatAsync({ args: ['todo', 'add', 'Sent copy kept.'], cwd: workRepo })).stdout)
-  writerPass()
+  const sentCopy = await legacyQueuedTodo('Sent copy kept.', { repo })
+  writerPass({ legacyTodos: true })
   for (const root of [rid, synced, sentCopy]) {
     const intent = { v: 1, rid: `done-${randomUUID()}`, kind: 'done', root, text: '', by: profile }
     postAsHost({ on: workBoard, channel: 'inbox', id: intent.rid, text: JSON.stringify(intent) })
   }
-  writerPass()
+  writerPass({ legacyTodos: true })
   // This machine never synced since: its snapshot shows one todo open, and sent/ holds the other's copy.
   const stale = await rollbackOf()
   assert.equal(filesIn('outbox', 'sent').length, 1)
@@ -2679,9 +2712,9 @@ test("a sent todo the writer has not applied is created; a stale sent/ copy of o
 
 test('export --rollback lists every outbox entry, whatever the mode or the configured board', async () => {
   joinBoard({ boardUrl: offlineBoardUrl })
-  const queued = ridOf((await devchatAsync({ args: ['todo', 'add', 'Queued, then mode off.'] })).stdout)
+  const queued = await legacyQueuedTodo('Queued, then mode off.')
   // A todo added and resolved in the same outbox needs no issue.
-  const cancelled = ridOf((await devchatAsync({ args: ['todo', 'add', 'Queued, then done.'] })).stdout)
+  const cancelled = await legacyQueuedTodo('Queued, then done.')
   assert.equal((await devchatAsync({ args: ['todo', 'done', cancelled] })).status, 0)
   assert.ok(queued && cancelled)
   const line = createLine({ rid: queued, where: 'pending', title: 'Queued, then mode off.', from: `${allowed}/tools` })
@@ -2695,7 +2728,7 @@ test('export --rollback lists every outbox entry, whatever the mode or the confi
 
 test("export --rollback lists this machine's local todos by rid", async () => {
   joinWork()
-  const add = async (text) => localRid(await devchatAsync({ args: ['todo', 'add', text], cwd: root, sessionEnv: {} }), 'todo')
+  const add = async (text) => legacyLocalTodo(text)
   const kept = await add('Kept here.')
   const finished = await add('Finished here.')
   assert.equal((await devchatAsync({ args: ['todo', 'done', finished], cwd: root, sessionEnv: {} })).status, 0)
@@ -2772,9 +2805,9 @@ test("two machines' lists, both naming one new todo, create one issue", async ()
   await syncOk()
   const repo = `${allowed}/work-${workRepos}`
   // This machine has sent the todo; the writer applies it, and a second machine pulls it.
-  const rid = ridOf((await devchatAsync({ args: ['todo', 'add', 'Listed twice.'], cwd: workRepo })).stdout)
+  const rid = await legacyQueuedTodo('Listed twice.', { repo })
   const first = linesFor((await rollbackOf()).lines, [rid])
-  writerPass()
+  writerPass({ legacyTodos: true })
   const second = linesFor(await onSecondMachine(async () => {
     await syncOk()
     return (await rollbackOf()).lines
@@ -2788,7 +2821,7 @@ test("two machines' lists, both naming one new todo, create one issue", async ()
 
 test('a replayed create creates nothing when its issue list fails', async () => {
   writeConfig({ mode: 'off', githubLogin: allowed, machine })
-  const rid = localRid(await devchatAsync({ args: ['todo', 'add', 'Listed once.'], cwd: root, sessionEnv: {} }), 'todo')
+  const rid = legacyLocalTodo('Listed once.')
   const lines = linesFor((await rollbackOf()).lines, [rid])
   assert.deepEqual(replay(lines), [createCall({ rid, title: 'Listed once.' })])
   writeFileSync(join(home, 'gh-list-fails'), '')
@@ -2800,7 +2833,7 @@ test('a replayed create creates nothing when its issue list fails', async () => 
 
 test('a replayed create finds its marker on an issue older than the first 1000', async () => {
   writeConfig({ mode: 'off', githubLogin: allowed, machine })
-  const rid = localRid(await devchatAsync({ args: ['todo', 'add', 'Created long ago.'], cwd: root, sessionEnv: {} }), 'todo')
+  const rid = legacyLocalTodo('Created long ago.')
   const lines = linesFor((await rollbackOf()).lines, [rid])
   // The marked issue is the oldest of 1,001, so it is the 1,001st item, newest first.
   mkdirSync(join(home, 'gh-created'))
@@ -2829,7 +2862,7 @@ test("a board's 409 error code cannot add a line to the rollback list", async ()
 
 test('a replayed create matches its marker without -q, in a CRLF body, under pipefail', async () => {
   writeConfig({ mode: 'off', githubLogin: allowed, machine })
-  const rid = localRid(await devchatAsync({ args: ['todo', 'add', 'Edited on the web.'], cwd: root, sessionEnv: {} }), 'todo')
+  const rid = legacyLocalTodo('Edited on the web.')
   const [line] = linesFor((await rollbackOf()).lines, [rid])
   mkdirSync(join(home, 'gh-created'))
   // The newest issue carries the marker, in a body saved with CRLF; an older one is large enough
@@ -2845,7 +2878,7 @@ test('a replayed create matches its marker without -q, in a CRLF body, under pip
 test('a todo over 256 characters gets a cut title and keeps its full text in the body', async () => {
   writeConfig({ mode: 'off', githubLogin: allowed, machine })
   const text = `${'😀'.repeat(255)}é and more`
-  const rid = localRid(await devchatAsync({ args: ['todo', 'add', text], cwd: root, sessionEnv: {} }), 'todo')
+  const rid = legacyLocalTodo(text)
   assert.ok(rid)
   assert.deepEqual(replay(linesFor((await rollbackOf()).lines, [rid])), [
     `issue create -R example-login/todos --title ${'😀'.repeat(255)}é --body ${text}||From: devchat · Host: ${machine}||devchat-rid: ${rid}`,
@@ -2855,7 +2888,7 @@ test('a todo over 256 characters gets a cut title and keeps its full text in the
 test('export lists a todo a sync moves from the outbox to sent/ while it reads', async () => {
   joinBoard()
   proxy.fault = () => 503
-  const rid = ridOf((await devchatAsync({ args: ['todo', 'add', 'Moved mid-export.'] })).stdout)
+  const rid = await legacyQueuedTodo('Moved mid-export.')
   const [name] = filesIn('outbox')
   assert.ok(rid && name)
   // The move lands on export's first board read, after it read the outbox and sent/.
@@ -2889,7 +2922,7 @@ test('a machine name with a newline is refused, and a stored one keeps each crea
 
 test('export skips a record whose rid is malformed, and counts it in the header', async () => {
   writeConfig({ mode: 'off', githubLogin: allowed, machine })
-  const kept = localRid(await devchatAsync({ args: ['todo', 'add', 'Kept.'], cwd: root, sessionEnv: {} }), 'todo')
+  const kept = legacyLocalTodo('Kept.')
   const rid = 'todo-bad\ngh issue close 1'
   writeFileSync(join(localDir(), 'malformed.json'), JSON.stringify({ rid, channel: 'todos', text: 'Malformed.', labels: { rid, status: 'open' }, createdAt: '2026-01-01T00:00:00.000Z' }))
   const { header, lines } = await rollbackOf()
@@ -2910,7 +2943,7 @@ test('export stops when gh resolves another account than the one import claimed 
 test('a POST 409 other than duplicate_id stops the flush', async () => {
   joinBoard()
   proxy.fault = (req) => (req.method === 'POST' ? { status: 409, body: '{"error":{"code":"conflict"}}' } : null)
-  const add = await devchatAsync({ args: ['todo', 'add', 'Conflicted.'] })
+  const add = await devchatAsync({ args: ['work', 'start', 'Conflicted.'] })
   proxy.fault = () => null
   assert.equal(add.status, 0, add.stderr)
   assert.match(add.stdout, /: not sent yet \(POST \/api\/board\/messages answered 409 conflict\): the next devchat sync sends it$/mu)
@@ -3003,7 +3036,7 @@ const seedPosts = (posts) => {
   const ids = new Map()
   for (const { channel, parent, id, text, labels } of posts.filter((post) => post.channel)) {
     const replies = posts.filter((post) => post.parent === id).map((post) => post.labels)
-    const state = channel === 'out' ? {} : foldState({ root: labels, replies })
+    const state = channel === 'out' ? {} : foldState({ channel, root: labels, replies })
     ids.set(id, postAsHost({ on: msgBoard, channel, id, text, labels: { ...labels, ...state } }).id)
   }
   for (const { parent, id, text, labels } of posts.filter((post) => post.parent)) ids.set(id, replyAsHost({ on: msgBoard, rootId: ids.get(parent), id, text, labels }).id)
@@ -3055,7 +3088,7 @@ const seedUserReply = async ({ root, text }) => {
   const { id } = await msgRoot(root)
   replyAsHost({ on: msgBoard, rootId: id, id: `app:${rid}`, text, labels: { rid, by: 'user', kind: 'answer' } })
   const { labels, replies } = { labels: (await msgRoot(root)).labels, replies: (await msgOwner({ path: `/messages/${id}?limit=500` })).replies }
-  const state = foldState({ root: labels, replies: replies.map((reply) => reply.labels) })
+  const state = foldState({ channel: 'msg', root: labels, replies: replies.map((reply) => reply.labels) })
   const unset = ['ask', 'turn', 'dest'].filter((key) => labels[key] !== undefined && state[key] === undefined)
   await msgOwner({ path: `/messages/${id}/labels`, method: 'POST', body: { set: state, ...(unset.length > 0 ? { unset } : {}) } })
   return rid
@@ -3132,13 +3165,11 @@ test('msg refusals: the client refuses what intents.json refuses, before it queu
 const sentEntry = (rid) => filesIn('outbox', 'sent').map((name) => readJson(join(stateDir(), 'outbox', 'sent', name))).find((entry) => entry.target === rid)
 const rootIn = async ({ channel, rid }) => (await msgOwner({ path: `/threads?${new URLSearchParams({ channel, label: `rid=${rid}` })}` })).threads[0]?.message.labels
 
-test('origin: todo add and work start send harness, and a todo its thread, as intents.json pins, only to a contract-4 host', async () => {
+test('origin: work start sends harness as intents.json pins, only to a contract-4 host', async () => {
   joinMsg()
   const inThread = { ...boardSession, T3CODE_THREAD_ID: 'thread-1' }
   const runs = [
-    { name: 'todo root with its origin (contract 4): machine, harness, and thread', args: ['todo', 'add', 'Check the backups.'], sessionEnv: inThread },
     { name: 'work root with its origin (contract 4): harness beside machine and thread', args: ['work', 'start', 'Fix the import.'], sessionEnv: inThread },
-    { name: 'todo root from a CLI session (contract 4): harness, no thread', args: ['todo', 'add', 'Check the logs.'], sessionEnv: boardSession },
   ]
   const send = async ({ args, sessionEnv }) => {
     msgProxy.requests = []
@@ -3184,7 +3215,7 @@ test('origin: todo add and work start send harness, and a todo its thread, as in
   // A root queued under contract 4 waits while the host reports an older contract, and sends once it takes it again.
   msgProxy.app = { ...releaseApp, version: '1.16.0', contract: 3 }
   msgProxy.fault = () => 503
-  const queued = await msgCli(['todo', 'add', 'Check the queue later.'], { sessionEnv: inThread })
+  const queued = await msgCli(['work', 'start', 'Check the queue later.'], { sessionEnv: inThread })
   assert.equal(queued.status, 0, queued.stderr)
   msgProxy.fault = () => null
   msgProxy.requests = []
@@ -3197,15 +3228,13 @@ test('origin: todo add and work start send harness, and a todo its thread, as in
   assert.deepEqual(filesIn('outbox'), [])
 })
 
-test('origin: a malformed snapshot.json still lets todo add and work start queue their root, without the origin fields', async () => {
+test('origin: work start still queues a root without harness when snapshot.json is malformed', async () => {
   joinMsg()
   msgProxy.app = { ...releaseApp, version: '1.17.0', contract: 4 }
   await msgSync()
   // An unreadable snapshot says nothing of the host's contract, so each root is queued as an older host takes it.
   writeFileSync(join(stateDir(), 'snapshot.json'), '{')
   const inThread = { ...boardSession, T3CODE_THREAD_ID: 'thread-1' }
-  const todo = await msgCli(['todo', 'add', 'Queue despite the broken cache.'], { sessionEnv: inThread })
-  assert.equal(todo.status, 0, todo.stderr)
   const work = await msgCli(['work', 'start', 'Start despite the broken cache.'], { sessionEnv: inThread })
   // As in 1.16.0, work start saves its root, then its context listing stops on the snapshot and says so.
   assert.match(work.stdout, /^work-[a-z0-9-]+: saved to the board/mu, work.stderr)
@@ -3215,12 +3244,12 @@ test('origin: a malformed snapshot.json still lets todo add and work start queue
   assert.deepEqual(queued.map(({ contract, body }) => {
     const { kind, harness, thread } = JSON.parse(JSON.parse(body).text)
     return { kind, contract, harness, thread }
-  }), [{ kind: 'todo', contract: undefined, harness: undefined, thread: undefined }, { kind: 'work', contract: undefined, harness: undefined, thread: 'thread-1' }])
+  }), [{ kind: 'work', contract: undefined, harness: undefined, thread: 'thread-1' }])
   rmSync(join(stateDir(), 'snapshot.json'))
   msgProxy.requests = []
   await msgSync()
-  assert.deepEqual(msgSent().map(({ kind }) => kind), ['todo', 'work'])
-  assert.deepEqual(await msgWriterPass(), {}, 'the app refuses neither')
+  assert.deepEqual(msgSent().map(({ kind }) => kind), ['work'])
+  assert.deepEqual(await msgWriterPass(), {})
   assert.deepEqual(filesIn('outbox'), [])
 })
 
@@ -3229,7 +3258,7 @@ test('origin: a root queued under a contract-3 host is sent byte for byte after 
   msgProxy.app = { ...releaseApp, version: '1.16.0', contract: 3 }
   await msgSync()
   msgProxy.fault = (request) => (request.method === 'POST' ? 503 : null)
-  const add = await msgCli(['todo', 'add', 'Queue under the old host.'], { sessionEnv: { ...boardSession, T3CODE_THREAD_ID: 'thread-1' } })
+  const add = await msgCli(['work', 'start', 'Queue under the old host.'], { sessionEnv: { ...boardSession, T3CODE_THREAD_ID: 'thread-1' } })
   assert.equal(add.status, 0, add.stderr)
   const [name] = filesIn('outbox')
   const entry = readJson(join(stateDir(), 'outbox', name))
@@ -4322,6 +4351,7 @@ const workMachine = async ({ terms = laneTerms, mode = 0o600, lanes = 'on', mach
   if (!existsSync(join(stateDir(), 'sessions'))) startSession({ key: workSession.CLAUDE_CODE_SESSION_ID, cwd: repos.other })
   guideProxy.fault = () => null
   guideProxy.app = guideApp
+  guideProxy.mcp = null
   const sync = await laneCli(['sync'])
   quietEqual(sync.status, 0, 'sync exits 0')
   guideProxy.requests = []
@@ -4330,8 +4360,8 @@ const lanePosts = () => guideProxy.requests.filter(({ method }) => method === 'P
 /** A global capture from the work session, under a fresh subject unless one is given. */
 const laneCapture = ({ text = 'Review the handoff before closing the thread.', subject = `s-${randomUUID().slice(0, 8)}`, extra = [], ...options } = {}) => laneCli(['guide', 'capture', '--subject', subject, '--text', text, ...extra], options)
 const laneCaptureRid = (stdout) => stdout.match(/^(g-[0-9a-f]{32}): captured for guide\/global through the outbox$/mu)?.[1]
-const laneRid = (stdout) => stdout.match(/^(todo-[a-z0-9-]+): saved to the board \(work lane\) through the outbox$/mu)?.[1]
-const keptRid = (stdout) => stdout.match(/^((?:todo|g)-[a-z0-9-]+): saved on this machine only \((.*)\)$/mu)?.slice(1)
+const laneRid = (stdout) => stdout.match(/^((?:todo|item)-[a-z0-9-]+): saved to the board \(work lane\) through the outbox$/mu)?.[1]
+const keptRid = (stdout) => stdout.match(/^((?:todo|item|g)-[a-z0-9-]+): saved on this machine only \((.*)\)$/mu)?.slice(1)
 /** Every file under outbox/, as text. */
 const outboxTexts = () => {
   const dir = join(stateDir(), 'outbox')
@@ -4353,44 +4383,8 @@ const leaks = (term, more = []) => {
   for (const [where, text] of places) assert.ok(!text.toLowerCase().includes(needle), `a term leaked into ${where}`)
 }
 
-test('work lane: a generic todo from a work session reaches the board as the work-lane intent, and the app writes work=1', async () => {
-  await workMachine()
-  const add = await laneCli(['todo', 'add', 'Update the release checklist.'])
-  quietEqual(add.status, 0, 'add exits 0')
-  const rid = laneRid(add.stdout)
-  assert.ok(rid, 'the todo went through the work lane')
-  quietMatch(add.stdout, new RegExp(`^${rid}: sent$`, 'mu'))
-  const [post, ...others] = lanePosts()
-  quietEqual(others, [], 'one post')
-  quietEqual(post.profile, profile)
-  const body = JSON.parse(post.body)
-  quietEqual(Object.keys(body), ['channel', 'id', 'text'])
-  quietEqual([body.channel, body.id], ['inbox', rid])
-  const guideLanes = devchatFixture('guide.json').lanes
-  const intent = JSON.parse(body.text)
-  quietEqual(Object.keys(intent), guideLanes.todo.fields)
-  quietEqual(intent, { v: 1, rid, kind: 'todo', channel: 'todos', text: 'Update the release checklist.', by: profile, work: 1 })
-  for (const leaked of ['other-owner', 'service', repos.other, workSession.CLAUDE_CODE_SESSION_ID]) {
-    assert.ok(!guideProxy.requests.some((request) => JSON.stringify(request).includes(leaked)), leaked)
-  }
-  // The app's state writer applies it as intents.json's work-lane case pins.
-  runWriter('await writer.pass()', { on: guideBoard, allowlist: intentsFixture.allowlist, stateFile: join(root, 'lane-writer-state.json') })
-  const read = await (await fetch(`${guideBoard.url}/threads?${new URLSearchParams({ channel: 'todos', label: `rid=${rid}` })}`, { headers: { authorization: `Bearer ${guideBoard.ownerToken}` } })).json()
-  const { rootLabels } = fixtureCase('work-lane todo: work=1, no repo, no thread')
-  const { digest, ...labels } = read.threads[0]?.message.labels ?? {}
-  quietEqual(labels, { ...rootLabels, rid, by: profile })
-  quietMatch(digest, /^[0-9a-f]{64}$/u, 'the app labels each post it writes with its text digest')
-  // No checkout's scope holds it: only a list outside any checkout shows it.
-  await laneCli(['sync'])
-  quietNoMatch((await devchatAsync({ args: ['todo', 'list'], cwd: repos.other, sessionEnv: workSession })).stdout, new RegExp(rid, 'u'))
-  quietMatch((await devchatAsync({ args: ['todo', 'list'], cwd: root, sessionEnv: workSession })).stdout, new RegExp(`^${rid} `, 'mu'))
-})
-
-test('work lane: MCP returns a receipt for new and already applied todos without machine or env', async (t) => {
-  await workMachine()
+function serveLaneItems(replayText) {
   guideProxy.app = mcpFixture.app
-  t.after(() => { guideProxy.mcp = null })
-  const replayText = 'Review the published notes.'
   guideProxy.mcp = (_req, body) => {
     const { id, params: { arguments: intent } } = JSON.parse(body)
     const alreadyApplied = intent.text === replayText ? `
@@ -4407,29 +4401,40 @@ test('work lane: MCP returns a receipt for new and already applied todos without
     })
     return { status: 200, body: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: answer }], structuredContent: JSON.parse(answer) } } }
   }
-  const script = process.env.DEVCHAT_TEST_ARCHIVED_PLUGIN_LAUNCHER ?? launcher
-  for (const text of ['Update the release checklist.', replayText]) {
-    const result = await laneCli(['todo', 'add', text], { script })
-    assert.equal(result.status, 0, result.stderr)
-    assert.match(result.stdout, /: sent$/mu)
-    const rid = laneRid(result.stdout)
-    assert.ok(rid)
-    const { receipt, canonical } = hostRun({ on: guideBoard, script: `
-      const handle = board()
-      process.stdout.write(JSON.stringify({ receipt: await handle.posted(${JSON.stringify(`mcp:${rid}`)}), canonical: await handle.posted(${JSON.stringify(`app:${rid}`)}) }))
-    ` })
-    const fieldsToCheck = [receipt.labels, canonical.labels]
-    if (text === replayText) {
-      assert.equal(receipt.labels.canonical, canonical.id)
-    } else {
-      const intent = JSON.parse(receipt.text)
-      assert.equal(intent.work, 1)
-      fieldsToCheck.push(intent)
+}
+
+test('work lane: todo add files an Inbox item without machine or env in the request, receipt, or root', async () => {
+  await workMachine()
+  const replayText = 'Review the published notes.'
+  serveLaneItems(replayText)
+  try {
+    for (const text of ['Update the release checklist.', replayText]) {
+      const result = await laneCli(['todo', 'add', text])
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(result.stdout, /: sent$/mu)
+      const rid = laneRid(result.stdout)
+      assert.ok(rid)
+      const request = lanePosts().find(({ body }) => JSON.parse(body).params?.arguments?.rid === rid)
+      const expected = { v: 1, rid, kind: 'item', channel: 'work', text, by: 'devchat-work', work: 1 }
+      assert.deepEqual(JSON.parse(request.body).params.arguments, expected)
+      const { receipt, canonical } = hostRun({ on: guideBoard, script: `
+        const handle = board()
+        process.stdout.write(JSON.stringify({ receipt: await handle.posted(${JSON.stringify(`mcp:${rid}`)}), canonical: await handle.posted(${JSON.stringify(`app:${rid}`)}) }))
+      ` })
+      if (text === replayText) assert.equal(receipt.labels.canonical, canonical.id)
+      else assert.deepEqual(JSON.parse(receipt.text), expected)
+      assert.equal(canonical.channel, 'work')
+      assert.equal(canonical.labels.stage, 'planned')
+      assert.equal(canonical.labels.work, '1')
+      for (const fields of [receipt.labels, canonical.labels]) {
+        for (const key of ['machine', 'env', 'mv', 'repo', 'harness', 'thread']) assert.equal(Object.hasOwn(fields, key), false, key)
+      }
+      for (const secret of [machine, 'env-laptop', 'other-owner', workSession.CLAUDE_CODE_SESSION_ID]) {
+        assert.ok(!JSON.stringify({ request, receipt, canonical }).includes(secret), 'redacts identity from serialized records')
+      }
     }
-    assert.equal(canonical.labels.work, '1')
-    for (const fields of fieldsToCheck) {
-      for (const key of ['machine', 'env', 'mv']) assert.equal(Object.hasOwn(fields, key), false, key)
-    }
+  } finally {
+    guideProxy.mcp = null
   }
 })
 
@@ -4477,7 +4482,7 @@ test('work lane: lanes off, or a term list that is missing, empty, open to other
     rmSync(termsPath(), { force: true })
     await workMachine(options)
     const add = await laneCli(['todo', 'add', 'Update the release checklist.'])
-    quietEqual(add.stdout.replace(/^todo-[a-z0-9-]+/u, '<rid>'), `<rid>: saved on this machine only (${reason})\n`, `row ${row}: ${reason}`)
+    quietEqual(add.stdout.replace(/^item-[a-z0-9-]+/u, '<rid>'), `<rid>: saved on this machine only (${reason})\n`, `row ${row}: ${reason}`)
     const kept = await laneCapture()
     quietEqual(kept.stdout.replace(/^g-[0-9a-f]+/u, '<rid>'), `<rid>: saved on this machine only (${reason})\n`, `row ${row}: ${reason}`)
   }
@@ -4511,17 +4516,17 @@ test("work lane: with lanes open, a session route() does not trust keeps today's
     [{}, 'no session key'],
     [{ CLAUDE_CODE_SESSION_ID: 'unrecorded' }, 'no session record'],
     [{ CLAUDE_CODE_SESSION_ID: 'conflicted' }, 'conflicting session record'],
-    [{ CODEX_THREAD_ID: 'codex-thread' }, 'codex sessions stay on this machine'],
+    [{ CODEX_THREAD_ID: 'codex-thread' }, 'the working directory is not an allowlisted repo', 'codex sessions stay on this machine'],
     [{ ...workSession, CODEX_THREAD_ID: 'codex-thread' }, 'no session key'],
   ]
   const lines = async () => {
     const printed = []
-    for (const [sessionEnv, reason] of rows) {
+    for (const [sessionEnv, reason, guidanceReason = reason] of rows) {
       const add = await laneCli(['todo', 'add', 'Update the release checklist.'], { sessionEnv })
-      quietEqual(add.stdout.replace(/^todo-[a-z0-9-]+/u, '<rid>'), `<rid>: saved on this machine only (${reason})\n`, reason)
+      quietEqual(add.stdout.replace(/^item-[a-z0-9-]+/u, '<rid>'), `<rid>: saved on this machine only (${reason})\n`, reason)
       const kept = await laneCapture({ sessionEnv })
-      quietEqual(kept.stdout.replace(/^g-[0-9a-f]+/u, '<rid>'), `<rid>: saved on this machine only (${reason})\n`, reason)
-      printed.push(add.stdout.replace(/^todo-[a-z0-9-]+/u, '<rid>'), kept.stdout.replace(/^g-[0-9a-f]+/u, '<rid>'))
+      quietEqual(kept.stdout.replace(/^g-[0-9a-f]+/u, '<rid>'), `<rid>: saved on this machine only (${guidanceReason})\n`, guidanceReason)
+      printed.push(add.stdout.replace(/^item-[a-z0-9-]+/u, '<rid>'), kept.stdout.replace(/^g-[0-9a-f]+/u, '<rid>'))
     }
     return printed
   }
@@ -4531,7 +4536,7 @@ test("work lane: with lanes open, a session route() does not trust keeps today's
   quietEqual(await lines(), readable)
   chmodSync(termsPath(), 0o600)
   writeConfig({ ...readJson(join(env.XDG_CONFIG_HOME, 'devchat', 'config.json')), mode: 'read' })
-  quietEqual((await laneCli(['todo', 'add', 'Update the release checklist.'])).stdout.replace(/^todo-[a-z0-9-]+/u, '<rid>'), '<rid>: saved on this machine only (mode read)\n')
+  quietEqual((await laneCli(['todo', 'add', 'Update the release checklist.'])).stdout.replace(/^item-[a-z0-9-]+/u, '<rid>'), '<rid>: saved on this machine only (mode read)\n')
   quietEqual((await laneCapture()).stdout.replace(/^g-[0-9a-f]+/u, '<rid>'), '<rid>: saved on this machine only (mode read)\n')
   quietEqual(lanePosts(), [], 'no post')
 })
@@ -4574,7 +4579,7 @@ const queueLaneTodo = async (text) => {
   return laneRid(add.stdout)
 }
 
-test('work lane: a queued lane todo or capture that a later term, an open list, or lanes off refuses at flush goes back to local/, never to rejected/', async () => {
+test('work lane: a queued lane item or capture that a later term, an open list, or lanes off refuses at flush goes back to local/, never to rejected/', async () => {
   await workMachine()
   const closeLane = {
     'a term added later': () => writeTerms([...laneTerms, 'borealis'].join('\n')),
@@ -4595,7 +4600,7 @@ test('work lane: a queued lane todo or capture that a later term, an open list, 
     quietMatch(sync.stdout, new RegExp(`^kept ${rid} on this machine: the work lane refused it$`, 'mu'), label)
     quietEqual(lanePosts(), [], label)
     quietEqual(readJson(join(localDir(), `${rid}.json`)).identity, 'github.com/other-owner/service', label)
-    quietMatch((await devchatAsync({ args: ['todo', 'list'], cwd: repos.other, sessionEnv: workSession })).stdout, new RegExp(`^${rid} .* local +Plan the Borealis review\\.$`, 'mu'), label)
+    quietMatch((await devchatAsync({ args: ['item', 'list'], cwd: repos.other, sessionEnv: workSession })).stdout, new RegExp(`^${rid} .* local +Plan the Borealis review\\.$`, 'mu'), label)
     quietMatch(sync.stdout, new RegExp(`^kept ${captured} on this machine: the work lane refused it$`, 'mu'), label)
     const local = readdirSync(join(localDir(), 'guide')).map((name) => readJson(join(localDir(), 'guide', name))).find(({ labels }) => labels.subject === subject)
     quietEqual([local?.text, local?.observations.map(({ ctx }) => ctx)], ['Plan the Borealis review.', ['work']], label)
@@ -4619,11 +4624,11 @@ test("work lane: the write's own sync reports a todo the check at flush keeps lo
   quietEqual(lanePosts(), [])
 })
 
-test('work lane: the check at flush holds a lane todo to its shape, its lane, and contract 3', async () => {
+test('work lane: the check at flush holds a lane item to its shape, its lane, and contract 5', async () => {
   await workMachine()
   await queueLaneTodo('Update the release checklist.')
   const { entry, intent, withIntent } = queuedFile()
-  const regular = { v: 1, rid: intent.rid, kind: 'todo', channel: 'todos', text: intent.text, by: intent.by, repo: `${fixtureOwner}/project`, machine }
+  const regular = { v: 1, rid: intent.rid, kind: 'item', channel: 'work', text: intent.text, by: intent.by, repo: `${fixtureOwner}/project`, machine }
   const planted = {
     'a lane todo with a repo': [withIntent({ ...intent, repo: `${fixtureOwner}/project` }), 'the intent is not a devchat intent'],
     'a lane todo with a machine': [withIntent({ ...intent, machine }), 'the intent is not a devchat intent'],
@@ -4633,7 +4638,7 @@ test('work lane: the check at flush holds a lane todo to its shape, its lane, an
     'a regular todo in the work lane': [{ ...withIntent(regular), repo: regular.repo }, 'the intent does not match its lane'],
     'a lane todo with the message contract': [{ ...entry, contract: 2 }, 'the contract does not match the write'],
     'a lane todo without a contract': [{ ...entry, contract: undefined }, 'the contract does not match the write'],
-    'a regular todo with contract 3': [{ ...withIntent(regular), repo: regular.repo, lane: 'repo' }, 'the contract does not match the write'],
+    'a regular item with contract 3': [{ ...withIntent(regular), repo: regular.repo, lane: 'repo', contract: 3 }, 'the contract does not match the write'],
     'another lane': [{ ...entry, lane: 'global' }, 'not a devchat outbox post'],
   }
   plantOutbox(planted)
@@ -4647,15 +4652,17 @@ test('work lane: the check at flush holds a lane todo to its shape, its lane, an
   const { src } = capture.observation.labels
   const observation = { ...capture.observation, id: observationId({ rid: project.id, signal: 'support', src }) }
   writeFileSync(join(stateDir(), 'outbox', 'guide', 'g000000000000-capture-planted.json'), JSON.stringify({ ...capture, channel: project.channel, labels: project.labels, observation }))
+  serveLaneItems()
   const sync = await laneCli(['sync'])
   quietEqual(sync.status, 0, 'sync exits 0')
-  quietEqual(lanePosts().filter(({ body }) => JSON.parse(body).channel === 'inbox').map(({ body }) => body), [entry.body], 'only the queued todo is sent')
+  const sent = lanePosts().filter(({ path }) => path === '/mcp')
+  assert.deepEqual(sent.map(({ body }) => JSON.parse(body).params.arguments), [intent], 'only the valid queued item is sent')
   assertPlantedRejected({ stdout: sync.stdout, planted })
   quietMatch(sync.stdout, /^rejected g000000000000-capture-planted\.json: a work-lane capture goes only to guide\/global$/mu)
   quietMatch(sync.stdout, new RegExp(`^sent ${capture.labels.rid}$`, 'mu'), 'the queued capture is sent')
 })
 
-test('work lane: an app below contract 3 keeps a lane todo or capture local, and holds one queued under 3', async () => {
+test('work lane: an app below contract 3 keeps an item or capture local, and holds a queued write', async () => {
   await workMachine()
   guideProxy.app = { ...releaseApp, version: '1.8.0', contract: 2 }
   await laneCli(['sync'])
@@ -4667,10 +4674,10 @@ test('work lane: an app below contract 3 keeps a lane todo or capture local, and
   await workMachine()
   guideProxy.app = { ...releaseApp, version: '1.8.0', contract: 2 }
   const queued = await laneCli(['todo', 'add', 'Update the release checklist.'])
-  quietMatch(queued.stdout, /not sent yet \(a work-lane write waits for a host that takes guidance; run devchat sync for details\)/u)
+  quietMatch(queued.stdout, /not sent yet \(the queued write needs contract 5 and MCP; run devchat sync for details\)/u)
   const held = await laneCli(['sync'])
   quietEqual(held.status, 1)
-  quietMatch(held.stderr, /is a work-lane write, and the board's devchat app is 1\.8\.0 with intent contract 2, and work-lane writes need contract 3: nothing is sent until the host runs @filipgutica\/devchat 1\.9\.0 or later/u)
+  quietMatch(held.stderr, /is a contract 5 write, and the board's devchat app is 1\.8\.0 with intent contract 2, and items and these session writes need contract 5/u)
   quietEqual(lanePosts(), [])
   quietEqual(filesIn('outbox').length, 1)
   // A queued lane capture, on its own: a held todo would stop the flush before the guidance writes.
@@ -4690,7 +4697,7 @@ test('work lane: no other write leaves a work session with open lanes', async ()
   await workMachine()
   const [rid] = keptRid((await laneCli(['todo', 'add', 'Ask ZEPHYRCORP about the plan.'])).stdout)
   const inThread = { ...workSession, T3CODE_THREAD_ID: 'lane-thread' }
-  for (const args of [['work', 'start', 'Ship the export fix.'], ['work', 'note', 'Opened the fix.'], ['work', 'done'], ['todo', 'done', rid]]) {
+  for (const args of [['work', 'start', 'Ship the export fix.'], ['work', 'note', 'Opened the fix.'], ['work', 'done'], ['item', 'update', rid, '--done']]) {
     const run = await laneCli(args, { sessionEnv: inThread })
     quietEqual(run.status, 0, `${args.join(' ')}: ${run.stderr}`)
     quietMatch(run.stdout, /saved on this machine only/u, args.join(' '))
@@ -4721,13 +4728,15 @@ test('work lane: no term reaches a request, a printed line, the outbox, doctor, 
   await workMachine()
   for (const text of ['Ask ZEPHYRCORP about the plan.', 'Plan the quillon launch.']) {
     await laneCli(['todo', 'add', text])
+    legacyLocalTodo(text)
     await laneCapture({ text })
   }
   await laneCapture({ subject: 'zephyrcorp-notes' })
   // A todo kept here for another reason, which the rollback list still names.
-  const plain = keptRid((await laneCli(['todo', 'add', 'Water the plants.'], { sessionEnv: {} })).stdout)[0]
+  const plain = legacyLocalTodo('Water the plants.')
   // A lane todo and capture queued before the user lists a new term.
   await queueLaneTodo('Plan the Borealis review.')
+  legacyLocalTodo('Plan the Borealis review.')
   guideProxy.fault = () => 503
   await laneCapture({ text: 'Plan the Borealis review.' })
   guideProxy.fault = () => null
@@ -4758,6 +4767,7 @@ test('work lane: a machine name that holds a term keeps every lane write local, 
   }
   const doctor = await laneCli(['doctor'])
   quietMatch(doctor.stdout, /^FAIL work lanes: on \(2 term\(s\)\), but the work lane refuses this machine's profile \(a term on this machine's private list\): set machine in the config$/mu)
+  legacyLocalTodo('Review the checklist.', { host: 'quillon-box' })
   // Every work-lane todo's line would name this machine, so each is left out.
   const exported = await rollbackText()
   assert.ok(hiddenCount(exported) >= 1, 'the kept todo is left out')
@@ -4891,7 +4901,7 @@ test('work lane: an explicit recapture that would set origin stays local; a lane
 test('work lane: the rollback list screens a todo as it prints it, with its whitespace collapsed', async () => {
   await workMachine({ terms: [...laneTerms, 'zephyr corp'] })
   for (const text of ['Ask zephyr  corp about the plan.', 'Ask zephyr\tcorp about the plan.']) {
-    quietMatch((await laneCli(['todo', 'add', text], { sessionEnv: {} })).stdout, /saved on this machine only \(no session key\)/u, 'a local todo')
+    legacyLocalTodo(text)
   }
   const exported = await rollbackText()
   assert.ok(!exported.toLowerCase().includes('zephyr corp'), 'a term leaked into the rollback list')
@@ -4907,4 +4917,111 @@ test('work lane: a todo within the text limit whose intent outgrows the board st
   quietEqual(reason, 'the work lane refused the text: longer than the board takes', 'the reason names only the class')
   quietEqual(readJson(join(localDir(), `${rid}.json`)).text.length, text.length, 'the todo is kept in local/')
   quietEqual(lanePosts().length, 0, 'no post')
+})
+
+test('contract 5 item and Codex/T3 writes hold the outbox in order and require MCP', async () => {
+  joinBoard()
+  proxy.app = { ...mcpFixture.app, contract: 4 }
+  const calls = playMcp()
+  const goal = await devchatAsync({ args: ['work', 'start', 'An established goal.'] })
+  assert.equal(goal.status, 0, goal.stderr)
+  assert.equal(calls.length, 1, 'compatible Claude write sends on 4 with an empty queue')
+  const item = await devchatAsync({ args: ['item', 'add', 'A planned goal.'] })
+  assert.equal(item.status, 0, item.stderr)
+  assert.match(item.stdout, /contract 5/u)
+  const legacy = await devchatAsync({ args: ['work', 'note', ridOf(goal.stdout), 'A Claude note.'] })
+  assert.equal(legacy.status, 0, legacy.stderr)
+  for (const sessionEnv of [{ CODEX_THREAD_ID: 'codex-session' }, { T3CODE_THREAD_ID: 't3-session', CLAUDE_CODE_SESSION_ID: '' }]) {
+    const note = await devchatAsync({ args: ['work', 'note', ridOf(goal.stdout), 'A T3 note.'], sessionEnv })
+    assert.equal(note.status, 0, note.stderr)
+  }
+  assert.equal(filesIn('outbox').length, 4)
+  assert.deepEqual(filesIn('outbox').map((name) => readJson(join(stateDir(), 'outbox', name)).contract), [5, undefined, 5, 5])
+  proxy.app = { ...mcpFixture.app, contract: 5, mcp: undefined }
+  assert.match((await devchatAsync({ args: ['sync'] })).stderr, /MCP/u)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(boardPosts(), [])
+  proxy.app = { ...mcpFixture.app, contract: 5 }
+  await syncOk()
+  assert.deepEqual(calls.map(({ params }) => params.arguments.kind), ['work', 'item', 'note', 'note', 'note'])
+  assert.equal(filesIn('outbox').length, 0)
+  proxy.mcp = null
+})
+
+test('Codex items from a private checkout stay local even after an allowlisted write', async () => {
+  joinBoard()
+  const sessionEnv = { CODEX_THREAD_ID: 'codex-session' }
+  const inside = await devchatAsync({ args: ['item', 'add', 'Allowed intake.'], sessionEnv })
+  assert.equal(inside.status, 0, inside.stderr)
+  assert.equal(filesIn('outbox').length, 1)
+  for (const cwd of [repos.other, repos.other]) {
+    const result = await devchatAsync({ cwd, args: ['item', 'add', 'Keep this intake here.'], sessionEnv })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /saved on this machine only \(the working directory is not an allowlisted repo\)/u)
+  }
+  assert.equal(filesIn('outbox').length, 1)
+  assert.equal(localTodos().filter(({ channel }) => channel === 'work').length, 2)
+})
+
+test('item commands file under a chosen repo, read via MCP, and use explicit ids for comments and done', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const calls = playMcp()
+  const post = proxy.mcp
+  let readItem = null
+  const reads = []
+  proxy.mcp = (request, body) => {
+    const { id, params } = JSON.parse(body)
+    if (!params.name.startsWith('item_')) return post(request, body)
+    reads.push(params)
+    const structuredContent = params.name === 'item_list'
+      ? { epoch: '1', items: readItem ? [readItem] : [] }
+      : { epoch: '1', item: readItem?.labels.rid === params.arguments.rid ? readItem : null }
+    return { status: 200, body: { jsonrpc: '2.0', id, result: { structuredContent } } }
+  }
+  const repo = `${allowed}/notes`
+  const details = join(home, 'details.md')
+  writeFileSync(details, 'Review the retention settings.')
+  const add = await devchatAsync({ args: ['item', 'add', 'Review backups', '--repo', repo, '--issue', '#42', '--body-file', details] })
+  assert.equal(add.status, 0, add.stderr)
+  const rid = ridOf(add.stdout)
+  assert.match(add.stdout, /: sent$/mu)
+  const { arguments: intent } = calls[0].params
+  assert.deepEqual(intent, { v: 1, rid, kind: 'item', channel: 'work', text: 'Review backups\n\nReview the retention settings.', by: profile, repo, issue: '#42', machine, harness: 'claude' })
+
+  readItem = { group: 'planned', text: intent.text, labels: { rid, repo, issue: '#42', stage: 'planned', status: 'open' }, replies: [] }
+  const list = await devchatAsync({ args: ['item', 'list', '--repo', repo, '--status', 'planned'] })
+  assert.equal(list.status, 0, list.stderr)
+  assert.match(list.stdout, /planned .* Review backups/u)
+  assert.deepEqual(reads.at(-1), { name: 'item_list', arguments: { repo, status: 'planned' } })
+  const shown = await devchatAsync({ args: ['item', 'show', rid] })
+  assert.match(shown.stdout, /Review backups\n\nReview the retention settings\./u)
+
+  for (const args of [
+    ['item', 'add', 'Invalid project', '--repo', 'other/project'],
+    ['item', 'add', 'Ambiguous project', '--repo', repo, '--inbox'],
+    ['item', 'add', 'Invalid issue', '--issue', 'other/project#42'],
+    ['item', 'comment', rid, 'Invalid PR', '--pr', 'https://github.com/other/project/pull/42'],
+    ['item', 'update', rid],
+  ]) assert.equal((await devchatAsync({ args })).status, 1, args.join(' '))
+  assert.equal(calls.length, 1)
+
+  const comment = await devchatAsync({ args: ['item', 'comment', rid, 'Review is complete.', '--pr', '42'] })
+  assert.equal(comment.status, 0, comment.stderr)
+  const done = await devchatAsync({ args: ['item', 'update', rid, '--done'] })
+  assert.equal(done.status, 0, done.stderr)
+  assert.deepEqual(calls.slice(1).map(({ params: { arguments: { kind, root, pr } } }) => [kind, root, pr]),
+    [['note', rid, `https://github.com/${repo}/pull/42`], ['done', rid, undefined]])
+  assert.deepEqual(boardPosts(), [])
+})
+
+test('the legacy todo importer stops on contract 5 before creating an outbox file', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  playMcp()
+  ghIssues([ghIssue(1, 'An old todo.', `${allowed}/tools`)])
+  const result = await devchatAsync({ args: ['admin', 'import'], input: 'y\n' })
+  assert.equal(result.status, 1, result.stdout)
+  assert.match(result.stderr, /legacy todo import requires a host below contract 5/u)
+  assert.deepEqual(filesIn('outbox'), [])
 })

@@ -52,7 +52,8 @@ export async function startHub(t: TestContext, { silent = [], todoOnly = [], ans
         const at = ++n
         const base = { v: 1, by: `${machine}-claude`, repo: 'example/devchat', machine, harness: 'claude', thread: launched.threadId } as const
         const submitRoot = directInbox.includes(machine) ? host.submit : host.submitVerified
-        await submitRoot({ ...base, rid: `demo-todo-${at}`, kind: 'todo', channel: 'todos', text: todoText(machine) })
+        const { thread: _thread, ...origin } = base
+        await submitRoot({ ...origin, rid: `demo-todo-${at}`, kind: 'item', channel: 'work', text: todoText(machine) })
         if (!todoOnly.includes(machine)) {
           await submitRoot({ ...base, rid: `demo-work-${at}`, kind: 'work', channel: 'work', text: workText(machine) })
           await host.submit({ v: 1, by: `${machine}-claude`, rid: `demo-ask-${at}`, kind: 'ask', root: `demo-work-${at}`, text: questionText })

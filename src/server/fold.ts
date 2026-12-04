@@ -1,14 +1,16 @@
+import { channels } from '../shared/layout.ts'
+
 type Labels = Record<string, string>
 
 /** The root labels the fold owns: every other root label is set once, when the root is written. */
 export const isStateLabel = (key: string) => key === 'status' || key === 'ask' || key === 'turn' || key === 'dest'
-  || key.startsWith('pr.')
+  || key === 'stage' || key.startsWith('pr.')
 
 /**
  * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
  * writer then folds every thread again once, so existing roots get them too.
  */
-export const foldVersion = 2
+export const foldVersion = 3
 
 /**
  * A root's state labels from its own labels and its replies' labels, in board log order: the §2
@@ -22,8 +24,13 @@ export const foldVersion = 2
  * `kind=react` and changes no root label. A queue applies only to the user's message root while it
  * has no `ask`, and reopens it when resolved; ingest refuses one on any other root.
  */
-export function foldState({ root, replies }: { root: Labels; replies: readonly Labels[] }): Labels {
+export function foldState({ channel, root, replies }: { channel: string; root: Labels; replies: readonly Labels[] }): Labels {
   const state: Labels = { status: root.kind === 'summary' ? 'done' : 'open' }
+  const work = channel === channels.work
+  if (work) {
+    const legacyStarted = root.item === undefined && (root.project !== undefined || (root.by !== undefined && root.by !== 'user'))
+    state.stage = legacyStarted ? 'started' : 'planned'
+  }
   const clearAsk = () => {
     delete state.ask
     delete state.turn
@@ -40,11 +47,14 @@ export function foldState({ root, replies }: { root: Labels; replies: readonly L
         state.ask = 'answered'
         state.turn = post.rid
         break
-      case 'note':
+      case 'note': {
+        const prs = Object.entries(post).filter(([key]) => key.startsWith('pr.'))
+        for (const [key, url] of prs) linkPr(state, key, url)
+        if (work && prs.length > 0 && (state.status === 'done' || state.status === 'dropped')) break
         clearAsk()
         state.status = 'open'
-        for (const [key, url] of Object.entries(post)) if (key.startsWith('pr.')) linkPr(state, key, url)
         break
+      }
       case 'ask':
         if (post.rid === undefined) break
         state.ask = 'open'

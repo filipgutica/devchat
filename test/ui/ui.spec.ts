@@ -29,7 +29,7 @@ test('Needs you lists open and blocked questions first, then the threads the use
   await host.submit({ ...agent, rid: 'ask-b', root: 'work-b', kind: 'ask', block: 1, text: 'May I restart the service?' })
   await host.submit({ ...agent, rid: 'work-c', kind: 'work', channel: 'work', text: 'Fix the docs build.', repo: 'example/two' })
   await host.submit({ ...agent, rid: 'ask-c', root: 'work-c', kind: 'ask', text: 'Keep the old URL?' })
-  await host.submit({ ...agent, rid: 'todo-d', kind: 'todo', channel: 'todos', text: 'A plain todo waits for no one.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-d', kind: 'todo', channel: 'todos', text: 'A plain todo waits for no one.' })
   await host.pass()
   await open(page, host)
   // Answer C in its thread, so it moves to the second list.
@@ -59,8 +59,8 @@ test('Needs you lists open and blocked questions first, then the threads the use
 })
 
 test('A channel lists its own todos and work items, by tab; #global holds those with no repo', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-g', kind: 'todo', channel: 'todos', text: 'Global todo.' })
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Project todo.', repo: 'example/one' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-g', kind: 'todo', channel: 'todos', text: 'Global todo.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Project todo.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Project work.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'work-g', kind: 'work', channel: 'work', text: 'Global work.' })
   await host.pass()
@@ -88,7 +88,7 @@ test('A channel lists its own todos and work items, by tab; #global holds those 
 })
 
 test('The composer adds a todo or a work item to the channel in view, saved by the user', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Makes the channel.', repo: 'example/one' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Makes the channel.', repo: 'example/one' })
   await host.pass()
   await open(page, host, '#/repo/example/one')
   // "Saved to the board" belongs to a write that happened: none before, and gone once the user types again.
@@ -355,9 +355,9 @@ test('Resolve hides a thread from the default view; Show resolved lists it with 
 })
 
 test('Search finds a resolved thread', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Feed the parrot.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Feed the parrot.' })
   await host.submit({ ...agent, rid: 'done-1', root: 'todo-1', kind: 'done', text: '' })
-  await host.submit({ ...agent, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Walk the dog.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Walk the dog.' })
   await host.pass()
   await open(page, host, '#/global')
   await expect(page.getByText('Feed the parrot.')).toHaveCount(0)
@@ -558,7 +558,7 @@ test('A retry refused with 503 keeps the unconfirmed write: after recovery, Retr
 })
 
 test('Resolve stays locked after the board confirms it until a read of the thread finishes after that', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
   await host.pass()
   await open(page, host, '#/global?thread=todo-1')
   const pane = page.getByRole('complementary', { name: /Thread/ })
@@ -585,7 +585,7 @@ test('Resolve stays locked after the board confirms it until a read of the threa
 })
 
 test('An unconfirmed resolve survives closing the pane: reopened, it offers Retry or Discard, and Retry replays the same rid', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
   await host.pass()
   await open(page, host, '#/global?thread=todo-1')
   const pane = page.getByRole('complementary', { name: /Thread/ })
@@ -608,7 +608,7 @@ test('An unconfirmed resolve survives closing the pane: reopened, it offers Retr
 })
 
 test('While a resolve is unconfirmed, Resolve stays locked; only Retry or Discard moves past it', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
   await host.pass()
   await open(page, host, '#/global?thread=todo-1')
   const pane = page.getByRole('complementary', { name: /Thread/ })
@@ -924,13 +924,13 @@ test.describe('without a guard', () => {
 })
 
 test('The page polls every 15 s; offline it says so, keeps what it shows, and disables sending', { tag: '@composer' }, async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Already here.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Already here.' })
   await host.pass()
   await page.clock.install()
   await open(page, host, '#/global')
   await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
 
-  await host.submit({ ...agent, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Arrived later.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Arrived later.' })
   await host.pass()
   await page.clock.runFor(14_000)
   await expect(rows(page, 'Open todos in #global')).toHaveCount(1)
@@ -991,7 +991,7 @@ test('On a phone the thread replaces the list; Back, or the browser\'s Back, ret
 })
 
 test('On a phone the offline notice shows over an open thread, and Resolve is disabled', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
+  await host.seedLegacyTodo({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Water the plants.' })
   await host.pass()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.clock.install()
@@ -1978,7 +1978,7 @@ for (const { tab, label } of [{ tab: '', label: 'New todo in #global' }, { tab: 
 }
 
 test('On a phone a long list scrolls behind the pinned composer, and its last row ends above it @composer', async ({ page, host }) => {
-  for (let n = 1; n <= 30; n++) await host.submit({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `Todo ${n}.` })
+  for (let n = 1; n <= 30; n++) await host.seedLegacyTodo({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `Todo ${n}.` })
   await host.pass()
   await page.setViewportSize(phone)
   await open(page, host, '#/global')

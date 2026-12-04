@@ -145,7 +145,7 @@ export async function runDemo({ t3, serve, machines, model, out, log, browser, r
     // Wait: one todo and one open question per seeded machine, from this run (made after it started).
     const missing = await waitFor({
       timeoutMs: seedTimeoutMs, ...(pollMs === undefined ? {} : { pollMs }), missing: async () => {
-        const [todos, questions] = await Promise.all([openRoots(serve, 'todos'), openQuestions(serve)])
+        const [todos, questions] = await Promise.all([openRoots(serve, 'work'), openQuestions(serve)])
         const left: string[] = []
         for (const entry of demo.machines.filter(({ seeded, seenAt }) => seeded && !seenAt)) {
           // Ignoring case: a root that came in through inbox carries the machine's own name for itself (P9).

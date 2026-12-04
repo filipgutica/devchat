@@ -103,27 +103,23 @@ codex plugin add devchat@devchat                    # then restart Codex
   injects guidance at session start, on a prompt, and after a merge or a pull
   request, from local files only. Before that it prints nothing. It opens no
   network connection and steps aside on any error.
-- **Router:** A write can reach the board only from a recorded Claude Code
-  session, in mode `readwrite`, when the starting repository and the working
-  directory are both GitHub repositories whose owner is on your allowlist.
-  Everything else stays on the machine, except a generic todo or global
-  learning from a work repo when you turn on the work lanes for that machine
-  and keep a private term list. A board write waits in the outbox
-  until a sync sends it: right after the write, from a 15-minute timer, or
-  with `devchat sync`. Mode `read` pulls the board and sends nothing.
-- **Work items:** An agent runs `devchat work start` when work starts, `work
-  note` to hand off or ask you a question, and `work done` at wrap-up.
-  `work start` also prints this repo's open items and every reply you left
-  for an agent, with the one call that answers it. While a reply waits, a
-  note that does not answer it changes nothing, and `work done` sends
-  nothing.
+- **Router:** Board writes need mode `readwrite` and an allowlisted working
+  repository. Claude Code also needs a session record from an allowlisted
+  starting repo. Codex and T3 sessions use the working repository. With work
+  lanes enabled, a generic capture from a work checkout can go to Inbox after
+  the client checks its private term list. The outbox sends on the next sync.
+- **Items:** File a planned item with `devchat item add "<title>"`. Pass
+  `--repo owner/name` to file under another project or `--inbox` to leave the
+  project empty. Use `item list`, `item show <rid>`, `item comment <rid> "<text>"`,
+  and `item update <rid> --done` to follow up. `todo add` also files an item.
+  The older `work` commands still handle starting work and pending replies.
 - **Messages:** The coordinator answers the messages you write in the devchat
   UI with `devchat msg post`, `msg reply`, and `msg queue`. A queued message
   waits for the repo that does the work, and `work start` there prints it with
   the call that answers it. The coordinator acts only on a delivery that
   `devchat msg verify` reads from the board, and records each with `msg ack`.
   Messages need devchat 1.5.0 or later on the host.
-- **Moving from the todos skill:** `devchat admin import` previews the open
+- **Moving from the todos skill on a host below contract 5:** `devchat admin import` previews the open
   issues of your private todos repo and, once you approve, imports each as a
   todo: to the board when its `From:` repo is on your allowlist, otherwise on
   the machine. `devchat admin export --rollback` prints the `gh` commands that
@@ -142,3 +138,12 @@ codex plugin add devchat@devchat                    # then restart Codex
 - **Antigravity:** The hook does not run, so every write stays on the machine.
 
 The skill's [SKILL.md](plugin/skills/devchat/SKILL.md) lists the commands agents call.
+
+### Contract 5 upgrade
+
+1. Pause ordinary CLI writers across the fleet. Drain existing queues against the contract 4 host with `devchat sync` on every machine. Confirm that the outboxes are empty before permitting the first planned contract 5 smoke write.
+2. Install the new client on every machine. File one disposable item while the host still reports contract 4. The CLI should report that it needs contract 5 and keep it queued. Any entry after it waits too.
+3. Confirm that the outboxes hold only the planned smoke write, that the old receipts settled, and that the old host applied its inbox. Export the board and run `node scripts/fold-preview.ts <export.json>` from this checkout. Review the output by item ID, then take the offline backup. [Backup and restore runbook](docs/restore.md)
+4. Install the host and check that `/devchat.json` reports `contract: 5` and `mcp: 1`. Run `devchat sync` on each machine and verify that the queues are empty and the smoke item appears in `devchat item list`. Resume ordinary writers after verification.
+
+A host with MCP disabled keeps contract 5 files in the outbox. An older plugin that submits a new todo after the upgrade receives `update` and keeps the refused write in `outbox/rejected/`. To undo the install, follow the restore runbook and restore the backup under a new board epoch.
