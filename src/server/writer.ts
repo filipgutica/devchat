@@ -7,7 +7,8 @@ import {
   appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, refusalReasons, type Intent, type LaunchWrite, type RefusalReason, type UserPostWrite,
 } from '../shared/layout.ts'
 import { machineKey, type Settings } from '../host/settings.ts'
-import { attachmentOf } from '../shared/items.ts'
+import { attachmentOf, currentText, groupOf, itemParts } from '../shared/items.ts'
+import type { UserWriteRefusal } from '../shared/post-refusals.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import { cancelInboxSchedules, createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, foldVersion, isStateLabel, stateChange } from './fold.ts'
@@ -66,7 +67,7 @@ export async function withTurn<T extends { message: MessageView; last: MessageVi
 }
 
 /** Every thread of a channel, or of a label query on it, whose root is not deleted, a page at a time. */
-export async function allThreads(port: BoardPort, query: { channel: string; label?: string[] }) {
+export async function allThreads(port: BoardPort, query: { channel: string; label?: string[]; text?: string }) {
   const threads: Awaited<ReturnType<BoardPort['threads']>>['threads'] = []
   for (let before: string | undefined; ;) {
     const page = await port.threads({ ...query, limit: 500, ...(before ? { before } : {}) })
@@ -232,6 +233,8 @@ function isWrittenAs(written: MessageView, post: PlannedPost) {
     && isDeepStrictEqual(fixed(written.labels), fixed(post.labels))
 }
 
+const fingerprint = (tuple: unknown[]) => `1:${createHash('sha256').update(JSON.stringify(tuple)).digest('hex')}`
+
 const definedLabels = (labels: Record<string, string | undefined>): Labels =>
   Object.fromEntries(Object.entries(labels).filter((entry): entry is [string, string] => entry[1] !== undefined))
 
@@ -263,7 +266,6 @@ const mcpInboxId = (rid: string) => `mcp:${rid}`
 export type PostDecision = { rid: string; inbox: string; applied: true } | { rid: string; inbox?: string; refused: RefusalReason }
 
 /** Why the app refuses a UI write it parsed: see `writeUser`. */
-export type UserWriteRefusal = 'repo' | 'root' | 're' | 'invalid' | 'conflict'
 
 /**
  * The state writer (§2, §12): the only writer in the conversation channels. Each pass cancels
@@ -315,7 +317,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
       if (intent.kind === 'item') {
         const tuple = [intent.kind, intent.by, post.labels.digest, intent.repo?.toLowerCase(),
           issue, machine, intent.harness, intent.work]
-        post.labels.req = `1:${createHash('sha256').update(JSON.stringify(tuple)).digest('hex')}`
+        post.labels.req = fingerprint(tuple)
       }
       return post
     }
@@ -325,7 +327,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (intent.kind === 'start') {
       const { machine, thread, harness } = intent
       const tuple = [intent.kind, intent.root, intent.by, machine, thread, harness, verified]
-      const req = `1:${createHash('sha256').update(JSON.stringify(tuple)).digest('hex')}`
+      const req = fingerprint(tuple)
       const env = verified && machine !== undefined && Object.hasOwn(settings.machines, machine) ? settings.machines[machine] : undefined
       return withDigest({
         text: 'Started.',
@@ -621,20 +623,42 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   /** The post a UI write stands for, or `root` when it names no root it may go under. */
   async function plannedUserPost(port: BoardPort, write: Exclude<UserPostWrite, { kind: 'react' }>): Promise<PlannedPost | 'root'> {
     if (!('root' in write)) {
-      const channel = { todo: channels.todos, work: channels.work, msg: channels.msg }[write.kind]
-      return withDigest({ channel, parent: null, text: write.text, labels: definedLabels({ rid: write.rid, by: 'user', repo: write.repo }) })
+      const channel = { todo: channels.todos, work: channels.work, item: channels.work, msg: channels.msg }[write.kind]
+      const repo = write.kind === 'item' ? write.repo?.toLowerCase() : write.repo
+      const post = withDigest({ channel, parent: null, text: write.text, labels: definedLabels({ rid: write.rid, by: 'user', repo }) })
+      if (write.kind === 'item') {
+        post.labels.item = '1'
+        post.labels.req = fingerprint(['item', 'user', post.labels.digest, repo, undefined, undefined, undefined, undefined])
+      }
+      return post
     }
-    // An answer goes under a work item or a message; a resolve under any root.
-    const target = await userWriteRoot(port, write.root, write.kind === 'answer' ? [channels.work, channels.msg] : conversationChannels)
+    const allowed = write.kind === 'done' ? conversationChannels
+      : write.kind === 'answer' && write.item === undefined ? [channels.work, channels.msg] : [channels.work]
+    const target = await userWriteRoot(port, write.root, allowed)
     if (!target) return 'root'
     const re = write.kind === 'answer' ? write.re : undefined
-    const text = write.kind === 'done' ? 'Resolved.' : write.text
-    return withDigest({ channel: target.channel, parent: target.id, text, labels: definedLabels({ rid: write.rid, by: 'user', kind: write.kind, re }) })
+    const text = 'text' in write ? write.text : { done: 'Resolved.', start: 'Started.', reopen: 'Reopened.' }[write.kind]
+    const labels = definedLabels({ rid: write.rid, by: 'user', kind: write.kind, re })
+    if (write.kind === 'edit') {
+      labels.base = write.base
+      labels.name = itemParts(write.text).name
+    }
+    if (write.kind === 'start') labels.req = fingerprint(['start', write.root, 'user', undefined, undefined, undefined, false])
+    return withDigest({ channel: target.channel, parent: target.id, text, labels })
   }
 
-  /** Why a new UI write is refused: `repo` off the allowlist, or `re` not a question in its thread. */
+  /** Check current policy only for new posts, against the committed thread. */
   async function checkNewUserPost(port: BoardPort, write: Exclude<UserPostWrite, { kind: 'react' }>, post: PlannedPost): Promise<UserWriteRefusal | null> {
     if ('repo' in write && write.repo !== undefined && !isAllowlisted(write.repo, settings.allowlist)) return 'repo'
+    if ((write.kind === 'edit' || write.kind === 'reopen') && post.parent !== null) {
+      const thread = await readWholeThread(port, post.parent)
+      if (thread.root.deleted) return 'root'
+      if (write.kind === 'edit' && currentText(thread).labels.rid !== write.base) return 'stale'
+      if (write.kind === 'reopen') {
+        const state = stateOf(thread.root, thread.replies)
+        if (groupOf(state) !== 'done' || state.ask === 'open') return 'unresolved'
+      }
+    }
     if (post.labels.re === undefined) return null
     const question = await findOwn(port, `app:${post.labels.re}`)
     return question?.re === post.parent && question.labels.kind === 'ask' ? null : 're'
@@ -655,7 +679,10 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const written = await findOwn(port, id)
     if (written) {
       if (write.kind === 'answer' && written.labels.local === '1') post.labels.local = '1'
-      if (!isWrittenAs(written, post)) return { refused: 'conflict' }
+      const replay = post.labels.req && written.labels.req
+        ? !written.deleted && written.channel === post.channel && written.re === post.parent && written.labels.req === post.labels.req
+        : isWrittenAs(written, post)
+      if (!replay) return { refused: 'conflict' }
       return { rid: write.rid, state: await foldThread(port, written.re ?? written.id), replayed: true }
     }
     const refused = await checkNewUserPost(port, write, post)
@@ -663,7 +690,12 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (write.kind === 'answer' && post.channel === channels.work && post.parent !== null) {
       const { root, replies } = await readWholeThread(port, post.parent)
       if (root.deleted) return { refused: 'root' }
-      const local = await answerLocalLabel({ port, root, state: stateOf(root, replies) })
+      const state = stateOf(root, replies)
+      if (write.item === 1) {
+        if (groupOf(state) === 'done') return { refused: 'resolved' }
+        if (write.re !== (state.ask === 'open' ? state.turn : undefined)) return { refused: 're' }
+      }
+      const local = await answerLocalLabel({ port, root, state })
       if (local !== undefined) post.labels.local = local
     }
     const { channel, parent, ...content } = post

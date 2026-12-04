@@ -1,3 +1,4 @@
+import type { LaunchRefusalReason } from '../shared/post-refusals.ts'
 import { launchModelsOf, type Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import type { Harness } from '../shared/layout.ts'
@@ -23,7 +24,7 @@ export type LaunchProject = { projectId: string; title: string; repo: string }
  * - `model`: not one of the host's launch models.
  * - `t3`: T3 did not list the links or the projects, or ran out of time.
  */
-export type LaunchRefusal = 'machine' | 'offline' | 'link-expired' | 'project' | 'repo' | 'model' | 't3'
+export type LaunchRefusal = LaunchRefusalReason
 
 /**
  * A project's repo as the board names it, when it may appear on the board (§5): T3's

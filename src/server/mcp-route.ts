@@ -4,6 +4,7 @@ import { isIP } from 'node:net'
 import { z } from 'zod'
 import { machineKey, type Settings } from '../host/settings.ts'
 import { attachmentOf, boardMarker, channels, groupOf, intentSchema, itemGroups, labelValue, rid } from '../shared/layout.ts'
+import { currentText, itemParts } from '../shared/items.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { T3State } from './t3-port.ts'
@@ -96,6 +97,7 @@ const itemRoot = (root: MessageView, machines: Settings['machines']) => {
   const attachment = attachmentOf(root.labels)
   return {
     ...itemPost(root),
+    name: root.labels.name ?? itemParts(root.text).name,
     group: groupOf(root.labels),
     ...(attachment && { attachment: { ...attachment, env: originEnv(attachment, machines) } }),
   }
@@ -121,7 +123,7 @@ async function showItem({ port, rid, machines }: { port: BoardPort; rid: string;
   if (!post || post.deleted || post.re !== null || post.channel !== channels.work) return { item: null }
   const { root, replies } = await readWholeThread(port, post.id)
   if (root.deleted) return { item: null }
-  return { item: { ...itemRoot(root, machines), replies: replies.filter(({ deleted }) => !deleted).map(itemPost) } }
+  return { item: { ...itemRoot(root, machines), text: currentText({ root, replies }).text, replies: replies.filter(({ deleted }) => !deleted).map(itemPost) } }
 }
 
 /**

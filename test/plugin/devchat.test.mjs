@@ -8,10 +8,12 @@ import { join } from 'node:path'
 import { after, before, beforeEach, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { refusalReasons } from '../../src/shared/layout.ts'
+import { launchRefusalReasons, postRefusals, userWriteRefusals } from '../../src/shared/post-refusals.ts'
 import { foldState, startBoardServer } from '../../src/testing/index.ts'
 import { boardHost, boardLogin, hostRun, ownerRequest, postAsHost, releaseApp, replyAsHost, startTailnetProxy } from './board-harness.mjs'
 import { captureRecord, globalChannel, guideChannelFor, localRidOf, observationId } from '../../plugin/skills/devchat/scripts/devchat-guide.mjs'
-import { agentCommands, foldStep, isDeliveryId, route } from '../../plugin/skills/devchat/scripts/devchat.mjs'
+import { agentCommands, foldStep, isDeliveryId, postRefusalReceipt, route } from '../../plugin/skills/devchat/scripts/devchat.mjs'
 import { PLUGIN_MANIFESTS } from '../../scripts/stamp-plugin-version.mjs'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -5214,4 +5216,16 @@ test('item start is sent through MCP and idless commands need exactly one open i
   assert.equal((await comment()).status, 0)
   assert.equal(calls[1]?.params.arguments.root, rid)
   assert.deepEqual(reads.find(({ name }) => name === 'item_list'), { name: 'item_list', arguments: { thread: sessionEnv.T3CODE_THREAD_ID } })
+})
+
+test('Exported post refusals have an HTTP status, UI copy, CLI receipt and layout row', () => {
+  const layout = readFileSync(join(repoRoot, 'docs', 'layout.md'), 'utf8')
+  const reasons = new Set([...refusalReasons, ...userWriteRefusals, ...launchRefusalReasons, ...Object.keys(postRefusals)])
+  for (const reason of reasons) {
+    const [status, message] = postRefusals[reason] ?? []
+    assert.ok([200, 400, 404, 409, 422, 503].includes(status), reason)
+    assert.ok(message.trim(), reason)
+    assert.equal(postRefusalReceipt(reason), `the host refused it: ${reason}`)
+    assert.ok(layout.split('\n').some((line) => line.startsWith('| `') && line.split('|')[1].includes(`\`${reason}\``)), reason)
+  }
 })

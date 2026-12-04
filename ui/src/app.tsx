@@ -7,8 +7,11 @@ import { Icon, IconSprite } from './icons.tsx'
 import { useKeyboardInset } from './keyboard-inset.ts'
 import { stamp } from './composer-store.ts'
 import { AuthorsInView } from './message.tsx'
-import { parseRoute, routeHref, type Route, type View } from './route.ts'
+import { parseRoute, routeHref, type Route, type TrackerView, type View } from './route.ts'
 import { T3Notice } from './t3-notice.tsx'
+import { CaptureItem } from './item-forms.tsx'
+import { ItemPane } from './item-pane.tsx'
+import { TrackerList, TrackerNavigation } from './tracker-views.tsx'
 import { ThreadPane } from './thread-pane.tsx'
 import { SendWorkSheet } from './send-work.tsx'
 import { ChannelView, NeedsYouView, NotFoundView, SearchView } from './views.tsx'
@@ -18,6 +21,12 @@ const pollMs = 15_000
 
 /** A view's list identity: a list read for one view never shows under another. */
 const viewKey = (view: View) => JSON.stringify(view)
+
+/** The list an item pane returns to, named as its Back button shows it. */
+function backLabelOf(view: TrackerView): string {
+  if (view.page === 'project') return view.repo?.split('/')[1] ?? 'Inbox'
+  return { 'needs-you': 'Needs you', 'in-progress': 'In progress', projects: 'Projects' }[view.page]
+}
 
 /**
  * The rids of the shown messages the bridge may still be delivering, the user's messages and answers
@@ -59,6 +68,15 @@ async function readAllDeliveries(batches: string[][]): Promise<((shown: Delivery
 async function readList(view: View): Promise<ThreadSummary[] | null> {
   if (view.kind === 'needs-you' || view.kind === 'not-found') return null
   if (view.kind === 'channel') return readChannel(view)
+  if (view.kind === 'tracker') {
+    if (view.page !== 'project' && view.page !== 'in-progress') return null
+    const query = new URLSearchParams()
+    if (view.page === 'project') {
+      query.set('repo', view.repo ?? '')
+      if (view.q) query.set('q', view.q)
+    }
+    return (await read<{ threads: ThreadSummary[] }>(`items?${query}`)).threads
+  }
   if (!view.q) return []
   return (await read<{ threads: ThreadSummary[] }>(`search?q=${encodeURIComponent(view.q)}`)).threads
 }
@@ -88,6 +106,7 @@ function WrongHostText({ hosts }: { hosts: string[] }) {
  * shown, and queues nothing.
  */
 export function App() {
+  const [captureOpen, setCaptureOpen] = useState(false)
   const [route, setRoute] = useState(() => parseRoute(location.hash))
   const [needsYou, setNeedsYou] = useState<NeedsYou>()
   const [repos, setRepos] = useState<string[]>([])
@@ -234,6 +253,16 @@ export function App() {
   const threads = list?.key === viewKey(view) ? list.threads ?? undefined : undefined
   const shared = { route, repos, navigate, t3 }
   const waiting = needsYou?.open.length ?? 0
+  const trackerRepos = useMemo(() => [...new Set(repos.map((repo) => repo.toLowerCase()))].sort(), [repos])
+  const captureRepo = view.kind === 'tracker' && view.page === 'project' ? view.repo : null
+  const pane = route.thread ? {
+    rid: route.thread,
+    thread: thread?.rid === route.thread ? thread.value : undefined,
+    readAt: thread?.rid === route.thread ? thread.readAt : 0,
+    offline,
+    onClose: closeThread,
+    onSaved,
+  } : null
   const summaries = [...(needsYou?.open ?? []), ...(needsYou?.answered ?? []), ...(threads ?? [])]
   const posts = [...summaries.flatMap(({ message, last, turn }) => [message, last, turn]), ...(thread ? [thread.value?.root, ...(thread.value?.replies ?? [])] : [])]
   const authors = [...new Set(posts.flatMap((post) => (post ? [authorName(byOf(post))] : [])))]
@@ -246,7 +275,7 @@ export function App() {
       <AuthorsInView.Provider value={authors}>
       <DeliveriesInView.Provider value={deliveries}>
         {/* `has-thread` only while the pane renders: on a phone it hides main, which holds a refusal too. */}
-        <div className={route.thread && !refused ? 'shell has-thread' : 'shell'}>
+        <div className={`shell${route.thread && !refused ? ' has-thread' : ''}${view.kind === 'tracker' ? ' tracker-shell' : ''}`}>
           {/* Above every column, so the notice shows on a phone too, where the thread replaces the list. */}
           <div className="notices">
             {offline && !refused && (
@@ -263,6 +292,15 @@ export function App() {
             <main id="main" tabIndex={-1} className="refused">
               <div className="alert danger" role="alert"><Icon name="alert" /><WrongHostText hosts={refused.hosts} /></div>
             </main>
+          ) : view.kind === 'tracker' ? (
+            <TrackerNavigation view={view} repos={trackerRepos} offline={offline} capture={() => setCaptureOpen(true)}
+              waiting={needsYou?.open.filter(({ message }) => message.channel === 'work' && message.labels.ask === 'open').length ?? 0}>
+              <main id="main" tabIndex={-1}>
+                <TrackerList view={view} route={route} threads={threads} questions={needsYou} repos={trackerRepos} offline={offline}
+                  capture={() => setCaptureOpen(true)} navigate={navigate} onSaved={onSaved} />
+              </main>
+              {pane && <ItemPane key={pane.rid} {...pane} backLabel={backLabelOf(view)} />}
+            </TrackerNavigation>
           ) : (
             <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} t3={t3} offline={offline}>
               <main id="main" tabIndex={-1}>
@@ -271,13 +309,15 @@ export function App() {
                 {view.kind === 'search' && <SearchView {...shared} q={view.q} threads={threads} />}
                 {view.kind === 'not-found' && <NotFoundView />}
               </main>
-              {route.thread && (
-                <ThreadPane key={route.thread} rid={route.thread} repos={repos} t3={t3} offline={offline} onClose={closeThread} onSaved={onSaved}
-                  thread={thread?.rid === route.thread ? thread.value : undefined} readAt={thread?.rid === route.thread ? thread.readAt : 0} />
-              )}
+              {pane && <ThreadPane key={pane.rid} {...pane} repos={repos} t3={t3} />}
             </AppNavigation>
           )}
         </div>
+        {!refused && captureOpen && <CaptureItem repo={captureRepo} repos={repos} offline={offline} onClose={() => setCaptureOpen(false)}
+          onSaved={async (repo) => {
+            navigate({ view: { kind: 'tracker', page: 'project', repo, q: '' }, thread: null })
+            await onSaved('Item captured')
+          }} />}
         {!refused && <SendWorkSheet offline={offline} onStarted={async ({ rid, repo, machine }) => {
           // The new work item opens in its repo's Work tab, where its line says it is starting.
           navigate({ view: { kind: 'channel', repo, tab: 'work', resolved: false }, thread: rid })

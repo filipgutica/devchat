@@ -136,10 +136,12 @@ function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: 
 function userWriteFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: string; labels: Labels }, root: string): UserPostWrite {
   const { rid, kind, re, react, repo } = labels
   assert.ok(rid)
-  if (rid === root) return { kind: ({ todos: 'todo', work: 'work', msg: 'msg' } as const)[channel], rid, text, ...(repo ? { repo } : {}) }
+  if (rid === root) return { kind: labels.item === '1' ? 'item' : ({ todos: 'todo', work: 'work', msg: 'msg' } as const)[channel], rid, text, ...(repo ? { repo } : {}) }
   if (react === 'up' || react === 'down') return { kind: 'react', rid, root, re: re ?? root, react }
   if (kind === 'answer') return { kind, rid, root, text, ...(re ? { re } : {}) }
-  if (kind === 'done') return { kind, rid, root }
+  if (kind === 'comment') return { kind, rid, root, text }
+  if (kind === 'edit' && labels.base) return { kind, rid, root, text, base: labels.base }
+  if (kind === 'done' || kind === 'start' || kind === 'reopen') return { kind, rid, root }
   throw new Error(`no UI write yields kind=${kind}`)
 }
 
@@ -149,9 +151,15 @@ for (const { name, channel, steps } of foldFixture) {
     const writer = host.writer()
     const rootRid = steps[0]?.post.labels.rid
     assert.ok(rootRid)
-    for (const [index, { post, rootLabels, group }] of steps.entries()) {
+    for (const [index, { post, rootLabels, group, refused }] of steps.entries()) {
       if (post.labels.by === 'user') {
         const result = await writer.writeUser(userWriteFor(channel, post, rootRid))
+        if (refused) {
+          assert.deepEqual(result, { refused })
+          assert.equal(await host.canonical(post.labels.rid!), null)
+          assert.deepEqual(await host.rootLabels(rootRid), rootLabels)
+          continue
+        }
         assert.ok(!('refused' in result), `step ${index + 1} refused: ${JSON.stringify(result)}`)
       } else {
         const intent = intentFor(channel, post, rootRid)
@@ -1135,4 +1143,27 @@ test('a start is work-only and waits behind an unresolved Send work start', asyn
   const start = { ...base, rid: 'start-wrong-root', kind: 'start', root: ui(60), thread: 'thread-1' } as const
   assert.partialDeepStrictEqual(await writer.post({ intent: start, machine: 'laptop' }), { refused: 'root' })
   assert.partialDeepStrictEqual(await writer.post({ intent: { ...start, rid: 'start-reserved', root: launch.rid }, machine: 'laptop' }), { refused: 'starting' })
+})
+
+test('Item edits reject stale revisions, replay without replacing newer text, and refold after deletion', async (t) => {
+  const host = await startHost(t)
+  const writer = host.writer()
+  const root = 'ui-editable'
+  const first = { kind: 'edit', rid: 'ui-edit-first', root, base: root, text: 'x'.repeat(255) + '🦊\nDetails' } as const
+  const next = { ...first, rid: 'ui-edit-next', base: first.rid, text: 'New title' }
+  await writer.writeUser({ kind: 'item', rid: root, text: 'Original title' })
+  await writer.writeUser(first)
+  assert.equal((await host.rootLabels(root)).name, 'x'.repeat(255))
+  await writer.writeUser(next)
+  assert.deepEqual(await writer.writeUser({ ...next, rid: 'ui-edit-stale' }), { refused: 'stale' })
+  assert.equal(await host.canonical('ui-edit-stale'), null)
+  const replay = await writer.writeUser(first)
+  assert.ok(!('refused' in replay) && replay.replayed)
+  assert.equal((await host.rootLabels(root)).name, 'New title')
+  await host.owner.delete((await host.owner.posted(`app:${next.rid}`)).id)
+  await writer.writeUser(first)
+  assert.equal((await host.rootLabels(root)).name, 'x'.repeat(255))
+  await host.owner.delete((await host.owner.posted(`app:${first.rid}`)).id)
+  await writer.writeUser({ kind: 'comment', rid: 'ui-after-edits', root, text: 'History removed.' })
+  assert.equal((await host.rootLabels(root)).name, undefined)
 })
