@@ -222,7 +222,7 @@ test('A question on an In progress item takes the question dot', async ({ page, 
 
 test.describe('on a touch phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
-  test('Every text field uses 16px text, so iOS Safari does not zoom in on focus', async ({ page, host }) => {
+  test('Every text field uses 16px text, so iOS Safari does not zoom in on focus @composer', async ({ page, host }) => {
     await host.seedItems()
     const sizes = () => page.locator('input:not([type="hidden"]), textarea, select, [contenteditable="true"]')
       .evaluateAll((fields) => fields.map((field) => parseFloat(getComputedStyle(field).fontSize)))
