@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { accessSync, constants, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -32,7 +32,9 @@ const compareVersions = (a, b) => {
 
 const completeFile = (path) => {
   const stats = lstatSync(path)
-  return stats.isFile() && stats.size > 0 && realpathSync(path) === path
+  if (!stats.isFile() || stats.size === 0 || realpathSync(path) !== path) return false
+  accessSync(path, constants.R_OK)
+  return true
 }
 
 // Every release in the devchat marketplace uses these startup files.

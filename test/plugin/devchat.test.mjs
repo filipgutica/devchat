@@ -1667,10 +1667,11 @@ test('the timer refuses plugin paths and cache links outside the two cache roots
   assert.match(doctor.stdout, /^FAIL sync plugin: no complete devchat plugin.*Install devchat@devchat/mu)
 })
 
-test('the timer skips a plugin copy with a missing or empty imported module', systemdTest, async () => {
+test('the timer skips a plugin copy with a missing, empty, or unreadable imported module', systemdTest, async () => {
   cachePlugin({ host: 'claude', version: '1.28.0' })
   const partial = copyToCodexCache('1.28.1')
   const module = join(partial, 'skills/devchat/scripts/devchat-guide.mjs')
+  const content = readFileSync(module)
   rmSync(module)
   const command = await setupTimer()
 
@@ -1678,6 +1679,11 @@ test('the timer skips a plugin copy with a missing or empty imported module', sy
   assertTimerRuns(command, 'claude 1.28.0')
   writeFileSync(module, '')
   assertTimerRuns(command, 'claude 1.28.0')
+  if (process.getuid() !== 0) {
+    writeFileSync(module, content)
+    chmodSync(module, 0o000)
+    assertTimerRuns(command, 'claude 1.28.0')
+  }
 })
 
 test('the timer skips a plugin copy whose resolver points outside the cache', systemdTest, async () => {
@@ -1741,9 +1747,9 @@ test('activation preserves the shim selection when setup used a different state 
   assert.equal(statSync(shim).ino, upgraded, 'a second activation keeps the upgraded shim')
 })
 
-test('doctor reports a managed timer with a missing shim or a directory in its place', systemdTest, async () => {
+test('doctor reports a managed timer with a missing or unmanaged shim', systemdTest, async () => {
   cachePlugin({ version: '1.28.1' })
-  await setupTimer()
+  const command = await setupTimer()
   const shim = join(home, '.local/bin/devchat')
   rmSync(shim)
 
@@ -1755,7 +1761,14 @@ test('doctor reports a managed timer with a missing shim or a directory in its p
   mkdirSync(shim)
   const directory = await devchatAsync({ args: ['doctor'] })
   assert.equal(directory.status, 1)
-  assert.match(directory.stdout, /^FAIL sync plugin: .*Move it aside and run devchat setup/mu)
+  assert.match(directory.stdout, /^FAIL sync plugin: .*Move the current file or directory aside and run devchat setup/mu)
+
+  rmSync(shim, { recursive: true })
+  writeFileSync(shim, '#!/bin/sh\nexit 42\n')
+  assert.equal(runTimer(command).status, 42)
+  const replacement = await devchatAsync({ args: ['doctor'] })
+  assert.equal(replacement.status, 1)
+  assert.match(replacement.stdout, /^FAIL sync plugin: .*Move the current file or directory aside and run devchat setup/mu)
 })
 
 test('setup stops before enabling the timer when an earlier step fails', { skip: process.platform !== 'linux' && 'the fake timer is systemd' }, async () => {
