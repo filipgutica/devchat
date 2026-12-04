@@ -2233,6 +2233,23 @@ test('Each todo and work row shows its origin on a muted second line, and the th
   await expect(page.getByRole('list', { name: 'Replies' }).locator('.author').first()).toHaveText('desktop · Codex')
 })
 
+test('A filed item shows its filer until it gains an attachment', async ({ page, host }) => {
+  await host.submitVerified({ ...agent, rid: 'item-origin', kind: 'item', channel: 'work',
+    text: 'Plan the backup.', repo: 'example/devchat', machine: 'laptop', harness: 'claude' })
+  await open(page, host, '#/repo/example/devchat?tab=work')
+  const row = rows(page, 'Open work items in #devchat').filter({ hasText: 'Plan the backup.' })
+  const author = page.getByRole('list', { name: 'Thread root' }).locator('.author')
+  await expect(row.locator('.row-origin')).toHaveText('laptop · Claude Code')
+  await row.getByRole('link').click()
+  await expect(author).toHaveText('laptop · Claude Code')
+
+  await host.submitVerified({ ...agent, by: 'desktop-codex', rid: 'start-origin', kind: 'start',
+    root: 'item-origin', machine: 'desktop', thread: 'desktop-thread', harness: 'codex' })
+  await page.reload()
+  await expect(row.locator('.row-origin')).toHaveText('desktop · Codex · thread desktop-')
+  await expect(author).toHaveText('desktop · Codex · thread desktop-')
+})
+
 test.describe('with T3 connected', () => {
   test.use({ hostOptions: { t3: 'connected' } })
 

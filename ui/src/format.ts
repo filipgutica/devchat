@@ -84,15 +84,14 @@ export function readableName(by: string, machine?: string) {
 }
 
 /**
- * Where a todo or work item came from, from its root's labels (contract 4): the machine, the
- * harness's name, and the T3 thread's name (`threadName`), each part only
- * when the root has it. A root with none of the parts reads "Origin not recorded". The user's own
- * item reads "You · devchat", unless Send work started it on a machine: then it reads as that
- * machine's.
+ * The displayed origin of a todo or work item. An attached item shows its thread's machine,
+ * harness, and title. An unattached item shows the filer's machine and harness when recorded.
+ * Earlier roots store their origin directly on the root.
  */
 export function originLine(labels: Record<string, string | undefined>) {
   const { by } = labels
-  const { machine, harness, thread, title } = attachmentOf(labels) ?? (labels.item === '1' ? {} : labels)
+  const filer: typeof labels = { machine: labels.machine, harness: labels.harness }
+  const { machine, harness, thread, title } = attachmentOf(labels) ?? (labels.item === '1' ? filer : labels)
   if (by === 'user' && machine === undefined) return 'You · devchat'
   const name = harness && isHarness(harness) ? harnessNames[harness] : undefined
   const shown = thread && threadName({ thread, title })
