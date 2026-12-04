@@ -245,6 +245,8 @@ test('Ingest checks all submitted strings before promoting a direct inbox intent
   const guarded = [
     work('work-guarded-text', { text: 'Use api_key=example.' }),
     work('work-guarded-profile', { by: '/home/example/notes' }),
+    { ...base, rid: 'ack-guarded-thread', kind: 'ack', by: 'coordinator',
+      delivery: 'delivery-missing', nonce: '0'.repeat(32), thread: '/home/example/notes' },
   ]
   for (const intent of guarded) await host.submit(intent)
   await host.writer().pass()
@@ -288,6 +290,38 @@ test('MCP: a restarted writer applies a receipt committed before the pass exactl
   assert.equal((await host.rootLabels(intent.rid)).mv, '1')
   assert.equal((await host.rootLabels(intent.rid)).thread, 'thread-1')
   assert.equal((await host.messages('work')).length, 1)
+})
+
+test('MCP: a canonical reply with a resolved mention replays after the receipt survives a restart', async (t) => {
+  const host = await startHost(t)
+  await host.submit(work('work-mention'))
+  await host.writer().pass()
+  const root = await host.owner.posted('app:work-mention')
+  const intent = intentSchema.parse({ ...base, rid: 'ask-mention', root: 'work-mention', kind: 'ask', text: 'Ask @user to confirm.', block: 1 })
+  assert.equal(intent.kind, 'ask')
+  const canonical = await host.owner.reply(root.id, { id: 'app:ask-mention', text: intent.text, labels: {
+    rid: intent.rid, by: intent.by, kind: 'ask', block: '1', digest: sha256(intent.text),
+  } })
+  assert.notEqual(canonical.text, intent.text, 'Board resolved the mention')
+  assert.equal((await host.rootLabels('work-mention')).status, 'open')
+  const attempt = { intent, machine: 'laptop' }
+  await assert.rejects(host.writer(({ method, id }) => method === 'post' && id === 'mcp:ask-mention').post(attempt), /crash/)
+  const receipt = await host.owner.posted('mcp:ask-mention')
+  assert.deepEqual(await host.writer().post(attempt), { rid: intent.rid, inbox: receipt.id, applied: true })
+  assert.equal((await host.rootLabels('work-mention')).status, 'blocked')
+  assert.deepEqual((await host.owner.thread(root.id)).replies.map(({ id }) => id), [canonical.id])
+})
+
+test('MCP: a pending receipt resumes after the ingress guard on restart', async (t) => {
+  // The guard checks client submissions. A trusted name supplied by the host can match a guard pattern.
+  const machine = 'sk-' + 'x'.repeat(20)
+  const host = await startHost(t, { machines: { [machine]: 'env-laptop' } })
+  const intent = intentSchema.parse(work('work-guard-checked'))
+  const attempt = { intent, machine }
+  await assert.rejects(host.writer(({ method, id }) => method === 'post' && id === 'mcp:work-guard-checked').post(attempt), /crash/)
+  const receipt = await host.owner.posted('mcp:work-guard-checked')
+  assert.deepEqual(await host.writer().post(attempt), { rid: intent.rid, inbox: receipt.id, applied: true })
+  assert.equal((await host.rootLabels(intent.rid)).mv, '1')
 })
 
 test('MCP: a pending receipt is checked against the allowlist when the restarted writer ingests it', async (t) => {

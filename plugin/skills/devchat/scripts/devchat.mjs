@@ -1429,7 +1429,7 @@ const keptLaneTodo = ({ env, name, entry, config, out, outcomes }) => {
 /**
  * Posts an entry's intent through the host's MCP `post` (docs/layout.md, MCP), which verifies this
  * machine and decides the intent at once. Answers the `inbox` post that holds it, whose decision the
- * sync reads as for a Board post. A canonical replay or refusal can arrive without an inbox ID. Any other answer, a
+ * sync reads as for a Board post, or the refusal when the host wrote nothing. Any other answer, a
  * refused machine check among them, stops the run and the entry stays queued: it never goes to
  * Board instead, which would make a verified write a claim again.
  */
@@ -1437,7 +1437,6 @@ const postThroughMcp = async ({ client, entry }) => {
   const answer = await client.tool('post', parseJson(parseJson(entry.body).text))
   if (answer.rid !== entry.target) throw new SyncStop('POST /mcp answered for another rid')
   if (isMessageId(answer.inbox) && (answer.applied === true || isString(answer.refused))) return { inboxId: answer.inbox }
-  if (answer.inbox === undefined && answer.applied === true) return { applied: true }
   if (answer.inbox === undefined && isString(answer.refused) && /^[a-z][a-z-]{0,31}$/u.test(answer.refused)) return { refused: answer.refused }
   throw new SyncStop('POST /mcp sent an unexpected answer')
 }
@@ -1469,7 +1468,7 @@ const sendEntry = async ({ client, env, name, path, entry, epoch, app, out, outc
   // The sent copy keeps the board's `inbox` ID and the epoch it was sent under. It is written
   // before the queued file goes, so a crash between the two sends the file again, which the post
   // `id` turns into a replay.
-  if (!answer.applied) writeJsonAtomic(join(sentDir(env), name), { ...entry, inboxId: answer.inboxId, epoch, sentAt: new Date().toISOString() })
+  writeJsonAtomic(join(sentDir(env), name), { ...entry, inboxId: answer.inboxId, epoch, sentAt: new Date().toISOString() })
   ignoreMissing(() => unlinkSync(path))
   outcomes.set(name, { sent: true })
   out(`sent ${entry.target}`)

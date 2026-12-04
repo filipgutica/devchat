@@ -55,7 +55,7 @@ const tools = [
   },
   {
     name: 'post',
-    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat answers {rid, applied: true} or {rid, refused: <reason>}, with inbox when a receipt holds the intent. For a new todo or work root with provenance, devchat sets its machine to the verified one.',
+    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat answers {rid, applied: true, inbox} on success and {rid, refused: <reason>} on refusal. A refused write includes inbox when a receipt holds the intent. For a new todo or work root with provenance, devchat sets its machine to the verified one.',
     inputSchema: { type: 'object', required: ['v', 'rid', 'kind', 'by'] },
   },
 ]
@@ -116,7 +116,7 @@ export function createMcpRoute({ settings, whois, hostname, writer, version, con
     if (!parsed.success) return { rid: String(args.rid), refused: 'invalid' }
     const intent = parsed.data
     const decision = await writer.post({ intent, machine })
-    if ('applied' in decision || decision.inbox !== undefined) onWrite?.()
+    if (decision.inbox !== undefined) onWrite?.()
     return decision
   }
 

@@ -31,7 +31,7 @@ export const labelKeys = [
   'signal', 'ctx', 'counts', 'run', 'epoch', 'migrating', 'mode', 'synced',
   'private', 'block', 'react', 'digest', 'nonce', 'undeliverable', 'unconfirmed',
   'plan', 'sources', 'listed', 'edit', 'records', 'harness', 'title', 'via',
-  'mv', 'project', 'model',
+  'mv', 'project', 'model', 'admitted', 'canonical',
 ] as const
 
 export const labelKeyPrefixes = ['pr.', 'trigger.', 'used.', 'mig.'] as const

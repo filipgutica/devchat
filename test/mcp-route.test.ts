@@ -288,7 +288,7 @@ test('post overwrites a forged machine with the verified one and marks the root 
   // The receipt keeps the verification across a restart and scopes it to this epoch.
   const [own] = (await host.inbox()).filter(({ id }) => id === decision?.inbox)
   assert.equal(JSON.parse(own?.text ?? '{}').machine, 'laptop')
-  assert.deepEqual({ ...own?.labels, digest: undefined }, { digest: undefined, machine: 'laptop', epoch: '1' })
+  assert.deepEqual({ ...own?.labels, digest: undefined }, { digest: undefined, admitted: '1', machine: 'laptop', epoch: '1' })
 
   await host.submit(work('work-claimed', { machine: 'desktop', thread: 'thread-claimed' }), 'mcp:work-claimed')
   await host.writer.pass()
@@ -310,8 +310,10 @@ test('A saved MCP decision and a canonical-only reply replay after the target re
   allowlist.pop()
 
   assert.deepEqual(await host.post(saved), first)
-  assert.deepEqual(await host.post(intent), answer)
-  assert.equal(await host.own(`mcp:${intent.rid}`), null)
+  const replayed = await host.post(intent)
+  assert.match(String(replayed?.inbox ?? ''), /^\d+$/)
+  assert.deepEqual(replayed, { ...answer, inbox: (await host.own(`mcp:${intent.rid}`))?.id })
+  assert.deepEqual(await host.post(intent), replayed)
   const newest = await host.post({ ...intent, rid: 'note-new' })
   assert.equal(newest?.refused, 'repo')
   assert.equal(await host.own('app:note-new'), null)
@@ -327,8 +329,9 @@ test('MCP refolds a canonical-only replay before applying the guard to new text'
       digest: sha256(intent.text) },
   })
   assert.equal(old.labels.status, undefined)
-  assert.deepEqual(await host.post(intent), { rid: intent.rid, applied: true })
-  assert.equal(await host.own('mcp:work-legacy-guard'), null)
+  const replayed = await host.post(intent)
+  assert.match(String(replayed?.inbox ?? ''), /^\d+$/)
+  assert.deepEqual(replayed, { rid: intent.rid, applied: true, inbox: (await host.own('mcp:work-legacy-guard'))?.id })
   assert.equal((await host.rootLabels(intent.rid)).status, 'open')
 })
 

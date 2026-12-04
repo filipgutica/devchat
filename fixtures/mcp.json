@@ -13,7 +13,7 @@
     "request": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "post", "arguments": "<the intent, as the outbox entry's body text holds it>" } },
     "canonicalReplay": {
       "intent": { "v": 1, "rid": "note-replay", "kind": "note", "root": "work-replay-root", "text": "The import is ready.", "by": "laptop-claude" },
-      "answer": { "rid": "note-replay", "applied": true }
+      "answer": { "rid": "note-replay", "applied": true, "inbox": "<the inbox post's message ID>" }
     },
     "cases": [
       {

@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { intentSchema, type Intent } from '../src/shared/layout.ts'
+import { intentSchema, refusalReasons, type Intent } from '../src/shared/layout.ts'
+
+test('The layout documents every inbox refusal reason', () => {
+  const layout = readFileSync(new URL('../docs/layout.md', import.meta.url), 'utf8')
+  const table = layout.split('| `refused` | Why |\n')[1]?.split('\n\n')[0] ?? ''
+  const documented = Array.from(table.matchAll(/^\| `([a-z-]+)` \| [^|]+ \|$/gm), ([, reason]) => reason)
+  assert.deepEqual(documented.sort(), [...refusalReasons].sort())
+})
 
 const work = {
   v: 1,

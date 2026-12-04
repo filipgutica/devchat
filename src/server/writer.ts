@@ -229,7 +229,7 @@ const mcpInboxId = (rid: string) => `mcp:${rid}`
  * What came of an intent MCP `post` gave the app (hub plan §1.2): applied, or refused with the
  * ingest's reason. `inbox` names the app's saved receipt when present.
  */
-export type PostDecision = { rid: string; inbox?: string; applied: true } | { rid: string; inbox?: string; refused: RefusalReason }
+export type PostDecision = { rid: string; inbox: string; applied: true } | { rid: string; inbox?: string; refused: RefusalReason }
 
 /** Why the app refuses a UI write it parsed: see `writeUser`. */
 export type UserWriteRefusal = 'repo' | 'root' | 're' | 'invalid' | 'conflict'
@@ -313,12 +313,9 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /** Recognize an existing canonical decision before consulting today's admission rules. */
-  async function replayPost(port: BoardPort, intent: PostIntent, post: { text: string; labels: Labels }, target: MessageView | null) {
+  async function findReplay(port: BoardPort, intent: PostIntent, post: { text: string; labels: Labels }, target: MessageView | null) {
     const written = await findOwn(port, `app:${intent.rid}`)
-    if (!written) return null
-    if (!isReplay(intent, written, post, target)) return 'rid'
-    await foldThread(port, written.re ?? written.id)
-    return 'applied'
+    return written === null || isReplay(intent, written, post, target) ? written : 'rid'
   }
 
   async function writeRoot(port: BoardPort, intent: Extract<Intent, { channel: string }>, post: { text: string; labels: Labels }) {
@@ -391,6 +388,14 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   /** Writes the canonical post for one inbox root, or returns the refusal to record there. */
   async function ingest(port: BoardPort, message: MessageView, epoch: string | null): Promise<RefusalReason | null> {
     if (message.re !== null) return 'reply'
+    const { canonical, rid } = message.labels
+    // MCP already matched this request before Board could rewrite any mentions in its text.
+    if (canonical !== undefined && rid !== undefined && (await findOwn(port, mcpInboxId(rid)))?.id === message.id) {
+      const written = await findOwn(port, `app:${rid}`)
+      if (!written || written.deleted || written.id !== canonical) return 'rid'
+      await foldThread(port, written.re ?? written.id)
+      return null
+    }
     let json: unknown
     try {
       json = JSON.parse(message.text)
@@ -400,18 +405,28 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const parsed = intentSchema.safeParse(json)
     if (!parsed.success) return 'invalid'
     const intent = parsed.data
-    if (intent.kind === 'ack') return applyAck(port, intent)
-    // Board's lookup is scoped to the app's author. A client can reuse the ID in its own post.
-    const verified = epoch !== null && message.labels.epoch === epoch && message.labels.machine !== undefined
+    const namesVerifiedMachine = epoch !== null && message.labels.epoch === epoch && message.labels.machine !== undefined
       && 'machine' in intent && message.labels.machine === intent.machine
-      && (await findOwn(port, mcpInboxId(intent.rid)))?.id === message.id
+    // Board's lookup is scoped to the app's author. A client can reuse the ID in its own post.
+    const passedGuard = message.labels.admitted === '1'
+    const ownReceipt = (passedGuard || namesVerifiedMachine) && (await findOwn(port, mcpInboxId(intent.rid)))?.id === message.id
+    const guardAlreadyPassed = ownReceipt && passedGuard
+    if (intent.kind === 'ack') {
+      if (!guardAlreadyPassed && hasGuardedField(intent)) return 'guard'
+      return applyAck(port, intent)
+    }
+    const verified = ownReceipt && namesVerifiedMachine
     const post = canonicalPost(intent, verified)
     const target = 'root' in intent ? await findOwn(port, `app:${intent.root}`) : null
     if (typeof post !== 'string') {
-      const replay = await replayPost(port, intent, post, target)
-      if (replay !== null) return replay === 'applied' ? null : replay
+      const replay = await findReplay(port, intent, post, target)
+      if (replay === 'rid') return replay
+      if (replay) {
+        await foldThread(port, replay.re ?? replay.id)
+        return null
+      }
     }
-    if (hasGuardedField(intent)) return 'guard'
+    if (!guardAlreadyPassed && hasGuardedField(intent)) return 'guard'
     if (typeof post === 'string') return post
     // The UI namespace: only the UI route makes new posts with these rids. A UI post never replays
     // as an intent above, since no intent carries `by=user`.
@@ -484,18 +499,20 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     } else {
       const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch
       const verified = epoch !== undefined && receiptMachine !== null
+      let replay: MessageView | 'rid' | null = null
       if (intent.kind !== 'ack') {
         const post = canonicalPost(intent, verified)
         if (typeof post !== 'string') {
           const target = 'root' in intent ? await findOwn(port, `app:${intent.root}`) : null
-          const replay = await replayPost(port, intent, post, target)
-          if (replay !== null) return replay === 'applied' ? { rid, applied: true } : { rid, refused: replay }
+          replay = await findReplay(port, intent, post, target)
+          if (replay === 'rid') return { rid, refused: replay }
         }
       }
-      if (hasGuardedField(submitted)) return { rid, refused: 'guard' }
-      const written = await writeCanonical(() => port.post(channels.inbox, {
-        id, text, labels: verified ? { ...labels, machine: receiptMachine, epoch } : labels,
-      }))
+      if (!replay && hasGuardedField(submitted)) return { rid, refused: 'guard' }
+      const receiptPost = replay
+        ? { id, text: 'Previously applied.', labels: { ...labels, rid, canonical: replay.id } }
+        : { id, text, labels: { ...labels, admitted: '1', ...(verified ? { machine: receiptMachine, epoch } : {}) } }
+      const written = await writeCanonical(() => port.post(channels.inbox, receiptPost))
       if (written === 'invalid') return { rid, refused: 'invalid' }
       if (written === 'taken' || written.labels.digest !== labels.digest) return { rid, refused: 'rid' }
     }
