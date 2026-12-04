@@ -1775,6 +1775,19 @@ const releaseWithUpdatedResolver = () => {
   return join(updated, 'skills/devchat/scripts/devchat.sh')
 }
 
+test('after a host update, doctor accepts the shim an older release wrote with the same resolver', systemdTest, async () => {
+  const installed = copyToCodexCache('1.28.1')
+  await setupTimer(join(installed, 'skills/devchat/scripts/devchat.sh'))
+  // The host replaces its copy, as Codex does: the release the plugin path file names is gone.
+  rmSync(installed, { recursive: true })
+  const updated = join(copyToCodexCache(nextRelease), 'skills/devchat/scripts/devchat.sh')
+
+  const doctor = await devchatAsync({ args: ['doctor'], script: updated })
+  assert.match(doctor.stdout, new RegExp(`^ok {3}sync plugin: ${nextRelease.replaceAll('.', '\\.')} `, 'mu'))
+  assert.match(doctor.stdout, new RegExp(`^ok {3}plugin path file: stale, the devchat shim uses ${nextRelease.replaceAll('.', '\\.')}$`, 'mu'))
+  assert.doesNotMatch(doctor.stdout, /admin activate/u)
+})
+
 test('doctor flags a stale timer shim from an earlier resolver', systemdTest, async () => {
   cachePlugin({ version: '1.28.1' })
   await setupTimer()
