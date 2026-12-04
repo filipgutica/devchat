@@ -1,7 +1,8 @@
 import { board, BoardError, type Board } from '@vercel/board'
+import { once } from 'node:events'
 import { constants, readdirSync, realpathSync, type Dirent } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import { extname, join, relative, sep } from 'node:path'
 import { servesMcp } from '../host/settings.ts'
 import { boardMarker } from '../shared/layout.ts'
@@ -220,4 +221,15 @@ export function createApp({ version, openBoard = () => board(), writerStats, t3,
       response.writeHead(500).end()
     })
   })
+}
+
+/** Record the bridge's cutover for this epoch before either write route can take a request. */
+export async function listenApp({ server, port, cutover }: {
+  server: Server
+  port: number
+  cutover?: (() => Promise<unknown>) | undefined
+}) {
+  await cutover?.()
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
 }

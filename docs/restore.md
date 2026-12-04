@@ -78,15 +78,19 @@ Run the host commands on the devchat Linux host. Stop at the first failed comman
    After confirming the states, run the following with the chosen backup path.
 
    ```sh
-   sudo test -d "$backup/state/board" && sudo test -f "$backup/etc/app.json"
-   sudo mv /var/lib/devchat "$before_restore/state"
-   sudo mv /etc/devchat "$before_restore/etc"
-   sudo cp -a "$backup/state" /var/lib/devchat
-   sudo cp -a "$backup/etc" /etc/devchat
-   printf '%s\n' "$before_restore"
+   (
+     set -eu
+     sudo test -d "$backup/state/board"
+     sudo test -f "$backup/etc/app.json"
+     sudo mv /var/lib/devchat "$before_restore/state"
+     sudo mv /etc/devchat "$before_restore/etc"
+     sudo cp -a "$backup/state" /var/lib/devchat
+     sudo cp -a "$backup/etc" /etc/devchat
+     printf '%s\n' "$before_restore"
+   )
    ```
 
-3. Start only Board, then change its epoch using the installed host CLI as the service account. Keep every other writer paused. The command prints the new epoch and the last restored Board log position. It cancels pending Board inbox schedules and keeps every inbox receipt through that position behind the writer's intake cursor.
+3. Start only Board, then change its epoch using the installed host CLI as the service account. Keep every other writer paused. The command prints the new epoch and the last restored Board log position. It cancels pending Board inbox schedules and keeps every inbox receipt through that position behind the writer's intake cursor. The writer refuses native Board scheduled posts that arrive after the cursor.
 
    ```sh
    sudo systemctl start --job-mode=ignore-dependencies devchat-board.service
@@ -111,17 +115,20 @@ Run the host commands on the devchat Linux host. Stop at the first failed comman
 Keep that client's agents, hooks, sync timer, and other writers paused. The snapshot check holds even an empty queue. A file with an unknown epoch could be adopted by a new sync after the snapshot is gone, so archive the entire outbox **before** the first fresh sync.
 
 ```sh
-state="${XDG_STATE_HOME:-$HOME/.local/state}/devchat"
-mkdir -p "$state"
-archive="$(mktemp -d "$state/pre-restore-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
-for name in outbox snapshot.json; do
-  if [ -e "$state/$name" ] || [ -L "$state/$name" ]; then
-    mv "$state/$name" "$archive/"
-  fi
-done
-printf '%s\n' "$archive"
-find "$archive" -type f -print
-devchat sync
+(
+  set -eu
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/devchat"
+  mkdir -p "$state"
+  archive="$(mktemp -d "$state/pre-restore-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+  for name in outbox snapshot.json; do
+    if [ -e "$state/$name" ] || [ -L "$state/$name" ]; then
+      mv "$state/$name" "$archive/"
+    fi
+  done
+  printf '%s\n' "$archive"
+  find "$archive" -type f -print
+  devchat sync
+)
 ```
 
 Use the same state path the client timer used. This archives queued writes even when their epoch is unknown, guidance writes, sent and rejected receipts, and the old snapshot. Check that `devchat sync` reports the new epoch. Keep archived files for review and re-enter approved writes through the normal UI or CLI so they get fresh IDs.

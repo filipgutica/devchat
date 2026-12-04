@@ -1,23 +1,26 @@
 // The restore rehearsal. Board, its config, app state, clients, and backups live in one temp dir.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { board } from '@vercel/board'
+import { local } from '@vercel/board/backend-local'
 import { exportBoard } from '../../src/host/export.ts'
 import { setupBoard } from '../../src/host/grants.ts'
 import { boardUrl } from '../../src/host/settings.ts'
 import { checkApp } from '../../src/host/verify.ts'
-import { createApp } from '../../src/server/app.ts'
+import { createApp, listenApp } from '../../src/server/app.ts'
+import { cancelInboxSchedules, createBoardPort } from '../../src/server/board-port.ts'
 import { createBridge, cutoverFileOf } from '../../src/server/bridge.ts'
 import { localDate } from '../../src/shared/delivery.ts'
 import { createStateWriter, withDigest } from '../../src/server/writer.ts'
-import { boardMarker } from '../../src/shared/layout.ts'
+import { boardMarker, intentSchema } from '../../src/shared/layout.ts'
 import { createT3Fake, startBoardServer } from '../../src/testing/index.ts'
 // The plain Node plugin tests use this loopback proxy in place of Tailscale Serve.
 import { startTailnetProxy } from './board-harness.mjs'
@@ -99,7 +102,7 @@ test('Offline backup and restore under a new epoch, with the T3 fake', async (t)
   const owner = openBoard()
   const pendingLegacy = await owner.post('inbox', { id: 'legacy-held', text: JSON.stringify(todo('legacy-held')) })
   const pendingMcp = todo('mcp-held')
-  await owner.post('inbox', { id: 'mcp:mcp-held', ...withDigest({ text: JSON.stringify(pendingMcp), labels: {} }) })
+  await owner.post('inbox', { id: 'mcp:mcp-held', ...withDigest({ text: JSON.stringify(intentSchema.parse(pendingMcp)), labels: {} }) })
   const scheduled = await server.tailnet.request('/schedules', {
     method: 'POST', body: { channel: 'inbox', text: JSON.stringify(todo('held-schedule')), in: '1h' },
   })
@@ -161,14 +164,20 @@ test('Offline backup and restore under a new epoch, with the T3 fake', async (t)
 
   const bridge = bridgeFor()
   const launchHead = (await openBoard().channel('work').messages({ limit: 1 })).cursor
-  await bridge.cutover()
-  assert.deepEqual(await readJson(cutoverFileOf(stateFile)), { epoch, heads: { work: launchHead, msg: launchHead } })
+  const expectedCutover = { epoch, heads: { work: launchHead, msg: launchHead } }
 
   const writer = writerFor()
-  const app = createApp({ version: 'dev', openBoard, writerStats: writer.stats })
-  app.listen(0, '127.0.0.1')
+  const app = createApp({
+    version: 'dev', openBoard, writerStats: writer.stats,
+    mcp: { settings, writer, whois: async () => ({ name: 'laptop', self: false }), hostname: 'example-host' },
+  })
+  const listen = app.listen.bind(app)
+  t.mock.method(app, 'listen', (...args) => {
+    assert.deepEqual(JSON.parse(readFileSync(cutoverFileOf(stateFile), 'utf8')), expectedCutover)
+    return listen(...args)
+  })
+  await listenApp({ server: app, port: 0, cutover: bridge.cutover })
   t.after(() => new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve(undefined))))
-  await once(app, 'listening')
   const appPort = app.address().port
   const appInfo = await fetch(`http://127.0.0.1:${appPort}/devchat.json`).then((response) => response.json())
   assert.equal(appInfo.epoch, Number(epoch))
@@ -207,15 +216,22 @@ test('Offline backup and restore under a new epoch, with the T3 fake', async (t)
     assert.equal(fake.calls.send, send + 1, 'the following morning still gets its summary')
   })
 
-  await t.test('new receipts apply and retries of fenced MCP receipts are refused', async () => {
-    const write = await writer.post({ intent: todo('fresh-inbox'), machine: 'laptop' })
-    assert.ok('applied' in write)
-    assert.deepEqual(await writer.post({ intent: pendingMcp, machine: 'laptop' }), { rid: pendingMcp.rid, inbox: (await openBoard().posted('mcp:mcp-held')).id, refused: 'rid' })
-  })
-
   const proxy = await startTailnetProxy(server.url)
   t.after(proxy.close)
   proxy.app = appInfo
+  proxy.mcp = async (_req, body) => {
+    const response = await new Promise((resolve, reject) => {
+      const call = request(`http://127.0.0.1:${appPort}/mcp`, { method: 'POST', headers: {
+        Host: `${settings.host}:${settings.httpsPort}`, 'Content-Type': 'application/json',
+        'Tailscale-User-Login': settings.login, 'X-Forwarded-For': '100.64.0.1',
+      } }, resolve)
+      call.on('error', reject)
+      call.end(body)
+    })
+    let text = ''
+    for await (const chunk of response) text += chunk
+    return { status: response.statusCode, body: JSON.parse(text) }
+  }
   for (const populated of [false, true]) {
     await t.test(`client recovery with an ${populated ? 'old and unknown epoch' : 'empty'} queue`, async () => {
       const client = join(root, populated ? 'populated' : 'empty')
@@ -264,10 +280,80 @@ test('Offline backup and restore under a new epoch, with the T3 fake', async (t)
       const fresh = populated ? 'after-populated' : 'after-empty'
       await writeFile(join(outbox, 'fresh.json'), JSON.stringify(entry(fresh, epoch)))
       await sync()
-      await writer.pass()
-      await sync()
       assert.equal((await openBoard().posted(`app:${fresh}`)).labels.rid, fresh)
-      assert.deepEqual(posts().map(({ body }) => JSON.parse(body).id), [fresh])
+      assert.deepEqual(await readJson(cutoverFileOf(stateFile)), expectedCutover)
+      assert.deepEqual(posts().map(({ body }) => JSON.parse(body).params.arguments.rid), [fresh])
+      if (populated) {
+        await writeFile(join(outbox, 'retry.json'), JSON.stringify(entry(pendingMcp.rid, epoch)))
+        const { stdout } = await sync()
+        assert.match(stdout, /rejected retry\.json: the host refused it: rid/)
+        assert.equal((await readJson(join(outbox, 'rejected', 'retry.json'))).target, pendingMcp.rid)
+        await assert.rejects(openBoard().posted(`app:${pendingMcp.rid}`), { code: 'post_not_found' })
+      }
     })
   }
+})
+
+test('A canceled inbox schedule that was already sending cannot apply after the restore cursor', { timeout: 5_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-restore-schedule-'))
+  const backend = local({ memory: true })
+  const sending = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const posted = Promise.withResolvers()
+  t.after(async () => {
+    release.resolve()
+    await backend.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const owner = board({ backend, middleware: [async ({ source, next }) => {
+    if (source.kind !== 'schedule') return next()
+    sending.resolve()
+    await release.promise
+    await next()
+    posted.resolve()
+  }] })
+  const marker = await owner.post('sys', { id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
+  const schedule = await owner.schedule('inbox', { text: JSON.stringify(todo('in-flight')), at: new Date().toISOString() })
+  await sending.promise
+  await cancelInboxSchedules(createBoardPort(owner))
+  const { cursor } = await owner.channel('inbox').messages({ limit: 1 })
+  await owner.label(marker.id, { set: { epoch: '2', 'restored-through': cursor } })
+  assert.deepEqual((await owner.schedules({ all: true })).map(({ state }) => state), ['canceled'])
+  release.resolve()
+  await posted.promise
+
+  const [late] = (await owner.channel('inbox').messages({ after: cursor })).messages
+  assert.equal(late.schedule.id, schedule.id)
+  const writer = createStateWriter({ settings: { allowlist: ['example'], machines: {} }, stateFile: join(dir, 'app-state.json'), openBoard: () => owner })
+  await writer.pass()
+  await assert.rejects(owner.posted('app:in-flight'), { code: 'post_not_found' })
+  const [refused] = (await owner.channel('inbox').messages({ after: cursor })).messages
+  assert.equal(refused.labels.refused, 'invalid')
+})
+
+test('The runbook stops before replacing live state or retiring a snapshot when a prerequisite fails', async (t) => {
+  const doc = await readFile(new URL('../../docs/restore.md', import.meta.url), 'utf8')
+  const blocks = [...doc.matchAll(/```sh\n([\s\S]*?)```/g)].map(([, block]) => block)
+  const host = blocks.find((block) => block.includes('sudo mv /var/lib/devchat'))
+  // The shell function stands in for sudo. All its subcommands stay in this process.
+  await assert.rejects(run('sh', ['-c', 'sudo() { [ "$1" = test ] && return 17; printf "unexpected %s\\n" "$1"; }; backup=/backup; before_restore=/before\n' + host]), (error) => {
+    assert.equal(error.stdout, '')
+    assert.equal(error.code, 17)
+    return true
+  })
+
+  const dir = await mkdtemp(join(tmpdir(), 'devchat-restore-client-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const state = join(dir, 'devchat')
+  await mkdir(join(state, 'outbox'), { recursive: true })
+  await writeFile(join(state, 'snapshot.json'), '{}')
+  const client = blocks.find((block) => block.includes('devchat sync') && block.includes('pre-restore'))
+  await assert.rejects(run('sh', ['-c', 'mv() { return 18; }; devchat() { printf "unexpected sync\\n"; };\n' + client], {
+    env: { ...process.env, XDG_STATE_HOME: dir },
+  }), (error) => {
+    assert.equal(error.stdout, '')
+    assert.equal(error.code, 18)
+    return true
+  })
+  assert.equal(await readFile(join(state, 'snapshot.json'), 'utf8'), '{}')
 })

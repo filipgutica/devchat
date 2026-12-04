@@ -376,6 +376,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * intent still has the rid and the machine the mark names.
    */
   async function ingest(port: BoardPort, message: MessageView, mark: VerifiedPost | undefined): Promise<RefusalReason | null> {
+    // A native Board schedule can finish sending after cancellation and cross the restore cursor.
+    if (message.schedule !== undefined) return 'invalid'
     if (message.re !== null) return 'reply'
     let json: unknown
     try {
@@ -486,7 +488,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const boardLabels = (await findOwn(port, boardMarker.id))?.labels
     const restoredThrough = boardLabels?.['restored-through']
     // A retried inbox ID can point to a restored receipt. A later cursor does not decide it.
-    if (restoredThrough !== undefined && BigInt(message.id) <= BigInt(restoredThrough)) return { rid, inbox: message.id, refused: 'rid' }
+    if (restoredThrough !== undefined && BigInt(message.id) <= BigInt(restoredThrough)) return { rid, refused: 'rid' }
     const decided = await decisionOf(port, rid, message.id)
     if (decided) return decided
     if (machine !== null) verifiedPosts.set(message.id, { rid, machine, epoch: boardLabels?.epoch ?? null })

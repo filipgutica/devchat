@@ -367,7 +367,7 @@ async function main(argv: string[]) {
       do {
         epoch = String(randomInt(2, 2 ** 48))
       } while (epoch === previousEpoch)
-      // Cancel first so even a schedule that just fired falls before the restore boundary.
+      // Cancel future sends before taking the cursor. The writer rejects any send still in flight.
       await cancelInboxSchedules(createBoardPort(handle))
       const { cursor } = await handle.channel(channels.inbox).messages({ limit: 1 })
       await handle.label(marker.id, {

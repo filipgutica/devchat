@@ -1,11 +1,10 @@
-import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { boardUrl, hostPaths, readSettings } from '../host/settings.ts'
-import { createApp } from './app.ts'
+import { createApp, listenApp } from './app.ts'
 import { guardReason } from './guard.ts'
 import { createIngestLoop } from './ingest-loop.ts'
 import { createPush } from './push.ts'
@@ -37,12 +36,7 @@ const server = createApp({
   // The MCP server (hub plan §1.2): a client's machine verified through tailscaled's whois.
   mcp: { settings, whois: createLocalWhois(), hostname: hostname(), writer, onWrite: () => void loop.wake() },
 })
-// The bridge's cutover before the first write the app takes: a reply this release accepts is never
-// mistaken for one an earlier release left with nowhere to go. On a start under a new board epoch it
-// reads Board, and waits for it to answer; a start whose cutover matches reads only the epoch.
-if (t3) await t3.bridge.cutover()
-server.listen(settings.appPort, '127.0.0.1')
-await once(server, 'listening')
+await listenApp({ server, port: settings.appPort, cutover: t3?.bridge.cutover })
 console.log(`devchat app on http://127.0.0.1:${settings.appPort}`)
 
 void loop.wake()
