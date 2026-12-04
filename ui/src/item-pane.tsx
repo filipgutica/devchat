@@ -104,7 +104,12 @@ export function ItemPane({ rid, thread, readAt, offline, backLabel, onClose, onS
     const retry = start.status.status === 'error' && (start.status.refused === 'offline' || start.pending !== null)
     if (retry && start.lastLaunch) {
       const body = start.pending ? start.lastLaunch : { ...start.lastLaunch, rid: newRid() }
-      if (await submitItemStart(body)) await onSaved('Starting on ' + body.machine)
+      if (await submitItemStart(body)) {
+        heading.current?.focus()
+        await onSaved('Starting on ' + body.machine)
+      } else {
+        button.focus()
+      }
       return
     }
     pickDestination(button)

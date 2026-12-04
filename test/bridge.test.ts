@@ -40,6 +40,7 @@ const day = 24 * 60 * 60 * 1000
  */
 type HostOptions = {
   allowlist?: string[]
+  machines?: Record<string, string>
   pageSize?: number
   wrap?: (port: T3Port) => T3Port
   /** Runs before each thread read the bridge makes, as a change landing mid-run would. */
@@ -71,7 +72,7 @@ type HostOptions = {
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { allowlist = ['example'], pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, beforeLabel, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false, marker = true, beforeChannelRead, open = (handle) => handle }: HostOptions = {}) {
+async function startHost(t: TestContext, { allowlist = ['example'], machines = { laptop: 'env-1', desktop: 'env-host', server: 'env-2' }, pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, beforeLabel, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false, marker = true, beforeChannelRead, open = (handle) => handle }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   // Setup's board marker (`setupBoard`), before the app first starts.
@@ -80,8 +81,6 @@ async function startHost(t: TestContext, { allowlist = ['example'], pageSize = 3
   t.after(() => rm(dir, { recursive: true, force: true }))
   const clock = { now: new Date('2026-12-02T12:00:00Z') }
   const now = () => clock.now
-  // `desktop` is the host itself; `server` is a machine the host's T3 has no link to.
-  const machines: Record<string, string> = { laptop: 'env-1', desktop: 'env-host', server: 'env-2' }
   const writer = createStateWriter({
     settings: { allowlist, machines },
     stateFile: join(dir, 'app-state.json'),
@@ -2930,7 +2929,7 @@ async function startItemLaunchHost(t: TestContext, options: HostOptions = {}) {
   const host = await startOriginHost(t, { coordinator: false, mirror: true, ...options })
   const project = { projectId: 'p-1', title: 'Tools', repository: { canonicalKey: 'github.com/example/tools', owner: 'example', name: 'tools' } }
   host.fake.setProjects([project], 'env-1')
-  const check = createSendWork({ t3: host.fake.port, settings: { machines: envOf, allowlist: options.allowlist ?? ['example'] }, now: () => host.clock.now }).check
+  const check = createSendWork({ t3: host.fake.port, settings: { machines: options.machines ?? envOf, allowlist: options.allowlist ?? ['example'] }, now: () => host.clock.now }).check
   const accept = (item: string, n: number) => {
     const write = itemLaunch(item, n)
     return host.writer.launch(write, () => check(write))
@@ -3094,4 +3093,18 @@ test('Start work refuses dispatch when the filing repo leaves the allowlist', as
   await host.bridge().run()
   assert.equal(host.fake.calls.launch, 0)
   assert.equal((await host.records())[0]?.undeliverable, 'repo')
+})
+
+
+test('Start work refuses dispatch when the selected machine now names another environment', async (t) => {
+  const machines = { ...envOf, laptop: 'env-1' }
+  const host = await startItemLaunchHost(t, { machines })
+  await host.write({ kind: 'item', rid: ui(749), text: 'Check the archive' })
+  assert.ok(!('refused' in await host.accept(ui(749), 750)))
+  machines.laptop = 'env-2'
+  host.fake.setLinks([link('env-1'), link('env-2')])
+  host.fake.setProjects(await host.fake.port.projects({ environmentId: 'env-1' }), 'env-2')
+  await host.bridge().run()
+  assert.equal(host.fake.calls.launch, 0)
+  assert.equal((await host.records())[0]?.undeliverable, 'machine')
 })
