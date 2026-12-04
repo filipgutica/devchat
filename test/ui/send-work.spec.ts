@@ -155,6 +155,11 @@ test('A launch T3 refuses for its model says so, offers Stop trying, and no seco
 
 test('A reply whose thread is gone offers Start a new thread with this, which opens Send work filled in', async ({ page, host }) => {
   await host.seed()
+  const previous = await host.owner.posted('app:seed-work-33')
+  const { thread } = previous.labels
+  if (!thread) throw new Error('the seeded legacy item has no thread')
+  await host.submitVerified({ v: 1, by: 'desktop-claude', rid: 'start-same-legacy', kind: 'start', root: 'seed-work-33', machine: 'desktop', thread })
+  expect((await host.owner.posted('app:seed-work-33')).labels).toEqual(previous.labels)
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-33')
   const replies = page.getByRole('list', { name: 'Replies' })
   await expect(replies.locator('.delivery')).toContainText('Not delivered: thread is gone')

@@ -195,7 +195,7 @@ export function Delivery({ message, root = message }: { message: Message; root?:
   // A refused send can still have an earlier try T3 may have taken: one the user sent again.
   const mayHaveArrived = (launch ? state !== 'refused' && state !== 'model-unavailable' : text !== stateText.refused) || (rid !== undefined && (deliveries.resends[rid] ?? 0) > 0)
   // Offer a new thread only when the destination of the failed send is known.
-  const restartMachine = attachment?.rid === undefined || message.labels.fwd === attachment.thread ? attachment?.machine : undefined
+  const restartMachine = attachment?.rid === undefined ? attachment?.machine : undefined
   const restart = message !== root && (state === 'undeliverable' || state === 'unconfirmed') && restartMachine !== undefined && root.labels.repo !== undefined
   return (
     <>
