@@ -1570,6 +1570,10 @@ const cachePlugin = ({ host = 'codex', version, missing, parent = join(home, `.$
   const files = {
     [`.${host}-plugin/plugin.json`]: JSON.stringify({ name: 'devchat', version }),
     'scripts/run-node.sh': '',
+    'skills/devchat/scripts/devchat-authority.mjs': '',
+    'skills/devchat/scripts/devchat-guide.mjs': '',
+    'skills/devchat/scripts/devchat-lanes.mjs': '',
+    'skills/devchat/scripts/devchat-migrate.mjs': '',
     'skills/devchat/scripts/devchat.mjs': '',
     'skills/devchat/scripts/devchat.sh': `printf '%s\\n' '${host} ${version}'`,
   }
@@ -1663,16 +1667,46 @@ test('the timer refuses plugin paths and cache links outside the two cache roots
   assert.match(doctor.stdout, /^FAIL sync plugin: no complete devchat plugin.*Install devchat@devchat/mu)
 })
 
+test('the timer skips a plugin copy missing an imported module', systemdTest, async () => {
+  cachePlugin({ host: 'claude', version: '1.28.0' })
+  const partial = copyToCodexCache('1.28.1')
+  rmSync(join(partial, 'skills/devchat/scripts/devchat-guide.mjs'))
+  const command = await setupTimer()
+
+  writeConfig({ mode: 'off', machine: 'laptop' })
+  assertTimerRuns(command, 'claude 1.28.0')
+})
+
+test('the timer skips a plugin copy whose resolver points outside the cache', systemdTest, async () => {
+  cachePlugin({ host: 'claude', version: '1.28.0' })
+  const partial = copyToCodexCache('1.28.1')
+  const resolver = join(partial, 'scripts/resolve-sync-plugin.mjs')
+  const outside = join(home, 'outside-resolver.mjs')
+  writeFileSync(outside, 'export const resolveSyncPlugin = () => null\n')
+  rmSync(resolver)
+  symlinkSync(outside, resolver)
+  const command = await setupTimer()
+
+  writeConfig({ mode: 'off', machine: 'laptop' })
+  assertTimerRuns(command, 'claude 1.28.0')
+})
+
+const writeLegacyShim = (path) => writeFileSync(join(home, '.local/bin/devchat'), `#!/bin/sh
+# devchat-managed: devchat setup wrote this file and replaces it when rerun
+plugin_root=$(sed -n 1p '${path.replaceAll("'", "'\\''")}' 2>/dev/null)
+launcher="$plugin_root/skills/devchat/scripts/devchat.sh"
+if [ -z "$plugin_root" ] || [ ! -f "$launcher" ]; then
+  exit 127
+fi
+exec /bin/sh "$launcher" "$@"
+`)
+
 test('activation updates a legacy timer shim after the host deletes the previous plugin', systemdTest, async () => {
   cachePlugin({ version: '1.28.1' })
   const command = await setupTimer()
   const pluginPath = join(stateDir(), 'plugin-path')
-  const shim = join(home, '.local/bin/devchat')
   recordPlugin(join(home, '.codex/plugins/cache/devchat/devchat/1.28.0'), '1.28.0')
-  writeFileSync(shim, `#!/bin/sh
-# devchat-managed: devchat setup wrote this file and replaces it when rerun
-exec /bin/sh "$(sed -n 1p '${pluginPath}')/skills/devchat/scripts/devchat.sh" "$@"
-`)
+  writeLegacyShim(pluginPath)
   assert.notEqual(runTimer(command).status, 0, 'the old shim points to the deleted copy')
   assert.match((await devchatAsync({ args: ['doctor'] })).stdout, /^FAIL sync plugin: .*admin activate/mu)
 
@@ -1680,6 +1714,39 @@ exec /bin/sh "$(sed -n 1p '${pluginPath}')/skills/devchat/scripts/devchat.sh" "$
   assert.equal(activation.status, 0, activation.stderr)
   assertTimerRuns(command, 'codex 1.28.1')
   assert.match((await devchatAsync({ args: ['doctor'] })).stdout, /^ok {3}sync plugin: 1\.28\.1/mu)
+})
+
+test('activation preserves the shim selection when setup used a different state directory', systemdTest, async () => {
+  const cached = cachePlugin({ version: '1.28.1' })
+  env.XDG_STATE_HOME = join(home, "state with 'quotes'")
+  await setupTimer()
+  const path = join(stateDir(), 'plugin-path')
+  recordPlugin(cached, '1.28.1')
+  writeLegacyShim(path)
+  writeConfig({ mode: 'off', machine: 'laptop' })
+
+  const activationEnv = { XDG_STATE_HOME: '' }
+  const activate = () => {
+    const activation = devchat({ args: ['admin', 'activate'], sessionEnv: activationEnv })
+    assert.equal(activation.status, 0, activation.stderr)
+  }
+  activate()
+  const shim = join(home, '.local/bin/devchat')
+  assertTimerRuns(`/bin/sh "${shim}" doctor`, 'codex 1.28.1')
+  const upgraded = statSync(shim).ino
+  activate()
+  assert.equal(statSync(shim).ino, upgraded, 'a second activation keeps the upgraded shim')
+})
+
+test('doctor reports a managed timer with a missing shim', systemdTest, async () => {
+  cachePlugin({ version: '1.28.1' })
+  await setupTimer()
+  rmSync(join(home, '.local/bin/devchat'))
+
+  const doctor = await devchatAsync({ args: ['doctor'] })
+  assert.equal(doctor.status, 1)
+  assert.match(doctor.stdout, /^FAIL sync plugin: .*shim is missing.*Run devchat setup/mu)
+  assert.match(doctor.stdout, /^ok {3}sync timer: .* active/mu)
 })
 
 test('setup stops before enabling the timer when an earlier step fails', { skip: process.platform !== 'linux' && 'the fake timer is systemd' }, async () => {

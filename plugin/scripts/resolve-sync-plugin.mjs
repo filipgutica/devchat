@@ -32,14 +32,21 @@ const compareVersions = (a, b) => {
 
 const plainFile = (path) => realpathSync(path) === path && lstatSync(path).isFile()
 
+// Every release in the devchat marketplace uses these startup files.
+const clientFiles = ['devchat.sh', 'devchat.mjs', 'devchat-authority.mjs', 'devchat-guide.mjs', 'devchat-lanes.mjs', 'devchat-migrate.mjs']
+const resolverFile = 'scripts/resolve-sync-plugin.mjs'
+
 const cachedLauncher = ({ root, host, version }) => {
   const manifest = join(root, `.${host}-plugin/plugin.json`)
   const scripts = join(root, 'skills/devchat/scripts')
   const launcher = join(scripts, 'devchat.sh')
   try {
-    if (![manifest, launcher, join(scripts, 'devchat.mjs'), join(root, 'scripts/run-node.sh')].every(plainFile)) return null
+    if (![manifest, join(root, 'scripts/run-node.sh'), ...clientFiles.map((file) => join(scripts, file))].every(plainFile)) return null
     // The client imports sibling modules. Reject links there as well as links to its entry points.
     if (readdirSync(scripts, { withFileTypes: true }).some((entry) => entry.isSymbolicLink())) return null
+    // Releases before the stable launcher shipped have no resolver import.
+    const client = readFileSync(join(scripts, 'devchat.mjs'), 'utf8')
+    if (client.includes(`../../../${resolverFile}`) && !plainFile(join(root, resolverFile))) return null
     const { name, version: installedVersion } = JSON.parse(readFileSync(manifest, 'utf8'))
     return name === 'devchat' && installedVersion === version ? launcher : null
   } catch {
