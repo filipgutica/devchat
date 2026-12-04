@@ -1763,9 +1763,11 @@ test('activation preserves the shim selection when setup used a different state 
   assert.equal(statSync(shim).ino, upgraded, 'a second activation keeps the upgraded shim')
 })
 
+// One patch past the checkout, so the shim that setup wrote from the checkout is the older one.
+const nextRelease = readJson(join(pluginRoot, '.codex-plugin/plugin.json')).version.replace(/\d+$/u, (patch) => String(Number(patch) + 1))
 const releaseWithUpdatedResolver = () => {
   cachePlugin({ host: 'claude', version: '1.28.0' })
-  const updated = copyToCodexCache('1.28.2')
+  const updated = copyToCodexCache(nextRelease)
   const resolver = join(updated, 'scripts/resolve-sync-plugin.mjs')
   const source = readFileSync(resolver, 'utf8')
   // Give the newer resolver a different result so the timer exposes which resolver ran.
@@ -1799,7 +1801,7 @@ test('activation refreshes a stale timer shim and preserves its state path', sys
   const shim = join(home, '.local/bin/devchat')
   const doctor = runTimer(`/bin/sh "${shim}" doctor`)
   assert.match(doctor.stdout, /^ok {3}plugin path file: version 1\.28\.1$/mu)
-  assert.match(doctor.stdout, /^FAIL sync plugin: .*cannot verify.*Install devchat 1\.28\.2 or later if needed, then run its doctor\.$/mu)
+  assert.match(doctor.stdout, new RegExp(`^FAIL sync plugin: .*cannot verify.*Install devchat ${nextRelease.replaceAll('.', '\\.')} or later if needed, then run its doctor\\.$`, 'mu'))
   assert.doesNotMatch(doctor.stdout, /admin activate/u)
   assert.equal(doctor.status, 1, doctor.stdout + doctor.stderr)
   const currentDoctor = await devchatAsync({ args: ['doctor'], script })
@@ -1807,7 +1809,7 @@ test('activation refreshes a stale timer shim and preserves its state path', sys
 
   recordPlugin(join(home, 'removed'), '1.28.1')
   const stalePath = await devchatAsync({ args: ['doctor'], script: olderRelease() })
-  assert.match(stalePath.stdout, /^FAIL plugin path file: stale: .*Install devchat 1\.28\.2 or later if needed, then run its doctor\.$/mu)
+  assert.match(stalePath.stdout, new RegExp(`^FAIL plugin path file: stale: .*Install devchat ${nextRelease.replaceAll('.', '\\.')} or later if needed, then run its doctor\\.$`, 'mu'))
   assert.doesNotMatch(stalePath.stdout, /admin activate/u)
 })
 
