@@ -1769,6 +1769,14 @@ test('doctor reports a managed timer with a missing or unmanaged shim', systemdT
   const replacement = await devchatAsync({ args: ['doctor'] })
   assert.equal(replacement.status, 1)
   assert.match(replacement.stdout, /^FAIL sync plugin: .*Move the current file or directory aside and run devchat setup/mu)
+
+  if (process.getuid() !== 0) {
+    chmodSync(shim, 0o000)
+    const unreadable = await devchatAsync({ args: ['doctor'] })
+    assert.equal(unreadable.status, 1)
+    assert.match(unreadable.stdout, /^FAIL sync plugin: .*Move the current file or directory aside and run devchat setup/mu)
+    assert.equal(unreadable.stderr, '')
+  }
 })
 
 test('setup stops before enabling the timer when an earlier step fails', { skip: process.platform !== 'linux' && 'the fake timer is systemd' }, async () => {

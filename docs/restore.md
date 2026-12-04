@@ -130,15 +130,15 @@ Run the host commands on the devchat Linux host. Stop at the first failed comman
 
 Keep that client's agents, hooks, sync timer, and other writers paused. The snapshot check holds even an empty queue. A file with an unknown epoch could be adopted by a new sync after the snapshot is gone, so archive the entire outbox **before** the first fresh sync.
 
-On Linux or macOS, check the `sync plugin` line in `devchat doctor` before the archive and sync below. It shows the release the timer selects from the Codex and Claude Code caches.
-
-If that line is absent, set `plugin_root` to the cache directory of an installed release with cache selection. Run doctor from that release.
+On Linux or macOS, set `plugin_root` to the cache directory of an installed release with cache selection. Run its doctor command and check the `sync plugin` line for the selected release or a repair step.
 
 ```sh
 /bin/sh "$plugin_root/skills/devchat/scripts/devchat.sh" doctor
 ```
 
-If doctor reports that the shim needs a one-time update, run the activation command it prints. Keep the scheduler paused until recovery is complete. Archive the state before using `devchat setup` for any repair, because setup starts the scheduler.
+If doctor reports that the shim needs a one-time update, run the activation command it prints. If the shim is missing or needs replacement, continue recovery using the installed launcher. Setup starts the scheduler, so defer setup until the client is ready to resume.
+
+Use the same configuration and state directories as the client timer for the archive and sync.
 
 ```sh
 (
@@ -153,13 +153,20 @@ If doctor reports that the shim needs a one-time update, run the activation comm
   done
   printf '%s\n' "$archive"
   find "$archive" -type f -print
-  devchat sync
 )
 ```
 
-Use the same state path the client timer used. This archives queued writes even when their epoch is unknown, guidance writes, sent and rejected receipts, and the old snapshot. Check that `devchat sync` reports the new epoch. Keep archived files for review and re-enter approved writes through the normal UI or CLI so they get fresh IDs.
+The archive contains queued writes even when their epoch is unknown, guidance writes, sent and rejected receipts, and the old snapshot.
 
-List the archived files for each machine. Compare the pre-restore JSON export with the backup's JSON export to find new or changed records since the backup. Check T3 for starts or replies already sent, then get the user's decision on what to re-enter. Resume writers and start the same client scheduler again after recovery.
+After the archive command succeeds, sync on Linux or macOS with the same installed launcher.
+
+```sh
+/bin/sh "$plugin_root/skills/devchat/scripts/devchat.sh" sync
+```
+
+On other clients, run the `devchat sync` command from that client's scheduler. Check that sync reports the new epoch. Keep archived files for review and re-enter approved writes through the normal UI or CLI so they get fresh IDs.
+
+List the archived files for each machine. Compare the pre-restore JSON export with the backup's JSON export to find new or changed records since the backup. Check T3 for starts or replies already sent, then get the user's decision on what to re-enter. Resume writers and start the client scheduler after recovery. If the shim needs replacement, move the current entry aside if present and rerun setup as the step that starts the scheduler. For an existing working shim, use the platform command below.
 
 - Linux: `systemctl --user start devchat-sync.timer`
 - macOS: `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/devchat.sync.plist"`

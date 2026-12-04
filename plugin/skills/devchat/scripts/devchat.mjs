@@ -3017,9 +3017,8 @@ const pluginPathCheck = ({ env, cached }) => {
 const syncPluginCheck = ({ shim, cached, env }) => {
   if (!shim) {
     if (!readManagedFile(timerServicePath(env))) return null
-    const path = shimPath()
-    if (!lstatSync(path, { throwIfNoEntry: false })) return { ok: false, line: 'sync plugin: the devchat shim is missing. Run devchat setup.' }
-    return { ok: false, line: `sync plugin: the timer needs a devchat-managed shim at ${path}. Move the current file or directory aside and run devchat setup.` }
+    if (shim === undefined) return { ok: false, line: 'sync plugin: the devchat shim is missing. Run devchat setup.' }
+    return { ok: false, line: `sync plugin: the timer needs a devchat-managed shim at ${shimPath()}. Move the current file or directory aside and run devchat setup.` }
   }
   if (!shim.includes(syncResolverMarker)) return { ok: false, line: `sync plugin: the devchat shim needs a one-time update. Run ${activationCommand()}` }
   if (!cached) return { ok: false, line: `sync plugin: ${noSyncPlugin}` }
@@ -3336,13 +3335,15 @@ const canWriteIn = (path) => {
 // The exact marker lines setup writes: a shell or unit comment, or an XML comment in a plist.
 const managedLines = [`# ${managedMarker}`, `<!-- ${managedMarker} -->`]
 
+// An absent path returns undefined. A path we cannot verify as managed returns null.
 const readManagedFile = (path) => {
   try {
     if (!lstatSync(path).isFile()) return null
     const content = readFileSync(path, 'utf8')
     return content.split('\n').some((line) => managedLines.includes(line)) ? content : null
   } catch (error) {
-    if (error.code === 'ENOENT') return null
+    if (error.code === 'ENOENT') return undefined
+    if (error.code === 'EACCES' || error.code === 'EPERM') return null
     throw error
   }
 }
