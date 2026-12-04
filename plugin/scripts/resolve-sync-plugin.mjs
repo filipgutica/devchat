@@ -46,6 +46,7 @@ const cachedLauncher = ({ root, host, version }) => {
   const scripts = join(root, 'skills/devchat/scripts')
   const launcher = join(scripts, 'devchat.sh')
   try {
+    if (lstatSync(join(root, '.orphaned_at'), { throwIfNoEntry: false })) return null
     if (![manifest, join(root, 'scripts/run-node.sh'), ...clientFiles.map((file) => join(scripts, file))].every(completeFile)) return null
     // The client imports sibling modules. Reject links there as well as links to its entry points.
     if (readdirSync(scripts, { withFileTypes: true }).some((entry) => entry.isSymbolicLink())) return null
@@ -60,7 +61,7 @@ const cachedLauncher = ({ root, host, version }) => {
   }
 }
 
-/** Finds the newest complete plugin in the two user caches that the sync timer trusts. */
+/** Finds the newest complete, non-orphaned plugin in the two user caches that the sync timer trusts. */
 export const resolveSyncPlugin = () => {
   let home
   try {

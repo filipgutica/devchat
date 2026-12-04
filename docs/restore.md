@@ -136,7 +136,7 @@ On Linux or macOS, set `plugin_root` to the cache directory of an installed rele
 /bin/sh "$plugin_root/skills/devchat/scripts/devchat.sh" doctor
 ```
 
-If doctor reports that the shim needs a one-time update, run the activation command it prints. If the shim is missing or needs replacement, continue recovery using the installed launcher. Setup starts the scheduler, so defer setup until the client is ready to resume.
+If doctor reports that the shim needs an update, run the activation command it prints. If the shim is missing or needs replacement, continue recovery using the installed launcher. Setup starts the scheduler, so defer setup until the client is ready to resume.
 
 Use the same configuration and state directories as the client timer for the archive and sync.
 

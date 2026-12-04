@@ -1637,6 +1637,20 @@ test('the timer orders releases across hosts by semver', systemdTest, async () =
   assertTimerRuns(command, 'codex 1.28.1-rc.10+build.1')
 })
 
+for (const markerType of ['file', 'dangling symlink']) {
+  test(`the timer skips the newest Claude Code copy with an orphan marker ${markerType}`, systemdTest, async () => {
+    cachePlugin({ host: 'claude', version: '1.28.0' })
+    const newer = cachePlugin({ host: 'claude', version: '1.28.1' })
+    const marker = join(newer, '.orphaned_at')
+    const command = await setupTimer()
+    assertTimerRuns(command, 'claude 1.28.1')
+
+    if (markerType === 'file') writeFileSync(marker, '')
+    else symlinkSync(join(home, 'missing-marker-target'), marker)
+    assertTimerRuns(command, 'claude 1.28.0')
+  })
+}
+
 for (const missing of ['.codex-plugin/plugin.json', 'skills/devchat/scripts/devchat.sh', 'skills/devchat/scripts/devchat.mjs', 'scripts/run-node.sh']) {
   test(`the timer skips a cache copy missing ${missing}`, systemdTest, async () => {
     cachePlugin({ host: 'claude', version: '1.28.0' })
@@ -1745,6 +1759,41 @@ test('activation preserves the shim selection when setup used a different state 
   const upgraded = statSync(shim).ino
   activate()
   assert.equal(statSync(shim).ino, upgraded, 'a second activation keeps the upgraded shim')
+})
+
+const releaseWithUpdatedResolver = () => {
+  const fallback = cachePlugin({ host: 'claude', version: '1.28.0' })
+  const updated = copyToCodexCache('1.28.2')
+  const syncPlugin = { launcher: join(fallback, 'skills/devchat/scripts/devchat.sh'), version: '1.28.0' }
+  writeFileSync(join(updated, 'scripts/resolve-sync-plugin.mjs'), `export const resolveSyncPlugin = () => (${JSON.stringify(syncPlugin)})\n`)
+  return join(updated, 'skills/devchat/scripts/devchat.sh')
+}
+
+test('doctor flags a stale timer shim from an earlier resolver', systemdTest, async () => {
+  cachePlugin({ version: '1.28.1' })
+  await setupTimer()
+
+  const doctor = await devchatAsync({ args: ['doctor'], script: releaseWithUpdatedResolver() })
+  assert.match(doctor.stdout, /^FAIL sync plugin: .*shim needs an update.*admin activate/mu)
+  assert.equal(doctor.status, 1)
+})
+
+test('activation refreshes a stale timer shim and preserves its state path', systemdTest, async () => {
+  const selected = cachePlugin({ version: '1.28.1' })
+  env.XDG_STATE_HOME = join(home, "state with 'quotes'")
+  const command = await setupTimer()
+  const first = devchat({ args: ['admin', 'activate'] })
+  assert.equal(first.status, 0, first.stderr)
+  recordPlugin(selected, '1.28.1')
+  assertTimerRuns(command, 'codex 1.28.1')
+
+  const script = releaseWithUpdatedResolver()
+  const activation = await devchatAsync({ args: ['admin', 'activate'], script, sessionEnv: { XDG_STATE_HOME: '' } })
+  assert.equal(activation.status, 0, activation.stderr)
+  writeConfig({ mode: 'off', machine: 'laptop' })
+  assertTimerRuns(command, 'claude 1.28.0')
+  const shim = join(home, '.local/bin/devchat')
+  assertTimerRuns(`/bin/sh "${shim}" doctor`, 'codex 1.28.1')
 })
 
 test('doctor reports a managed timer with a missing or unmanaged shim', systemdTest, async () => {

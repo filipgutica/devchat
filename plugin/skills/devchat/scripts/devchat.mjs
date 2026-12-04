@@ -3014,13 +3014,13 @@ const pluginPathCheck = ({ env, cached }) => {
   return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher. Run ${activationCommand()}` }
 }
 
-const syncPluginCheck = ({ shim, cached, env }) => {
+const syncPluginCheck = ({ shim, shimIsCurrent, cached, env }) => {
   if (!shim) {
     if (!readManagedFile(timerServicePath(env))) return null
     if (shim === undefined) return { ok: false, line: 'sync plugin: the devchat shim is missing. Run devchat setup.' }
     return { ok: false, line: `sync plugin: the timer needs a devchat-managed shim at ${shimPath()}. Move the current file or directory aside and run devchat setup.` }
   }
-  if (!shim.includes(syncResolverMarker)) return { ok: false, line: `sync plugin: the devchat shim needs a one-time update. Run ${activationCommand()}` }
+  if (!shimIsCurrent) return { ok: false, line: `sync plugin: the devchat shim needs an update. Run ${activationCommand()}` }
   if (!cached) return { ok: false, line: `sync plugin: ${noSyncPlugin}` }
   return { ok: true, line: `sync plugin: ${cached.version} (${cached.launcher})` }
 }
@@ -3036,8 +3036,9 @@ const localChecks = ({ config, env, cwd }) => {
   const { key, source } = sessionKeyOf(env)
   const decision = routeHere({ config, env, cwd })
   const shim = hasSyncTimer() ? readManagedFile(shimPath()) : null
-  const cached = shim?.includes(syncResolverMarker) ? resolveSyncPlugin() : null
-  const syncPlugin = hasSyncTimer() ? syncPluginCheck({ shim, cached, env }) : null
+  const shimIsCurrent = Boolean(shim) && shim === refreshedShimScript(shim)
+  const cached = shimIsCurrent ? resolveSyncPlugin() : null
+  const syncPlugin = hasSyncTimer() ? syncPluginCheck({ shim, shimIsCurrent, cached, env }) : null
   return [
     { ok: true, line: `config: ${config.exists ? config.path : `${config.path} not found, using defaults`}` },
     { ok: true, line: `mode: ${config.mode}` },
@@ -3239,17 +3240,16 @@ const xmlEscape = (value) => value.replace(/[<>&'"]/gu, (character) => `&#${char
 // Setup writes this line into every shim, unit, and plist it installs, and replaces only a file
 // that carries it.
 const managedMarker = 'devchat-managed: devchat setup wrote this file and replaces it when rerun'
-const syncResolverMarker = '# devchat selects the sync plugin from the host caches'
-const legacyPluginPathLine = /^plugin_root=\$\(sed -n 1p '(?:[^'\r\n]|'\\'')*' 2>\/dev\/null\)$/mu
+const shimPluginPathLine = /^plugin_root=\$\(sed -n 1p '(?:[^'\r\n]|'\\'')*' 2>\/dev\/null\)$/mu
 const noSyncPlugin = 'no complete devchat plugin in the Codex or Claude Code cache. Install devchat@devchat in either host.'
 
 // Keep the resolver and Node lookup inside the stable shim so they survive deletion of the plugin
-// folder that installed it. Doctor imports the same resolver that the shim embeds.
+// folder that installed it. Doctor checks the installed shim against this release's generated script.
 const cacheLauncherScript = () => {
   const runner = readFileSync(join(pluginRoot, 'scripts/run-node.sh'), 'utf8')
   const resolver = readFileSync(join(pluginRoot, 'scripts/resolve-sync-plugin.mjs'), 'utf8')
   const findLauncher = shellQuote(`${resolver}\nprocess.stdout.write(resolveSyncPlugin()?.launcher ?? '')`)
-  return `${syncResolverMarker}
+  return `# devchat selects the sync plugin from the host caches
 cached_launcher() {
 ${runner}
 }
@@ -3280,6 +3280,11 @@ ${cacheLauncherScript()}` : `${readLauncher}if [ -z "$plugin_root" ] || [ ! -f "
 fi
 `}exec /bin/sh "$launcher" "$@"
 `
+}
+
+const refreshedShimScript = (installedShim) => {
+  const readPluginPath = installedShim.match(shimPluginPathLine)?.[0]
+  return readPluginPath ? shimScript(readPluginPath) : null
 }
 
 const systemdUnits = (env) => ({
@@ -3842,13 +3847,15 @@ const adminActivate = ({ args, env, out }) => {
   const version = pluginVersion(pluginRoot)
   // Preserve setup's state path even when the activation runs with a different XDG_STATE_HOME.
   const installedShim = hasSyncTimer() ? readManagedFile(shimPath()) : null
-  if (installedShim && !installedShim.includes(syncResolverMarker)) {
-    const [readPluginPath] = installedShim.match(legacyPluginPathLine) ?? []
-    if (!readPluginPath) throw new UsageError(`${shimPath()}: the managed shim's plugin path is unknown. Run devchat setup.`)
-    const shim = fileStep({ path: shimPath(), content: shimScript(readPluginPath), mode: 0o755 })
-    const problem = shim.preflight()
-    if (problem) throw new UsageError(`${shim.path}: ${problem}`)
-    shim.run()
+  if (installedShim) {
+    const content = refreshedShimScript(installedShim)
+    if (!content) throw new UsageError(`${shimPath()}: the managed shim's plugin path is unknown. Run devchat setup.`)
+    if (content !== installedShim) {
+      const shim = fileStep({ path: shimPath(), content, mode: 0o755 })
+      const problem = shim.preflight()
+      if (problem) throw new UsageError(`${shim.path}: ${problem}`)
+      shim.run()
+    }
   }
   selectPluginPath({ root: pluginRoot, version, env })
   out(`plugin path file: ${before} -> ${version} (${pluginRoot})`)
