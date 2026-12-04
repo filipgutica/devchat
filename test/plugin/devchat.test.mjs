@@ -1825,6 +1825,20 @@ test('older doctor fails when it cannot verify a newer timer shim', systemdTest,
   assert.doesNotMatch(doctor.stdout, /admin activate/u)
 })
 
+test('an older release activates without downgrading a newer timer shim', systemdTest, async () => {
+  const updated = copyToCodexCache('1.28.2')
+  await setupTimer(join(updated, 'skills/devchat/scripts/devchat.sh'))
+  const shim = join(home, '.local/bin/devchat')
+  const newer = readFileSync(shim, 'utf8')
+  assert.match(newer, /^# devchat shim version: "1\.28\.2"$/mu)
+
+  const activation = devchat({ args: ['admin', 'activate'] })
+  assert.equal(activation.status, 0, activation.stderr)
+  assert.equal(readFileSync(shim, 'utf8'), newer)
+  assert.match(activation.stdout, /^plugin path file: .* -> 1\.28\.1 /mu)
+  assert.match(activation.stdout, /^timer shim: kept, devchat 1\.28\.2 wrote it$/mu)
+})
+
 test('doctor reports a managed timer with a missing or unmanaged shim', systemdTest, async () => {
   cachePlugin({ version: '1.28.1' })
   const command = await setupTimer()

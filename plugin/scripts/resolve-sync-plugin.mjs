@@ -37,6 +37,7 @@ export const isNewerPluginVersion = (candidate, current) => {
   return Boolean(candidateVersion && currentVersion && compareVersions(candidateVersion, currentVersion) > 0)
 }
 
+// A file a host is still writing can pass this check; that sync run then fails, and the next run recovers.
 const completeFile = (path) => {
   const stats = lstatSync(path)
   if (!stats.isFile() || stats.size === 0 || realpathSync(path) !== path) return false

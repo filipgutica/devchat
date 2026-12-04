@@ -3854,7 +3854,10 @@ const adminActivate = ({ args, env, out }) => {
   const version = pluginVersion(pluginRoot)
   // Preserve setup's state path even when the activation runs with a different XDG_STATE_HOME.
   const installedShim = hasSyncTimer() ? readManagedFile(shimPath()) : null
-  if (installedShim) {
+  // Hosts update at different times, so an older copy can activate after a newer one: it keeps the newer shim.
+  const shimVersion = parseJson(installedShim?.match(shimVersionLine)?.[1] ?? 'null')
+  const newerShim = Boolean(shimVersion) && isNewerPluginVersion(shimVersion, version)
+  if (installedShim && !newerShim) {
     const content = refreshedShimScript(installedShim)
     if (!content) throw new UsageError(`${shimPath()}: the managed shim's plugin path is unknown. Run devchat setup.`)
     if (content !== installedShim) {
@@ -3866,6 +3869,7 @@ const adminActivate = ({ args, env, out }) => {
   }
   selectPluginPath({ root: pluginRoot, version, env })
   out(`plugin path file: ${before} -> ${version} (${pluginRoot})`)
+  if (newerShim) out(`timer shim: kept, devchat ${shimVersion} wrote it`)
   return 0
 }
 
