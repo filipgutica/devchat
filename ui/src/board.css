@@ -16,6 +16,7 @@
 .board-select-field select[data-active] { border-color: var(--color-accent); }
 .board-filter-note, .board-empty { color: var(--color-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .board-filter-note { margin-block-start: var(--space-2); }
+.board-filter-note [data-slot="button"] { min-height: 0; padding: 0; font: inherit; }
 .board-empty { padding: var(--space-2) var(--space-3); }
 .board-no-matches { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-4) var(--space-3); }
 .board-no-matches .board-empty { padding: 0; }
@@ -119,7 +120,7 @@
   .board-column-switch[data-slot="segmented-control"] > [data-slot="segmented-control-item"] {
     flex: 1 1 0; min-width: 0; padding-inline: var(--space-1); line-height: 1.15;
   }
-  .board-phone-row p { min-width: 0; color: var(--color-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+  .board-phone-tools p { min-width: 0; color: var(--color-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
   .board-phone-row p strong { color: var(--color-text); font-weight: var(--weight-medium); }
   .board-columns { display: block; margin-block-start: 0; }
   .board-column { background: transparent; }

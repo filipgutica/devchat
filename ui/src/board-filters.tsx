@@ -11,6 +11,7 @@ type SearchQuery = Pick<BoardFilters, 'q' | 'project'>
 type SearchResult = SearchQuery & { threads?: ThreadSummary[] | undefined; error?: string }
 type FilterFields = { projects: FilterOption[]; machines: FilterOption[] }
 const searchPauseMs = 180
+export const desktopBoardFilterForm = 'board-desktop-filter-form'
 
 export const filterCount = ({ project, machine, q }: BoardFilters) =>
   Number(project !== null) + Number(machine !== null) + Number(Boolean(q))
@@ -84,15 +85,20 @@ export function DesktopBoardFilters({ view, fields, onChange }: {
 }) {
   const { filters } = view
   const [appliedQuery, setAppliedQuery] = useState(filters.q)
+  const [submittedQuery, setSubmittedQuery] = useState<string | null>(null)
   const [draft, setDraft] = useState(filters.q)
+  const query = draft.trim()
   if (appliedQuery !== filters.q) {
     setAppliedQuery(filters.q)
-    setDraft(filters.q)
+    setSubmittedQuery(null)
+    // A local submission updates the URL without replacing the text the user is typing.
+    if (submittedQuery !== filters.q) setDraft(filters.q)
   }
   const setFilters = (next: BoardFilters) => onChange({ ...view, filters: next })
-  const query = draft.trim()
   const applyQuery = (q: string) => {
-    if (q !== filters.q) setFilters({ ...filters, q })
+    if (q === filters.q) return
+    setSubmittedQuery(q)
+    setFilters({ ...filters, q })
   }
   const applyPausedQuery = useEffectEvent(applyQuery)
   useEffect(() => {
@@ -102,9 +108,14 @@ export function DesktopBoardFilters({ view, fields, onChange }: {
   }, [query, filters.q])
 
   return (
-    <form role="search" className="board-filters" onSubmit={(event) => {
+    <form id={desktopBoardFilterForm} role="search" className="board-filters" onSubmit={(event) => {
       event.preventDefault()
       applyQuery(query)
+    }} onReset={(event) => {
+      event.preventDefault()
+      setDraft('')
+      setSubmittedQuery(null)
+      setFilters(emptyBoardFilters)
     }}>
       <div className="search">
         <Icon name="search" />

@@ -151,6 +151,20 @@ test('Desktop search applies after a pause without Enter', async ({ page, host }
   await expect(main.getByRole('link', { name: 'Check the export format' })).toHaveCount(0)
 })
 
+test('A pause between desktop search words preserves the space', async ({ page, host }) => {
+  await open(page, host, board)
+  const search = page.getByRole('searchbox', { name: 'Search items' })
+  await search.fill('export ')
+  await expect(page).toHaveURL(/q=export$/)
+  await expect(search).toHaveValue('export ')
+  await search.press('End')
+  await search.pressSequentially('format')
+  await expect(page).toHaveURL(/q=export\+format$/)
+  await expect(page.getByRole('link', { name: 'Check the export format' })).toBeVisible()
+  await page.goBack()
+  await expect(search).toHaveValue('export')
+})
+
 test('An empty Board search shows the query and can be cleared', async ({ page, host }) => {
   await open(page, host, board + '?q=missing+export+fixture')
   const main = page.getByRole('main')
@@ -173,6 +187,23 @@ test('List shows a single recovery state for filters without a search query', as
   await main.getByRole('button', { name: 'Clear filters' }).click()
   await expect(page).toHaveURL(/#\/items\/list$/)
   await expect(main.locator('summary').getByText('project', { exact: true })).toBeVisible()
+})
+
+test('Clear filters cancels an unapplied desktop search', async ({ page, host }) => {
+  const now = Date.now()
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(now + 1_000)
+  await open(page, host, list + '?project=&machine=laptop')
+  const main = page.getByRole('main')
+  const search = main.getByRole('searchbox', { name: 'Search items' })
+  const clear = main.getByRole('button', { name: 'Clear filters' })
+  await expect(clear).toBeVisible()
+  await search.fill('export')
+  await clear.press('Enter')
+  await expect(page).toHaveURL(/#\/items\/list$/)
+  await page.clock.fastForward(180)
+  await expect(search).toHaveValue('')
+  await expect(page).toHaveURL(/#\/items\/list$/)
 })
 
 test('Project search finds matches beyond the global search cap', async ({ page, host }) => {
@@ -264,6 +295,15 @@ test.describe('Board on a touch phone', () => {
     await expect(main.getByText('1 in progress · project · laptop · “export”', { exact: true })).toBeVisible()
     await expect(main.getByText(/Showing.*export/)).toBeHidden()
     await expect(main.getByRole('button', { name: 'Filters, 3 active' })).toBeVisible()
+  })
+
+  test('A filtered List shows the active filters on a phone @composer', async ({ page, host }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, host, list + '?project=example%2Fproject&machine=laptop&q=export')
+    const main = page.getByRole('main')
+    await expect(main.getByText('project · laptop · “export”', { exact: true })).toBeVisible()
+    await expect(main.getByText(/Showing.*export/)).toBeHidden()
+    await expect(main.getByRole('link', { name: 'Check the export format' })).toBeVisible()
   })
 
   test('A phone filter preview with zero matches cannot be applied @composer', async ({ page, host }) => {

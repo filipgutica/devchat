@@ -3,11 +3,11 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { attachmentOf, groupOf, itemGroups, type ItemGroup } from '../../src/shared/items.ts'
 import { readThread, type Message, type ThreadSummary } from './api.ts'
-import { DesktopBoardFilters, filterCount, MachineSearchLimit, PhoneBoardFilters, useBoardSearch } from './board-filters.tsx'
+import { DesktopBoardFilters, desktopBoardFilterForm, filterCount, MachineSearchLimit, PhoneBoardFilters, useBoardSearch } from './board-filters.tsx'
 import { activityAt, attachedName, byActivity, hasQuestion, itemName, repoName } from './format.ts'
 import { Icon } from './icons.tsx'
 import { threadRefs } from './refs.tsx'
-import { emptyBoardFilters, routeHref, type BoardFilters, type BoardRoute, type Route } from './route.ts'
+import { routeHref, type BoardFilters, type BoardRoute, type Route } from './route.ts'
 import './board.css'
 
 const groupNames: Record<ItemGroup, string> = { planned: 'Planned', 'in-progress': 'In progress', blocked: 'Blocked', done: 'Done' }
@@ -301,7 +301,7 @@ export function BoardView({ view, thread, threads, navigate }: {
           <BoardSwitch label="View" value={view.page} options={viewOptions} onChange={selectView} />
         </header>
         <DesktopBoardFilters view={view} fields={fields} onChange={change} />
-        {count > 0 && <p className="board-filter-note">Showing {scope}. <a href={routeHref({ view: { ...view, filters: emptyBoardFilters }, thread: null })}>Clear</a></p>}
+        {count > 0 && <p className="board-filter-note">Showing {scope}. <Button type="reset" form={desktopBoardFilterForm} data-variant="text">Clear</Button></p>}
         <div className="board-phone-tools">
           {!list && <BoardSwitch label="Column" className="board-column-switch" value={view.column}
             options={itemGroups.map((value) => ({ value, label: groupNames[value] }))}
@@ -311,6 +311,7 @@ export function BoardView({ view, thread, threads, navigate }: {
               : <p><strong>{selected}</strong> {groupNames[view.column].toLowerCase()} · {scope || 'all projects'}</p>}
             <BoardSwitch label="View" value={view.page} options={viewOptions} onChange={selectView} iconsOnly />
           </div>
+          {list && scope && <p>{scope}</p>}
         </div>
         {matching?.error && <p role="alert" className="board-empty">{matching.error}</p>}
         <MachineSearchLimit filters={filters} result={matching} />
@@ -320,7 +321,7 @@ export function BoardView({ view, thread, threads, navigate }: {
           <p className="board-empty" role="status">
             {filters.q ? `No items match "${filters.q}"` : count ? 'No items match these filters' : 'No items.'}
           </p>
-          {count > 0 && <Button data-variant="secondary" onClick={() => change({ ...view, filters: emptyBoardFilters })}>Clear filters</Button>}
+          {count > 0 && <Button type="reset" form={desktopBoardFilterForm} data-variant="secondary">Clear filters</Button>}
         </div> : list
           ? view.group === 'project' ? listByProject(items)
             : itemGroups.map((group) => {
