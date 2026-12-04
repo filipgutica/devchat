@@ -335,7 +335,63 @@ test('The runbook stops before replacing live state or retiring a snapshot when 
   const doc = await readFile(new URL('../../docs/restore.md', import.meta.url), 'utf8')
   const blocks = [...doc.matchAll(/```sh\n([\s\S]*?)```/g)].map(([, block]) => block)
   const host = blocks.find((block) => block.includes('sudo mv /var/lib/devchat'))
+  const backupExport = blocks.find((block) => block.includes('sudo mv "$export_dir" "$backup/board-export"'))
   // The shell function stands in for sudo. All its subcommands stay in this process.
+  const prepare = blocks.find((block) => block.includes('sudo mktemp') && block.includes('/var/backups/devchat/pre-restore-'))
+  const backup = blocks.find((block) => block.includes('sudo mktemp') && block.includes('/var/backups/devchat/pre-install-'))
+  for (const [name, block] of [['backup', backup], ['pre-restore archive', prepare]]) {
+    await t.test(`a failed ${name} directory creation stops the block`, async () => {
+      await assert.rejects(run('sh', ['-c', `
+        sudo() {
+          case "$1" in
+            install|systemctl) return 0 ;;
+            mktemp) return 19 ;;
+            *) printf 'unexpected %s\\n' "$1" ;;
+          esac
+        }
+        ${block}
+      `]), (error) => {
+        assert.equal(error.stdout, '')
+        assert.equal(error.code, 19)
+        return true
+      })
+    })
+  }
+  await t.test('a completed export supplies the archive path to the replacement step', async () => {
+    const { stdout } = await run('sh', ['-c', `
+      sudo() {
+        case "$1 $2 $3" in
+          "mktemp -d "*) printf '%s\\n' /mock/pre-restore ;;
+          "-u devchat mktemp") printf '%s\\n' /mock/export ;;
+          "-u devchat env") printf '%s\\n' exported ;;
+          "systemctl stop "*|"mv /mock/export /mock/pre-restore/board-export") return 0 ;;
+          *) return 99 ;;
+        esac
+      }
+      ${prepare}
+      printf '%s\\n' "$before_restore"
+    `])
+    assert.equal(stdout, '/mock/pre-restore\n')
+  })
+  for (const archive of ['', '/missing']) {
+    await t.test(`host commands stop with an ${archive ? 'absent' : 'empty'} archive path`, async () => {
+      for (const [block, paths] of [[host, { backup: '/backup', before_restore: archive }], [backupExport, { backup: archive }]]) {
+        await assert.rejects(run('sh', ['-c', `
+          sudo() {
+            case "$*" in
+              'test -d /missing'|'test -d /missing/board-export') return 19 ;;
+              'test '*) return 0 ;;
+              *) printf 'unexpected %s\\n' "$1" ;;
+            esac
+          }
+          ${block}
+        `], { env: { ...process.env, ...paths } }), (error) => {
+          assert.equal(error.stdout, '')
+          return true
+        })
+      }
+    })
+  }
   await assert.rejects(run('sh', ['-c', 'sudo() { [ "$1" = test ] && return 17; printf "unexpected %s\\n" "$1"; }; backup=/backup; before_restore=/before\n' + host]), (error) => {
     assert.equal(error.stdout, '')
     assert.equal(error.code, 17)

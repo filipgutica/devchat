@@ -26,25 +26,34 @@ Run the host commands on the devchat Linux host. Stop at the first failed comman
 2. Copy both directories offline. Record the path printed below. This backup contains the Board database, the owner's config, `app-state.json`, the bridge state and cutover, and `push.json` and T3 credentials if configured. Keep it private and outside the daily export rotation.
 
    ```sh
-   sudo install -d -m 0700 /var/backups/devchat
-   backup="$(sudo mktemp -d "/var/backups/devchat/pre-install-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
-   sudo cp -a /var/lib/devchat "$backup/state"
-   sudo cp -a /etc/devchat "$backup/etc"
-   printf '%s\n' "$backup"
-   sudo find "$backup" -type f -printf '%s %P\n' | sort
+   backup="$(
+     set -eu
+     sudo install -d -m 0700 /var/backups/devchat
+     archive="$(sudo mktemp -d "/var/backups/devchat/pre-install-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+     sudo cp -a /var/lib/devchat "$archive/state"
+     sudo cp -a /etc/devchat "$archive/etc"
+     printf 'Backup saved in %s\n' "$archive" >&2
+     sudo find "$archive" -type f -printf '%s %P\n' >&2
+     printf '%s\n' "$archive"
+   )"
    ```
 
 3. Start Board by itself and take a JSON export while the app is still stopped. The Board unit normally starts the app too, so use `--job-mode=ignore-dependencies` for this start.
 
    ```sh
-   sudo systemctl start --job-mode=ignore-dependencies devchat-board.service
-   test "$(systemctl is-active devchat-app.service)" = inactive
-   export_dir="$(sudo -u devchat mktemp -d /var/lib/devchat/restore-export.XXXXXX)"
-   sudo -u devchat env HOME=/var/lib/devchat XDG_CONFIG_HOME=/var/lib/devchat/config \
-     /opt/devchat/bin/node /opt/devchat/app/node_modules/@filipgutica/devchat/dist/host/cli.js \
-     export --dir "$export_dir"
-   sudo mv "$export_dir" "$backup/board-export"
-   sudo find "$backup" -type f -printf '%s %P\n' | sort
+   (
+     set -eu
+     test -n "$backup"
+     sudo test -d "$backup"
+     sudo systemctl start --job-mode=ignore-dependencies devchat-board.service
+     test "$(systemctl is-active devchat-app.service)" = inactive
+     export_dir="$(sudo -u devchat mktemp -d /var/lib/devchat/restore-export.XXXXXX)"
+     sudo -u devchat env HOME=/var/lib/devchat XDG_CONFIG_HOME=/var/lib/devchat/config \
+       /opt/devchat/bin/node /opt/devchat/app/node_modules/@filipgutica/devchat/dist/host/cli.js \
+       export --dir "$export_dir"
+     sudo mv "$export_dir" "$backup/board-export"
+     sudo find "$backup" -type f -printf '%s %P\n'
+   )
    ```
 
    Use the JSON export to compare board records. Use the offline directories to restore.
@@ -60,13 +69,18 @@ Run the host commands on the devchat Linux host. Stop at the first failed comman
 1. Quiesce writers again and record the current epoch with `devchat-host status`. Stop the export timer, any export already in progress, and the app. Export the board while Board is still running.
 
    ```sh
-   sudo systemctl stop devchat-export.timer devchat-export.service devchat-app.service
-   before_restore="$(sudo mktemp -d "/var/backups/devchat/pre-restore-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
-   export_dir="$(sudo -u devchat mktemp -d /var/lib/devchat/restore-export.XXXXXX)"
-   sudo -u devchat env HOME=/var/lib/devchat XDG_CONFIG_HOME=/var/lib/devchat/config \
-     /opt/devchat/bin/node /opt/devchat/app/node_modules/@filipgutica/devchat/dist/host/cli.js \
-     export --dir "$export_dir"
-   sudo mv "$export_dir" "$before_restore/board-export"
+   before_restore="$(
+     set -eu
+     sudo systemctl stop devchat-export.timer devchat-export.service devchat-app.service >&2
+     archive="$(sudo mktemp -d "/var/backups/devchat/pre-restore-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+     export_dir="$(sudo -u devchat mktemp -d /var/lib/devchat/restore-export.XXXXXX)"
+     sudo -u devchat env HOME=/var/lib/devchat XDG_CONFIG_HOME=/var/lib/devchat/config \
+       /opt/devchat/bin/node /opt/devchat/app/node_modules/@filipgutica/devchat/dist/host/cli.js \
+       export --dir "$export_dir" >&2
+     sudo mv "$export_dir" "$archive/board-export" >&2
+     printf 'Pre-restore export saved in %s\n' "$archive" >&2
+     printf '%s\n' "$archive"
+   )"
    ```
 2. Stop Board. Confirm both services and the timer are inactive. Set `backup` to the absolute path recorded in the backup step. Move the current directories aside before copying so files created after the backup are absent from the restored state. Keep the moved directories for reconciliation.
 
@@ -82,6 +96,8 @@ Run the host commands on the devchat Linux host. Stop at the first failed comman
      set -eu
      sudo test -d "$backup/state/board"
      sudo test -f "$backup/etc/app.json"
+     test -n "$before_restore"
+     sudo test -d "$before_restore/board-export"
      sudo mv /var/lib/devchat "$before_restore/state"
      sudo mv /etc/devchat "$before_restore/etc"
      sudo cp -a "$backup/state" /var/lib/devchat
