@@ -633,6 +633,52 @@ export async function startUiHost({
       await submit({ ...demo, kind: 'ask', rid: 'seed-ask-export', root: asking, text: 'Keep CSV as the default format?' })
       await pass()
     },
+    /** More sample work for the cross-project Board and List in `pnpm dev`. */
+    async seedBoard() {
+      const archive = 'example/archive'
+      const dashboard = 'example/dashboard'
+      const sample = [
+        [archive, [
+          'Write the restore walkthrough', 'Verify checksums on the spare drive',
+          'Track how long the import takes', 'Export the index in CSV',
+          'Compare two snapshots side by side', 'Keep a history of failed runs',
+          'Flag backups over the size limit', 'Add an alert for missing snapshots',
+          'List changes since the last backup', 'Make a copy of the retention policy',
+        ]],
+        [dashboard, [
+          'Show nightly import failures', 'Add a filter for archived reports',
+          'Make report links shareable', 'Check the chart labels on a phone',
+          'Summarize the week’s backups', 'Include the time of the last run',
+        ]],
+        ['example/tools', ['Add a dry run for cleanup', 'Check which format the importer accepts', 'Document how to undo a batch']],
+        [undefined, ['Review the weekly report', 'Look up a smaller spare drive']],
+      ] as const
+      let next = 0
+      const nextRid = () => `ui-20000000-0000-4000-8000-${String(++next).padStart(12, '0')}`
+      async function capture(repo: string | undefined, text: string) {
+        const rid = nextRid()
+        await writer.writeUser({ kind: 'item', rid, ...(repo ? { repo } : {}), text })
+        return rid
+      }
+      // Keep these together so the newest work fills the board's visible columns in the demo.
+      for (const [repo, titles] of sample) {
+        for (const title of [...titles].reverse()) await capture(repo, title)
+      }
+      const agent = { v: 1, by: 'server-codex' } as const
+      const started = await capture(archive, 'Verify the archive against the source')
+      await submitVerified({ ...agent, kind: 'start', root: started, rid: 'demo-board-start', thread: 'demo-board-thread', machine: 'server', harness: 'codex' })
+      await submit({ ...agent, kind: 'note', root: started, rid: 'demo-board-pr', text: 'The comparison is ready.', pr: 'https://github.com/example/archive/pull/24' })
+      const blocked = await capture(dashboard, 'Choose which report fields to keep')
+      await submit({ ...agent, kind: 'ask', root: blocked, rid: 'demo-board-question', text: 'Keep the old report format for another week?', block: 1 })
+      for (const [repo, title] of [
+        [archive, 'Rotate the archive key'], [dashboard, 'Show the last successful backup'],
+        [archive, 'Check that the new drive mounts'], [dashboard, 'Document the daily report'],
+      ] as const) {
+        const root = await capture(repo, title)
+        await writer.writeUser({ kind: 'done', rid: nextRid(), root })
+      }
+      await pass()
+    },
     /** Lets the next UI write reach the app, and drops its answer. */
     dropNextWriteResponse() {
       dropNext = true

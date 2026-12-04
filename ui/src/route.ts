@@ -1,7 +1,20 @@
+import { itemGroups, type ItemGroup } from '../../src/shared/items.ts'
 import type { Tab } from './api.ts'
 
+export type BoardFilters = { project: string | null; machine: string | null; q: string }
+
+export type BoardRoute = {
+  kind: 'tracker'
+  page: 'board' | 'list'
+  filters: BoardFilters
+  group: 'status' | 'project'
+  column: ItemGroup
+  allDone: boolean
+}
+
 export type TrackerView =
-  | { kind: 'tracker'; page: 'needs-you' | 'in-progress' | 'projects' }
+  | BoardRoute
+  | { kind: 'tracker'; page: 'needs-you' | 'projects' }
   | { kind: 'tracker'; page: 'project'; repo: string | null; q: string }
 
 export type View =
@@ -15,6 +28,12 @@ export type View =
 /** The page's state, kept in the URL hash so a link or a reload opens the same view and thread. */
 export type Route = { view: View; thread: string | null }
 
+export const emptyBoardFilters: BoardFilters = { project: null, machine: null, q: '' }
+
+export const boardRoute: BoardRoute = {
+  kind: 'tracker', page: 'board', filters: emptyBoardFilters, group: 'status', column: 'in-progress', allDone: false,
+}
+
 /** A repo label in a path: each segment encoded, so `%`, `?`, or `#` in a name stays part of it. */
 const repoPath = (repo: string) => repo.split('/').map(encodeURIComponent).join('/')
 
@@ -27,7 +46,21 @@ export function parseRoute(hash: string): Route {
   const query = new URLSearchParams(search)
   const thread = query.get('thread')
   if (path === '' || path === '/' || path === '/items') return { view: { kind: 'tracker', page: 'needs-you' }, thread }
-  if (path === '/items/in-progress') return { view: { kind: 'tracker', page: 'in-progress' }, thread }
+  if (path === '/items/board' || path === '/items/list' || path === '/items/in-progress') {
+    const column = itemGroups.find((group) => group === query.get('column')) ?? boardRoute.column
+    return { view: {
+      ...boardRoute,
+      page: path === '/items/list' ? 'list' : 'board',
+      filters: {
+        project: query.get('project')?.toLowerCase() ?? null,
+        machine: query.get('machine')?.toLowerCase() ?? null,
+        q: (query.get('q') ?? '').trim().slice(0, 200),
+      },
+      group: query.get('group') === 'project' ? 'project' : 'status',
+      column,
+      allDone: query.get('done') === 'all',
+    }, thread }
+  }
   if (path === '/items/projects') return { view: { kind: 'tracker', page: 'projects' }, thread }
   if (path === '/items/inbox') return { view: { kind: 'tracker', page: 'project', repo: null, q: query.get('q') ?? '' }, thread }
   const named = query.get('tab')
@@ -64,6 +97,15 @@ export function routeHref({ view, thread }: Route) {
     path = view.page === 'project' ? view.repo ? `/items/repo/${repoPath(view.repo)}` : '/items/inbox'
       : view.page === 'needs-you' ? '/items' : `/items/${view.page}`
     if (view.page === 'project' && view.q) query.set('q', view.q)
+    if (view.page === 'board' || view.page === 'list') {
+      const { project, machine, q } = view.filters
+      if (project !== null) query.set('project', project)
+      if (machine !== null) query.set('machine', machine)
+      if (q) query.set('q', q)
+      if (view.group !== boardRoute.group) query.set('group', view.group)
+      if (view.column !== boardRoute.column) query.set('column', view.column)
+      if (view.allDone) query.set('done', 'all')
+    }
   } else if (view.kind === 'channel') {
     path = view.repo ? `/repo/${repoPath(view.repo)}` : '/global'
     if (view.tab !== 'todos') query.set('tab', view.tab)

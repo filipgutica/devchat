@@ -40,6 +40,7 @@ const loopbackAliases = values.serve ? [] : ['localhost']
 const ui = await startUiHost({ bind, host, loopbackAliases, port: Number(values.port), ingestEvery: 15_000, ...(t3 ? { t3 } : {}), coordinator: values.coordinator === 'on', push: true })
 await ui.seed()
 await ui.seedItems()
+await ui.seedBoard()
 console.log(`devchat UI: ${ui.urls.join(' or ')}  (local board with sample items; Ctrl+C stops it)`)
 
 const stop = async () => {

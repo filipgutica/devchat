@@ -1,38 +1,39 @@
 import { Button } from '@ui-sdk/react/button'
 import { Input } from '@ui-sdk/react/input'
 import { useEffect, useRef, type ReactNode } from 'react'
-import { groupOf, itemParts } from '../../src/shared/items.ts'
+import { groupOf } from '../../src/shared/items.ts'
 import { AnswerActions, openQuestion } from './answer-actions.tsx'
-import type { Message, NeedsYou, ThreadSummary } from './api.ts'
-import { attachedName, byOf, readableName, waitingForAgent, when } from './format.ts'
+import type { NeedsYou, ThreadSummary } from './api.ts'
+import { attachedName, byActivity, byOf, hasQuestion, itemName, readableName, repoName, waitingForAgent } from './format.ts'
 import { Icon } from './icons.tsx'
 import { MessageMarkdown } from './markdown.tsx'
 import { PushControl } from './push-control.tsx'
-import { routeHref, type Route, type TrackerView } from './route.ts'
-
-const itemName = ({ labels, text }: Message) => labels.name ?? itemParts(text).name
-const activityAt = ({ message, last }: Pick<ThreadSummary, 'message' | 'last'>) => last?.createdAt ?? message.createdAt
-const byActivity = (a: ThreadSummary, b: ThreadSummary) => activityAt(b).localeCompare(activityAt(a))
+import { boardRoute, routeHref, type BoardRoute, type Route, type TrackerView } from './route.ts'
 
 const inProgress = ({ message }: ThreadSummary) => {
   const group = groupOf(message.labels)
   return group === 'in-progress' || group === 'blocked'
 }
-const needsYou = ({ message }: Pick<ThreadSummary, 'message'>) => message.labels.ask === 'open'
-const repoName = (repo: string, repos: string[]) => {
-  const name = repo.split('/')[1] ?? repo
-  return repos.some((other) => other !== repo && other.split('/')[1] === name) ? repo : name
-}
-const hrefFor = (page: TrackerView['page'], repo: string | null = null) => routeHref({
+const hrefFor = (page: 'needs-you' | 'projects' | 'board' | 'project', repo: string | null = null) => routeHref({
   thread: null,
-  view: page === 'project' ? { kind: 'tracker', page, repo, q: '' } : { kind: 'tracker', page },
+  view: page === 'project' ? { kind: 'tracker', page, repo, q: '' } : page === 'board' ? boardRoute : { kind: 'tracker', page },
 })
 
-export function TrackerNavigation({ view, repos, waiting, offline, capture, children }: {
-  view: TrackerView; repos: string[]; waiting: number; offline: boolean; capture: () => void; children: ReactNode
+export function TrackerNavigation({ view, repos, waiting, offline, capture, boardItems, children }: {
+  view: TrackerView; repos: string[]; waiting: number; offline: boolean; capture: () => void; boardItems: ThreadSummary[] | undefined; children: ReactNode
 }) {
-  const pageLink = (page: 'needs-you' | 'in-progress' | 'projects', label: string) => (
-    <a href={hrefFor(page)} aria-current={view.page === page || (page === 'projects' && view.page === 'project') ? 'page' : undefined}>
+  const counts = new Map<string, number>()
+  for (const { message } of boardItems ?? []) {
+    if (groupOf(message.labels) === 'done') continue
+    const repo = message.labels.repo?.toLowerCase() ?? ''
+    counts.set(repo, (counts.get(repo) ?? 0) + 1)
+  }
+  const countAt = (repo: string) => {
+    const count = counts.get(repo)
+    return count ? <span className="count">{count}</span> : null
+  }
+  const pageLink = (page: 'needs-you' | 'board' | 'projects', label: string) => (
+    <a href={hrefFor(page)} aria-current={view.page === page || (page === 'board' && view.page === 'list') || (page === 'projects' && view.page === 'project') ? 'page' : undefined}>
       {label}{page === 'needs-you' && waiting > 0 && <span className="count">{waiting}</span>}
     </a>
   )
@@ -40,22 +41,22 @@ export function TrackerNavigation({ view, repos, waiting, offline, capture, chil
     <>
       <aside className="sidebar navigation" aria-label="devchat">
         <p className="app-name">devchat</p>
-        <Button className="sidebar-send" disabled={offline} onClick={capture}>New item</Button>
+        <Button className="sidebar-send" disabled={offline} onClick={capture}><Icon name="plus" />New item</Button>
         <nav className="navlist" aria-label="Views">
           {pageLink('needs-you', 'Needs you')}
-          {pageLink('in-progress', 'In progress')}
-          <a href={hrefFor('project')} aria-current={view.page === 'project' && view.repo === null ? 'page' : undefined}>Inbox</a>
+          {pageLink('board', 'Board')}
+          <a href={hrefFor('project')} aria-current={view.page === 'project' && view.repo === null ? 'page' : undefined}>Inbox{countAt('')}</a>
         </nav>
         {repos.length > 0 && <nav className="navlist" aria-label="Projects">
           <span className="group-label">Projects</span>
           {repos.map((repo) => <a key={repo} href={hrefFor('project', repo)}
-            aria-current={view.page === 'project' && view.repo === repo ? 'page' : undefined}>{repoName(repo, repos)}</a>)}
+            aria-current={view.page === 'project' && view.repo === repo ? 'page' : undefined}>{repoName(repo, repos)}{countAt(repo)}</a>)}
         </nav>}
       </aside>
       {children}
       <nav className="tabbar tracker-tabs" aria-label="Switch view">
         {pageLink('needs-you', 'Needs you')}
-        {pageLink('in-progress', 'In progress')}
+        {pageLink('board', 'Board')}
         {pageLink('projects', 'Projects')}
         <button className="tracker-new" type="button" aria-label="New item" disabled={offline} onClick={capture}><Icon name="plus" /></button>
       </nav>
@@ -64,12 +65,12 @@ export function TrackerNavigation({ view, repos, waiting, offline, capture, chil
 }
 
 export function TrackerList({ view, route, threads, questions, repos, offline, capture, navigate, onSaved }: {
-  view: TrackerView; route: Route; threads: ThreadSummary[] | undefined; questions: NeedsYou | undefined
+  view: Exclude<TrackerView, BoardRoute>; route: Route; threads: ThreadSummary[] | undefined; questions: NeedsYou | undefined
   repos: string[]; offline: boolean; capture: () => void; navigate: (route: Route) => void; onSaved: (message: string) => Promise<void>
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
   const lastAnswer = useRef<string | null>(null)
-  const open = questions?.open.filter(({ message }) => message.channel === 'work' && needsYou({ message }))
+  const open = questions?.open.filter(({ message }) => message.channel === 'work' && hasQuestion({ message }))
   useEffect(() => {
     if (lastAnswer.current && !open?.some(({ message }) => message.labels.turn === lastAnswer.current)) {
       heading.current?.focus()
@@ -78,12 +79,11 @@ export function TrackerList({ view, route, threads, questions, repos, offline, c
   }, [open])
 
   const title = view.page === 'project' ? view.repo ?? 'Inbox'
-    : view.page === 'in-progress' ? 'In progress'
     : view.page === 'projects' ? 'Projects' : 'Needs you'
   const itemHref = (rid: string) => routeHref({ view, thread: rid })
 
-  function rows(items: ThreadSummary[], active = false) {
-    return <ul className="item-rows">{items.map(({ message, last }) => {
+  function rows(items: ThreadSummary[]) {
+    return <ul className="item-rows">{items.map(({ message }) => {
       const rid = message.labels.rid
       if (!rid) return null
       const group = groupOf(message.labels)
@@ -91,11 +91,9 @@ export function TrackerList({ view, route, threads, questions, repos, offline, c
       return <li key={rid}>
         <a href={itemHref(rid)} aria-current={route.thread === rid ? 'true' : undefined}>{itemName(message)}</a>
         <div className="item-meta">
-          {active && <span>{message.labels.repo ?? 'Inbox'}</span>}
-          {(active || group === 'in-progress' || group === 'blocked') && <span>{machine ?? 'No thread'}</span>}
+          {(group === 'in-progress' || group === 'blocked') && <span>{machine ?? 'No thread'}</span>}
           {group === 'blocked' && <span>Blocked</span>}
-          {needsYou({ message }) && group !== 'blocked' && <span>Question</span>}
-          {active && <time dateTime={activityAt({ message, last })}>{when(last?.createdAt ?? message.createdAt)}</time>}
+          {hasQuestion({ message }) && group !== 'blocked' && <span>Question</span>}
         </div>
       </li>
     })}</ul>
@@ -109,10 +107,9 @@ export function TrackerList({ view, route, threads, questions, repos, offline, c
   }
 
   const ordered = threads?.slice().sort(byActivity)
-  const projectAsked = ordered?.filter(needsYou) ?? []
-  const other = ordered?.filter((item) => !needsYou(item)) ?? []
+  const projectAsked = ordered?.filter(hasQuestion) ?? []
+  const other = ordered?.filter((item) => !hasQuestion(item)) ?? []
   const done = other.filter(({ message }) => groupOf(message.labels) === 'done')
-  const active = view.page === 'in-progress' ? ordered?.filter(inProgress) : undefined
 
   return (
     <div className="tracker-list">
@@ -136,10 +133,7 @@ export function TrackerList({ view, route, threads, questions, repos, offline, c
         {section('Planned', other.filter(({ message }) => groupOf(message.labels) === 'planned'))}
         {done.length > 0 && <details className="item-group item-done"><summary>Done <span>{done.length}</span></summary>{rows(done)}</details>}
       </>}
-      {(view.page === 'project' || view.page === 'in-progress') && !threads && <p role="status">Loading items…</p>}
-      {active && (
-        active.length ? rows(active, true) : <p className="item-meta">No items in progress.</p>
-      )}
+      {view.page === 'project' && !threads && <p role="status">Loading items…</p>}
       {view.page === 'projects' && <ul className="item-rows">
         <li><a href={hrefFor('project')}>Inbox</a></li>
         {repos.map((repo) => <li key={repo}><a href={hrefFor('project', repo)}>{repoName(repo, repos)}</a></li>)}
@@ -169,7 +163,7 @@ export function TrackerList({ view, route, threads, questions, repos, offline, c
             </li>
           })}
         </ul>}
-        {questions && <a className="item-waiting" href={hrefFor('in-progress')}>
+        {questions && <a className="item-waiting" href={hrefFor('board')}>
           Waiting on agents: {questions.answered.filter(({ message }) => message.channel === 'work').filter(({ message, turn }) => waitingForAgent(message, turn)).length}
         </a>}
       </>}

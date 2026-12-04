@@ -127,6 +127,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     const screens = [
       ['#/items', 'Use the oldest backup'],
       ['#/items/in-progress', 'Review the export checklist'],
+      ['#/items/list?group=project', 'Check the export format'],
       [project, 'Check the backup schedule'],
       ['#/items/inbox', 'Review the export checklist'],
       [question, 'asked you a question'],
@@ -139,6 +140,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
         const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']).analyze()
         expect(violations.map(({ id, nodes }) => `${hash} at ${width}px: ${id} ${nodes.map((node) => node.target.join(' ')).join(', ')}`)).toEqual([])
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+      }
+      if (width === 390) {
+        await page.goto(host.url + '#/items/board')
+        await page.getByRole('button', { name: 'Filters' }).press('Enter')
+        const dialog = page.getByRole('dialog', { name: 'Filters' })
+        await expect(dialog).toBeVisible()
+        const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']).analyze()
+        expect(violations.map(({ id, nodes }) => `Filters at ${width}px: ${id} ${nodes.map((node) => node.target.join(' ')).join(', ')}`)).toEqual([])
+        await page.keyboard.press('Escape')
+        await expect(page.getByRole('button', { name: 'Filters' })).toBeFocused()
       }
       await page.goto(host.url + project)
       await page.getByRole('button', { name: 'Capture', exact: true }).press('Enter')

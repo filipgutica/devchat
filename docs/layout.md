@@ -128,7 +128,9 @@ A retry resends the same body with the same `rid`. When `app:<rid>` already is t
 
 ### Items
 
-Needs you is the tracker home. It lists open work-item questions and counts attached items whose current answer has `fwd`. In progress lists started and blocked items by latest activity. Projects and Inbox show Needs you, In progress, Planned, and a collapsed Done group. Search matches root and reply text, including older edits.
+Needs you is the tracker home. It lists open work-item questions and counts attached items whose current answer has `fwd`. Board shows all work items across projects in the four groups from `groupOf`. An open question remains visible on its item, including in the In progress column. The Done column shows items finished in the last seven days and links to all matching Done items. List groups work by status or by project. Each project shows its open items and how many need you or are in progress. It shows five rows at first, with a control to reveal the rest. Finished items appear under Done.
+
+Board and List share project and machine filters and text search across root and reply text, including older edits. The machine filter uses the attached thread. Choose No thread for items without an attachment. The hash stores the view, filters, and grouping so a link or reload restores them. On phones, the Board shows one column and opens filters in a sheet. The old `#/items/in-progress` link opens the Board with In progress selected on phones. Projects and Inbox still show Needs you, In progress, Planned, and a collapsed Done group.
 
 Capture saves a title and optional Markdown details. Its project picker offers Inbox, repos already on the board, and eligible T3 project repos on reachable machines. An Other choice accepts a GitHub repo that passes the allowlist. The item panel shows its links, conversation, and one status sentence. A delivered current answer reads Waiting for the attached agent. An answer without `fwd` reads In progress. A note on a Done item stays board-local. Use Reopen from More actions to return it to its stage.
 

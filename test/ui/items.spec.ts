@@ -181,7 +181,7 @@ test('Capture keeps an explicitly entered project visible after a failed retry',
 
 test('Back names the list the item was opened from and returns there', async ({ page, host }) => {
   await host.seedItems()
-  for (const [list, label] of [['#/items/in-progress', '‹ In progress'], ['#/items', '‹ Needs you']] as const) {
+  for (const [list, label] of [['#/items/in-progress', '‹ Board'], ['#/items', '‹ Needs you']] as const) {
     await open(page, host, list)
     await page.getByRole('link', { name: list === '#/items' ? 'Verify the next restore' : 'Verify the backup checksum' }).click()
     await page.getByRole('button', { name: label, exact: true }).click()
