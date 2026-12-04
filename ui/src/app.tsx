@@ -7,7 +7,7 @@ import { Icon, IconSprite } from './icons.tsx'
 import { useKeyboardInset } from './keyboard-inset.ts'
 import { stamp } from './composer-store.ts'
 import { AuthorsInView } from './message.tsx'
-import { parseRoute, routeHref, type Route, type View } from './route.ts'
+import { parseRoute, routeHref, type Route, type TrackerView, type View } from './route.ts'
 import { T3Notice } from './t3-notice.tsx'
 import { CaptureItem } from './item-forms.tsx'
 import { ItemPane } from './item-pane.tsx'
@@ -23,12 +23,9 @@ const pollMs = 15_000
 const viewKey = (view: View) => JSON.stringify(view)
 
 /** The list an item pane returns to, named as its Back button shows it. */
-function backLabelOf(view: View): string {
-  if (view.kind === 'tracker' && view.page === 'needs-you') return 'Needs you'
-  if (view.kind === 'tracker' && view.page === 'in-progress') return 'In progress'
-  if (view.kind === 'tracker' && view.page === 'projects') return 'Projects'
-  if (view.kind === 'tracker' && view.page === 'project') return view.repo?.split('/')[1] ?? 'Inbox'
-  return view.kind === 'channel' && view.repo ? view.repo.split('/')[1] ?? view.repo : 'Back'
+function backLabelOf(view: TrackerView): string {
+  if (view.page === 'project') return view.repo?.split('/')[1] ?? 'Inbox'
+  return { 'needs-you': 'Needs you', 'in-progress': 'In progress', projects: 'Projects' }[view.page]
 }
 
 /**
@@ -263,7 +260,6 @@ export function App() {
     thread: thread?.rid === route.thread ? thread.value : undefined,
     readAt: thread?.rid === route.thread ? thread.readAt : 0,
     offline,
-    backLabel: backLabelOf(view),
     onClose: closeThread,
     onSaved,
   } : null
@@ -303,7 +299,7 @@ export function App() {
                 <TrackerList view={view} route={route} threads={threads} questions={needsYou} repos={trackerRepos} offline={offline}
                   capture={() => setCaptureOpen(true)} navigate={navigate} onSaved={onSaved} />
               </main>
-              {pane && <ItemPane key={pane.rid} {...pane} />}
+              {pane && <ItemPane key={pane.rid} {...pane} backLabel={backLabelOf(view)} />}
             </TrackerNavigation>
           ) : (
             <AppNavigation view={view} repos={repos} waiting={waiting} navigate={navigate} t3={t3} offline={offline}>

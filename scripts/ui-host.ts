@@ -627,6 +627,7 @@ export async function startUiHost({
       }
       // In progress with an open question that does not block (truth-table row 5).
       const asking = 'ui-10000000-0000-4000-8000-000000000007'
+      if (bridge) fake.addThread({ threadId: 'seed-export-thread', title: 'Check the export format', providerInstanceId: 'codex', environmentId: 'env-laptop' })
       await writer.writeUser({ kind: 'item', rid: asking, repo, text: 'Check the export format' })
       await submitVerified({ ...demo, kind: 'start', rid: 'seed-start-seed-export-thread', root: asking, machine: 'laptop', harness: 'codex', thread: 'seed-export-thread' })
       await submit({ ...demo, kind: 'ask', rid: 'seed-ask-export', root: asking, text: 'Keep CSV as the default format?' })

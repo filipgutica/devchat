@@ -243,7 +243,7 @@ main:focus { outline: none; }
   color: var(--color-text); font-size: var(--text-lg); font-weight: var(--weight-medium);
   overflow-wrap: anywhere; text-decoration: none;
 }
-.item-question > a { display: inline-block; min-height: var(--control-touch); align-content: center; }
+.item-question > a { display: inline-block; min-block-size: var(--control-touch); min-inline-size: var(--control-touch); align-content: center; }
 .item-dialog > header > .quiet-action { min-width: var(--control-touch); min-height: var(--control-touch); }
 .item-rows > li > a { display: block; padding: var(--space-2); min-height: var(--control-touch); align-content: center; }
 .item-rows > li > a::after { content: ''; position: absolute; inset: 0; }
