@@ -133,6 +133,12 @@ codex plugin add devchat@devchat                    # then restart Codex
   readwrite` writes the config, installs a `devchat` command in
   `~/.local/bin`, and a sync timer, without sudo. Add `--dry-run` to see the
   steps first. No token is stored: the tailnet identifies the machine.
+- **Sync timer:** On Linux and macOS, each run picks the newest complete
+  `devchat@devchat` release in the Codex or Claude Code user cache. Host plugin
+  updates can remove the old copy while the timer stays installed. For an
+  existing setup, the first release with this behavior needs one `admin activate`
+  from its own `devchat.sh`. Fleet sync runs that step. Use `devchat doctor`
+  to see the release selected for sync or a problem that needs attention.
 - **Config:** `~/.config/devchat/config.json` (or under `$XDG_CONFIG_HOME`)
   holds `mode`, `githubLogin`, `allowlist`, `boardUrl`, and `lanes`. Without
   it the mode is `off`, and devchat makes no network request.

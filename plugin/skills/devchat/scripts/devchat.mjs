@@ -11,6 +11,7 @@ import { homedir, hostname } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
+import { resolveSyncPlugin } from '../../../scripts/resolve-sync-plugin.mjs'
 import {
   applyChange, captureRecord, captureTextRefusal, changeHeld, fitWholeRecords, globalChannel, guidanceSwitched, guideChannelFor, guideLifecycle,
   guideRepoRefusal, isGuideChannel, isGuideRecordLabels, isObservationLabels, isSubject, localRidOf, observationId, observationPost, observationSource,
@@ -355,9 +356,7 @@ export const recordSession = ({ key, cwd, source, subagent = false, env = proces
 }
 
 /**
- * Writes the plugin path file that the `devchat` shim and the sync timer read: line 1 is the plugin
- * root, line 2 its version. `setup` and `admin activate` select a plugin this way, in either
- * direction.
+ * Records the plugin for ordinary CLI commands. Line 1 is the plugin root and line 2 its version.
  */
 const selectPluginPath = ({ root, version, env }) => writeAtomic(pluginPathFile(env), `${root}\n${version}\n`)
 
@@ -372,39 +371,6 @@ const isRunnableRoot = (root) => {
   } catch {
     return false
   }
-}
-
-/**
- * The session hook's check of the plugin path file, which only `setup` and `admin activate` write:
- * one line asking for `admin activate` when the file names a root the shim cannot run, or an older
- * release than the session's plugin, so the sync timer runs it. Null when the file is missing
- * (setup writes it), or names this release or a newer one: a session still on an older plugin
- * says nothing after an update.
- */
-export const pluginPathNotice = ({ root, version, env = process.env }) => {
-  const path = pluginPathFile(env)
-  if (!existsSync(path)) return null
-  const [recordedRoot, recordedVersion] = readFileSync(path, 'utf8').split('\n')
-  const runnable = isRunnableRoot(recordedRoot)
-  if (runnable && !isNewerRelease(version, recordedVersion)) return null
-  const now = runnable ? `devchat ${recordedVersion}` : 'a devchat plugin that is gone'
-  // The notice reaches the model's context: only a release number and a one-line path go in it.
-  // A root with a line break cannot be recorded, so activating it from there cannot help.
-  // The shim still reads the stale selection, so recovery runs the reinstalled plugin's own launcher.
-  const command = /[\r\n]/u.test(root) ? '/bin/sh <plugin>/skills/devchat/scripts/devchat.sh admin activate, from the devchat plugin reinstalled at a path without line breaks,' : `/bin/sh ${shellQuote(launcherIn(root))} admin activate`
-  const target = releaseParts(version) ? `devchat ${version}` : 'the installed devchat plugin'
-  return `devchat: the sync timer runs ${now}. Tell the user to run ${command} to use ${target}.`
-}
-
-/** `a.b.c` as three numbers, or null for any other version, such as `unknown`. */
-const releaseParts = (version) => /^(\d+)\.(\d+)\.(\d+)$/u.exec(version ?? '')?.slice(1).map(Number) ?? null
-
-/** Whether release `a` is newer than release `b`; false when either is not `a.b.c`. */
-const isNewerRelease = (a, b) => {
-  const [ours, theirs] = [releaseParts(a), releaseParts(b)]
-  if (!ours || !theirs) return false
-  const i = ours.findIndex((part, index) => part !== theirs[index])
-  return i !== -1 && ours[i] > theirs[i]
 }
 
 // Router
@@ -3035,19 +3001,23 @@ const isWritable = (path) => {
   }
 }
 
-/**
- * The plugin path file as doctor shows it. It fails when the file names an older release than the
- * plugin doctor runs from: the shim and the sync timer still run that older plugin.
- */
-const pluginPathCheck = (env) => {
+const activationCommand = () => `/bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate`
+
+const pluginPathCheck = ({ env, cached }) => {
   const path = pluginPathFile(env)
-  if (!existsSync(path)) return { ok: true, line: `plugin path file: missing, so the devchat shim and the sync timer cannot run. Run devchat setup, or /bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate` }
+  if (!existsSync(path)) return { ok: true, line: cached
+    ? `plugin path file: missing, the devchat shim uses ${cached.version}`
+    : `plugin path file: missing. Run devchat setup, or ${activationCommand()}` }
   const [root, version] = readFileSync(path, 'utf8').split('\n')
-  if (!isRunnableRoot(root)) return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher, so the devchat shim and the sync timer cannot run it. Run /bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate` }
-  const running = pluginVersion(pluginRoot)
-  return isNewerRelease(running, version)
-    ? { ok: false, line: `plugin path file: version ${version}, older than this plugin's ${running}: the sync timer still runs it. Run /bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate` }
-    : { ok: true, line: `plugin path file: version ${version}` }
+  if (isRunnableRoot(root)) return { ok: true, line: `plugin path file: version ${version}` }
+  if (cached) return { ok: true, line: `plugin path file: stale, the devchat shim uses ${cached.version}` }
+  return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher. Run ${activationCommand()}` }
+}
+
+const syncPluginCheck = ({ shim, cached }) => {
+  if (!shim.includes(syncResolverMarker)) return { ok: false, line: `sync plugin: the devchat shim needs a one-time update. Run ${activationCommand()}` }
+  if (!cached) return { ok: false, line: `sync plugin: ${noSyncPlugin}` }
+  return { ok: true, line: `sync plugin: ${cached.version} (${cached.launcher})` }
 }
 
 const sessionStatus = ({ key, env }) => {
@@ -3060,12 +3030,15 @@ const sessionStatus = ({ key, env }) => {
 const localChecks = ({ config, env, cwd }) => {
   const { key, source } = sessionKeyOf(env)
   const decision = routeHere({ config, env, cwd })
+  const shim = hasSyncTimer() ? readManagedShim() : null
+  const cached = shim?.includes(syncResolverMarker) ? resolveSyncPlugin() : null
   return [
     { ok: true, line: `config: ${config.exists ? config.path : `${config.path} not found, using defaults`}` },
     { ok: true, line: `mode: ${config.mode}` },
     { ok: config.mode === 'off' || config.allowlist.length > 0, line: `allowlist: ${config.allowlist.length} owner(s)` },
     { ok: isWritable(stateDir(env)), line: `state directory: ${stateDir(env)}` },
-    pluginPathCheck(env),
+    pluginPathCheck({ env, cached }),
+    ...(shim ? [syncPluginCheck({ shim, cached })] : []),
     { ok: true, line: `session key: ${source ?? 'none'}` },
     { ok: true, line: `session record: ${key ? sessionStatus({ key, env }) : 'none'}` },
     { ok: true, line: `route here: ${decision.target === 'board' ? `board (${decision.repo})` : `this machine only (${decision.reason})`}` },
@@ -3163,6 +3136,7 @@ const whoamiCheck = async ({ config, client }) => {
 // The sync timer `devchat setup` installs: a systemd user timer on Linux, a launchd agent on macOS.
 const timerUnit = 'devchat-sync'
 const launchdLabel = 'devchat.sync'
+const hasSyncTimer = () => process.platform === 'linux' || process.platform === 'darwin'
 
 const timerCheck = () => {
   if (process.platform === 'linux') {
@@ -3256,19 +3230,45 @@ const xmlEscape = (value) => value.replace(/[<>&'"]/gu, (character) => `&#${char
 // Setup writes this line into every shim, unit, and plist it installs, and replaces only a file
 // that carries it.
 const managedMarker = 'devchat-managed: devchat setup wrote this file and replaces it when rerun'
+const syncResolverMarker = '# devchat selects the sync plugin from the host caches'
+const noSyncPlugin = 'no complete devchat plugin in the Codex or Claude Code cache. Install devchat@devchat in either host.'
 
-const shimScript = (env) => `#!/bin/sh
-# ${managedMarker}
-# devchat shim, written by devchat setup. It runs the plugin that the plugin path file names; the
-# session hook and devchat setup keep that file current.
-plugin_root=$(sed -n 1p ${shellQuote(pluginPathFile(env))} 2>/dev/null)
+// Keep the resolver and Node lookup inside the stable shim so they survive deletion of the plugin
+// folder that installed it. Doctor imports the same resolver that the shim embeds.
+const cacheLauncherScript = () => {
+  const runner = readFileSync(join(pluginRoot, 'scripts/run-node.sh'), 'utf8')
+  const resolver = readFileSync(join(pluginRoot, 'scripts/resolve-sync-plugin.mjs'), 'utf8')
+  const findLauncher = shellQuote(`${resolver}\nprocess.stdout.write(resolveSyncPlugin()?.launcher ?? '')`)
+  return `${syncResolverMarker}
+cached_launcher() {
+${runner}
+}
+if [ "\${1:-}" = sync ] || [ -z "$plugin_root" ] || [ ! -f "$launcher" ]; then
+  launcher=$(cached_launcher --input-type=module -e ${findLauncher}) || exit $?
+  if [ -z "$launcher" ]; then
+    printf '%s\\n' 'devchat: ${noSyncPlugin}' >&2
+    exit 127
+  fi
+fi
+`
+}
+
+const shimScript = (env) => {
+  const readPluginPath = `plugin_root=$(sed -n 1p ${shellQuote(pluginPathFile(env))} 2>/dev/null)
 launcher="$plugin_root/skills/devchat/scripts/devchat.sh"
-if [ -z "$plugin_root" ] || [ ! -f "$launcher" ]; then
+`
+  return `#!/bin/sh
+# ${managedMarker}
+# The plugin path file selects the plugin for ordinary CLI commands.
+${hasSyncTimer() ? `if [ "\${1:-}" != sync ]; then
+${readPluginPath}fi
+${cacheLauncherScript()}` : `${readPluginPath}if [ -z "$plugin_root" ] || [ ! -f "$launcher" ]; then
   printf '%s\\n' 'devchat: the plugin path file is missing or stale. Run devchat setup, or /bin/sh <plugin>/skills/devchat/scripts/devchat.sh admin activate, from the installed devchat plugin.' >&2
   exit 127
 fi
-exec /bin/sh "$launcher" "$@"
+`}exec /bin/sh "$launcher" "$@"
 `
+}
 
 const systemdUnits = (env) => ({
   [`${timerUnit}.service`]: `# ${managedMarker}
@@ -3322,6 +3322,18 @@ const canWriteIn = (path) => {
 
 // The exact marker lines setup writes: a shell or unit comment, or an XML comment in a plist.
 const managedLines = [`# ${managedMarker}`, `<!-- ${managedMarker} -->`]
+
+const readManagedShim = () => {
+  const path = shimPath()
+  try {
+    if (!lstatSync(path).isFile()) return null
+    const content = readFileSync(path, 'utf8')
+    return content.split('\n').includes(managedLines[0]) ? content : null
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
 
 /** Returns why setup must not write `path`, or null. A `managed` file must carry a marker line. */
 const destinationProblem = ({ path, managed = false, json = false }) => {
@@ -3800,11 +3812,6 @@ const adminExport = async ({ args, env, out }) => {
   return 0
 }
 
-/**
- * `devchat admin activate`: points the plugin path file at the plugin this command runs from, in
- * either direction, so the `devchat` shim and the sync timer run it. An update or a rollback runs it
- * from the plugin it installed; a session start or `setup` otherwise rewrites the file.
- */
 /** The version the plugin path file names, read from a regular file only: `missing`, or `unknown` for anything else. */
 const previousPluginVersion = (path) => {
   try {
@@ -3820,6 +3827,13 @@ const adminActivate = ({ args, env, out }) => {
   const path = pluginPathFile(env)
   const before = previousPluginVersion(path)
   const version = pluginVersion(pluginRoot)
+  // Existing units already call the shim. Refresh only a shim that setup owns.
+  if (hasSyncTimer() && readManagedShim() !== null) {
+    const shim = fileStep({ path: shimPath(), content: shimScript(env), mode: 0o755 })
+    const problem = shim.preflight()
+    if (problem) throw new UsageError(`${shim.path}: ${problem}`)
+    shim.run()
+  }
   selectPluginPath({ root: pluginRoot, version, env })
   out(`plugin path file: ${before} -> ${version} (${pluginRoot})`)
   return 0
