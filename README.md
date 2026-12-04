@@ -137,10 +137,10 @@ codex plugin add devchat@devchat                    # then restart Codex
   steps first. No token is stored: the tailnet identifies the machine.
 - **Sync timer:** On Linux and macOS, each run picks the newest complete,
   non-orphaned `devchat@devchat` release in the Codex or Claude Code user cache.
-  A host update needs no further step. Use `devchat doctor` to see the
-  selected release. Only a release that changes how the timer picks a copy
-  needs `admin activate` from the installed release's `devchat.sh`; doctor
-  says when. Fleet sync runs that step.
+  A host update that changes only the release number needs no further step.
+  Use `devchat doctor` to see the selected release. When a release changes the
+  rest of the shim, doctor says so; then run `admin activate` from the
+  installed release's `devchat.sh`. Fleet sync runs that step.
 - **Config:** `~/.config/devchat/config.json` (or under `$XDG_CONFIG_HOME`)
   holds `mode`, `githubLogin`, `allowlist`, `boardUrl`, and `lanes`. Without
   it the mode is `off`, and devchat makes no network request.
