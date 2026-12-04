@@ -96,6 +96,10 @@ export function ItemPane({ rid, thread, readAt, offline, backLabel, onClose, onS
   const messages = !done && Boolean(question || (attached && group !== 'planned'))
   const composerLabel = question ? `Reply to ${questionFrom}` : messages ? `Message ${machine}` : 'Add a note'
 
+  function pickDestination(button: HTMLElement) {
+    openSendWork({ item: rid, repo: labels.repo, anchor: button, fallbackFocus: heading.current })
+  }
+
   async function startWork(button: HTMLElement) {
     const retry = start.status.status === 'error' && (start.status.refused === 'offline' || start.pending !== null)
     if (retry && start.lastLaunch) {
@@ -103,7 +107,7 @@ export function ItemPane({ rid, thread, readAt, offline, backLabel, onClose, onS
       if (await submitItemStart(body)) await onSaved('Starting on ' + body.machine)
       return
     }
-    openSendWork({ item: rid, repo: labels.repo, anchor: button })
+    pickDestination(button)
   }
 
   return (
@@ -113,12 +117,14 @@ export function ItemPane({ rid, thread, readAt, offline, backLabel, onClose, onS
           <Button data-variant="ghost" onClick={onClose}>‹ {backLabel}</Button>
           <Menu onAction={(action) => {
             if (action === 'edit') setEditing(true)
+            if (action === 'destination' && menuButton.current) pickDestination(menuButton.current)
             if (action === 'start' || action === 'reopen') void act(action)
             if (action === 'copy') void copyText(rid).then((copied) => setNotice(copied ? 'Copied item ID' : `Item ID: ${rid}`))
           }}>
             <MenuTrigger ref={menuButton} aria-label="More actions" disabled={busy}><Icon name="more" /></MenuTrigger>
             <MenuContent side="bottom" align="end">
               <MenuItem value="edit" disabled={locked}>Edit</MenuItem>
+              {canStart && failed && !start.pending && <MenuItem value="destination" disabled={locked}>Change destination</MenuItem>}
               {group === 'planned' && <MenuItem value="start" disabled={locked || launching}>Mark in progress</MenuItem>}
               {done && <MenuItem value="reopen" disabled={locked}>Reopen</MenuItem>}
               <MenuItem value="copy">Copy ID</MenuItem>

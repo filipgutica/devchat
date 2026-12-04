@@ -31,7 +31,7 @@ for (const width of [390, 1280]) {
         await page.keyboard.press('Tab')
         await expect(expected).toBeFocused()
       }
-      expect(await instructions.evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe('none')
+      expect(await instructions.evaluate((element) => getComputedStyle(element).boxShadow)).toContain('inset')
       for (const control of [openSheet, instructions, change, start, close]) {
         const box = await control.boundingBox()
         expect(box?.height).toBeGreaterThanOrEqual(44)

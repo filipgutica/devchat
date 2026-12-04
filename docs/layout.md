@@ -366,7 +366,7 @@ The app's bridge forwards the user's messages. It runs after each state writer p
 
 The request reserves the item until the bridge forwards it or the delivery record carries an `undeliverable` reason. The writer checks a fresh fold for an attachment and refuses an agent `start` or another UI launch while the reservation is active. New intent IDs in the `ui-` namespace and intents with `kind=launch` are refused.
 
-The bridge creates `out:<request rid>` with `kind=launch`, `src` the request rid and `root` the item rid. Before dispatch it checks the stored text, machine, model, project and allowlist again. A refusal marks the record `undeliverable=<reason>`, such as `offline`, `project` or `guard`. The delivery read reports `start-<reason>` for that failure. When an earlier send is uncertain, it reports `unconfirmed` instead.
+The bridge creates `out:<request rid>` with `kind=launch`, `src` the request rid and `root` the item rid. Before dispatch it checks the stored text, machine, model, project and both repos against current policy. A refusal marks the record `undeliverable=<reason>`, such as `offline`, `project` or `guard`. The delivery read reports `start-<reason>` for that failure. When an earlier send is uncertain, it reports `unconfirmed` instead.
 
 T3 receives the request rid as `clientRequestId`. The thread title uses the item's first line and its filing repo or Inbox. After T3 returns the thread ID, the bridge saves the launch answer, then sets `fwd` and `title` on the reply and folds the attachment in the writer queue. It retires the attempt after projection. A restart completes a saved answer even when the writer and bridge cursors passed the request. An Inbox item's attached thread can send answers back to the board.
 

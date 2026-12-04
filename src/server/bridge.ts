@@ -12,7 +12,7 @@ import { attachmentOf } from '../shared/items.ts'
 import type { SendWork } from './send-work.ts'
 import { launchTitle, titleLabel } from './origins.ts'
 import { linkState, T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
-import { canMirrorRepo, channelPages, findOwn, foldThread, originEnv, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
+import { canMirrorRepo, channelPages, findOwn, foldThread, isAllowlisted, originEnv, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
 
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
 const messageChannels = [channels.work, channels.msg] as const
@@ -341,7 +341,7 @@ type BridgeOptions = {
   /** The host's machine map: a root with `machine` and `thread` but no `env` is delivered to the machine it names (`originEnv`). */
   machines?: Readonly<Record<string, string>>
   /** Item requests repeat the route's check and project their attachment through the writer. */
-  itemLaunch?: { check: SendWork['check']; serialize: StateWriter['serialize'] }
+  itemLaunch?: { check: SendWork['check']; serialize: StateWriter['serialize']; allowlist: readonly string[] }
 }
 
 /** The newest undeliverable records one deliveries read adds, asked for or not. */
@@ -733,8 +733,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const attempt = state.attempts[id]
     // A held attempt gets no second dispatch check until the user asks to try again.
     if (item && !attempt?.started && (!attempt?.tries.length || attempt.resend)) {
-      const refusal = guardReason(message.text) ? 'guard' : await item.check({ machine: machine ?? '', project, model })
-      const reason = refusal === 'guard' ? refusal : 'refused' in refusal ? refusal.refused : refusal.env !== env ? 'machine' : null
+      const checked = repo !== undefined && !isAllowlisted(repo, item.allowlist) ? { refused: 'repo' }
+        : guardReason(message.text) ? { refused: 'guard' } : await item.check({ machine: machine ?? '', project, model })
+      const reason = 'refused' in checked ? checked.refused : checked.env !== env ? 'machine' : null
       if (reason) {
         await port.setLabels(record, { set: { undeliverable: reason, ...(attempt?.tries.length ? { unconfirmed: '1' } : {}) } })
         return 'settled'

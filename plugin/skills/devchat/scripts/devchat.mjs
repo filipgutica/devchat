@@ -542,15 +542,19 @@ export const foldStep = (labels, post, channel) => {
     if (isResolved(state) && state.ask !== 'open') state.status = 'open'
     return state
   }
-  if (channel === workChannel && post.kind === 'start') {
+  const launched = post.kind === 'launch' && post.by === 'user' && post.rid !== undefined && isUiRid(post.rid)
+  if (channel === workChannel && (post.kind === 'start' || launched)) {
+    const thread = launched ? post.fwd : post.mv === '1' ? post.thread : undefined
+    if (launched && thread === undefined) return state
     state.stage = 'started'
-    if (isResolved(state)) state.status = 'open'
-    if (post.mv === '1' && post.thread !== undefined && post.rid !== undefined) {
+    if (!launched && isResolved(state)) state.status = 'open'
+    if (thread !== undefined && post.rid !== undefined) {
       state.att = post.rid
       for (const field of ['machine', 'env', 'thread', 'harness', 'title']) {
         const key = 'att.' + field
-        if (post[field] === undefined) delete state[key]
-        else state[key] = post[field]
+        const value = field === 'thread' ? thread : post[field]
+        if (value === undefined) delete state[key]
+        else state[key] = value
       }
     }
     return state

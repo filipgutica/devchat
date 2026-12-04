@@ -39,6 +39,7 @@ const day = 24 * 60 * 60 * 1000
  * starting another. `coordinatorThread` stands for S2.2's daily thread: one launch per date.
  */
 type HostOptions = {
+  allowlist?: string[]
   pageSize?: number
   wrap?: (port: T3Port) => T3Port
   /** Runs before each thread read the bridge makes, as a change landing mid-run would. */
@@ -70,7 +71,7 @@ type HostOptions = {
 
 type MemoryHandle = ReturnType<typeof createMemoryBoard>['handle']
 
-async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, beforeLabel, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false, marker = true, beforeChannelRead, open = (handle) => handle }: HostOptions = {}) {
+async function startHost(t: TestContext, { allowlist = ['example'], pageSize = 3, wrap = (port) => port, beforeThreadRead, scanLimit, beforeLabel, afterLabel, summaryTime, readPages, coordinator: coordinatorOn = true, mirror = false, marker = true, beforeChannelRead, open = (handle) => handle }: HostOptions = {}) {
   const { handle, close } = createMemoryBoard()
   t.after(close)
   // Setup's board marker (`setupBoard`), before the app first starts.
@@ -82,7 +83,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   // `desktop` is the host itself; `server` is a machine the host's T3 has no link to.
   const machines: Record<string, string> = { laptop: 'env-1', desktop: 'env-host', server: 'env-2' }
   const writer = createStateWriter({
-    settings: { allowlist: ['example'], machines },
+    settings: { allowlist, machines },
     stateFile: join(dir, 'app-state.json'),
     openBoard: () => handle,
   })
@@ -117,8 +118,8 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
     write: mirror === true || !mirror.write ? writer.mirror : mirror.write(writer.mirror),
     allowlist: mirror === true ? ['example'] : mirror.allowlist ?? ['example'],
   }
-  const sendWork = createSendWork({ t3, settings: { machines, allowlist: ['example'] }, now })
-  const made = () => createBridge({ itemLaunch: { check: sendWork.check, serialize: writer.serialize }, t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => open(bridgeBoard), cutoverRetry: 1, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}), ...(mirrored ? { mirror: mirrored } : {}), machines })
+  const sendWork = createSendWork({ t3, settings: { machines, allowlist }, now })
+  const made = () => createBridge({ itemLaunch: { check: sendWork.check, serialize: writer.serialize, allowlist }, t3, stateFile: join(dir, 'bridge-state.json'), ...(coordinatorOn ? { coordinatorThread } : {}), openBoard: () => open(bridgeBoard), cutoverRetry: 1, now, readLimit: pageSize, ...(scanLimit ? { scanLimit } : {}), ...(readPages ? { readPages } : {}), ...(summaryTime ? { summary: { time: summaryTime, state: async (date: string) => `- state on ${date}` } } : {}), ...(mirrored ? { mirror: mirrored } : {}), machines })
   /**
    * A fresh app process on the same state files. As `main.ts` does, it records the cutover before it
    * does anything else: its first run, deliveries read, or resend waits for that.
@@ -2929,7 +2930,7 @@ async function startItemLaunchHost(t: TestContext, options: HostOptions = {}) {
   const host = await startOriginHost(t, { coordinator: false, mirror: true, ...options })
   const project = { projectId: 'p-1', title: 'Tools', repository: { canonicalKey: 'github.com/example/tools', owner: 'example', name: 'tools' } }
   host.fake.setProjects([project], 'env-1')
-  const check = createSendWork({ t3: host.fake.port, settings: { machines: envOf, allowlist: ['example'] }, now: () => host.clock.now }).check
+  const check = createSendWork({ t3: host.fake.port, settings: { machines: envOf, allowlist: options.allowlist ?? ['example'] }, now: () => host.clock.now }).check
   const accept = (item: string, n: number) => {
     const write = itemLaunch(item, n)
     return host.writer.launch(write, () => check(write))
@@ -3035,6 +3036,7 @@ test('Start work holds a lost launch answer and Stop frees the item without bind
   await host.bridge().run()
   assert.equal(host.fake.calls.launch, 1)
   assert.equal((await host.bridge().deliveries([ui(750)]))[ui(750)], 'uncertain')
+  const held = JSON.parse(await readFile(host.stateFile, 'utf8')).attempts[ui(750)]
   assert.equal(await host.bridge().stop(ui(750), ui(751)), 'stopped')
   const [first] = host.fake.launched
   assert.ok(first)
@@ -3042,6 +3044,13 @@ test('Start work holds a lost launch answer and Stop frees the item without bind
   assert.ok(run)
   host.fake.post(first.threadId, 'assistant', 'Late answer from the stopped thread.', { runId: run.runId })
   host.fake.setRun(run.runId, 'completed')
+  // Model the saved launch answer arriving after the Stop record was already written.
+  const stopped = JSON.parse(await readFile(host.stateFile, 'utf8'))
+  stopped.attempts[ui(750)] = { ...held, started: { threadId: first.threadId, accepted: held.tries[0] } }
+  await writeFile(host.stateFile, JSON.stringify(stopped))
+  await host.bridge().run()
+  assert.equal((await host.posted(ui(750))).labels.fwd, undefined)
+  assert.equal((await host.posted(ui(749))).labels.att, undefined)
   assert.ok(!('refused' in await host.accept(ui(749), 752)))
   await host.bridge().run()
   assert.equal((await host.posted(ui(750))).labels.fwd, undefined)
@@ -3072,4 +3081,17 @@ test('Start work rechecks dispatch policy against the stored text and the curren
   await host.bridge().run()
   assert.equal(host.fake.calls.launch, 0)
   assert.deepEqual((await host.records()).map(({ undeliverable }) => undeliverable), ['guard', 'project'])
+})
+
+
+test('Start work refuses dispatch when the filing repo leaves the allowlist', async (t) => {
+  const allowlist = ['example', 'tools']
+  const host = await startItemLaunchHost(t, { allowlist })
+  host.fake.setProjects([{ projectId: 'p-1', title: 'Tools', repository: { canonicalKey: 'github.com/tools/project', owner: 'tools', name: 'project' } }], 'env-1')
+  await host.write({ kind: 'item', rid: ui(749), repo: 'example/project', text: 'Check the archive' })
+  assert.ok(!('refused' in await host.accept(ui(749), 750)))
+  allowlist.shift()
+  await host.bridge().run()
+  assert.equal(host.fake.calls.launch, 0)
+  assert.equal((await host.records())[0]?.undeliverable, 'repo')
 })

@@ -7,7 +7,7 @@ import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, ty
 import { Icon } from './icons.tsx'
 
 /** What opens the sheet filled in: a machine, a repo, and the text, as Start a new thread with this gives them. */
-export type SendWorkPrefill = { machine?: string | undefined; repo?: string | undefined; text?: string | undefined; item?: string; anchor?: HTMLElement }
+export type SendWorkPrefill = { machine?: string | undefined; repo?: string | undefined; text?: string | undefined; item?: string; anchor?: HTMLElement; fallbackFocus?: HTMLElement | null }
 
 /** The sheet's open state, page-wide, so any view or delivery line can open it: `opened` counts the opens. */
 let sheet: { open: boolean; prefill: SendWorkPrefill; opened: number } = { open: false, prefill: {}, opened: 0 }
@@ -83,7 +83,10 @@ export function SendWorkSheet({ offline, onStarted }: SendWorkSheetProps) {
     <Dialog open={state.open} onOpenChange={(open) => { if (!open) close() }}>
       <DialogBackdrop {...(item ? { className: 'start-work-backdrop' } : {})} />
       <DialogContent className={item ? 'send-work start-work' : 'send-work'}
-        {...(item ? { initialFocus: 'textarea', finalFocus: () => state.prefill.anchor } : {})} {...(position ? { style: position } : {})}>
+        {...(item ? { initialFocus: 'textarea', finalFocus: () => {
+          const { anchor, fallbackFocus } = state.prefill
+          return anchor?.isConnected ? anchor : fallbackFocus
+        } } : {})} {...(position ? { style: position } : {})}>
         {/* Keyed by the open, so each open starts from its own prefill. */}
         {state.open && <SendWorkForm key={state.opened} prefill={state.prefill} offline={offline} onRefused={close}
           onStarted={async (started) => {

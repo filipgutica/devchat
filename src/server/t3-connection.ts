@@ -50,7 +50,7 @@ export function createT3Connection({ settings: { allowlist, machines, t3, coordi
     ...(daily && coordinator ? { coordinatorThread: daily.thread, summary: { time: coordinator.summaryTime, state: daily.summaryState } } : {}),
     ...(mirror ? { mirror: { write: mirror, allowlist } } : {}),
     machines,
-    ...(serialize ? { itemLaunch: { check: sendWork.check, serialize } } : {}),
+    ...(serialize ? { itemLaunch: { check: sendWork.check, serialize, allowlist } } : {}),
   })
   const origins = createOriginFill({ t3: client, machines, ...(serialize ? { serialize } : {}), ...(openBoard ? { openBoard } : {}) })
   /** The bridge, then, while the token works, the origin fill. */

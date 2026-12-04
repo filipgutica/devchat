@@ -217,8 +217,7 @@ main:focus { outline: none; }
   overflow-wrap: anywhere;
 }
 .start-work :is(button, select, textarea, .radio-card) { min-height: var(--control-touch); min-width: var(--control-touch); }
-.start-work :is(button, textarea, select):focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
-.start-work :is(textarea, select):focus-visible { box-shadow: none; }
+.start-work button:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
 @media (min-width: 801px) {
   .start-work-backdrop { background: transparent; }
   .start-work[data-slot="dialog-content"] {

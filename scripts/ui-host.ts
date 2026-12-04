@@ -173,7 +173,7 @@ export async function startUiHost({
     // A thread's answer comes back through the writer, as on the host (hub plan §3.3).
     mirror: { write: writer.mirror, allowlist },
     machines,
-    ...(sendWork ? { itemLaunch: { check: sendWork.check, serialize: writer.serialize } } : {}),
+    ...(sendWork ? { itemLaunch: { check: sendWork.check, serialize: writer.serialize, allowlist } } : {}),
     ...(coordinatorOn ? {
       async coordinatorThread(date: string) {
         if (goneThread) return goneThread
