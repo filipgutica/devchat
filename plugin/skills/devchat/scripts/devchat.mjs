@@ -815,7 +815,7 @@ const intentSize = ({ fields, rid, profile }) => JSON.stringify(canonicalIntent(
  */
 const queueIntent = ({ fields, repo, lane = 'repo', config, env, epoch = intendedEpoch({ config, env }), rid = newRid(fields.kind), profile = profileOf(config.machine, sessionKeyOf(env).key?.harness), contract }) => {
   const harness = sessionKeyOf(env).key?.harness
-  const needsMcp = fields.kind === 'item' || harness === 'codex' || harness === 't3'
+  const needsMcp = fields.kind === 'item' || (fields.kind !== 'todo' && (harness === 'codex' || harness === 't3'))
   const intent = canonicalIntent({ ...fields, v: 1, rid, by: profile })
   const size = intentSize({ fields, rid, profile })
   if (size > boardTextLimit) {
@@ -2491,7 +2491,8 @@ const itemGroup = ({ group, labels }) => {
   if (group !== undefined) return group
   if (isResolved(labels)) return 'done'
   if (labels.status === 'blocked' && labels.ask === 'open') return 'blocked'
-  const started = labels.stage === 'started' || (labels.stage === undefined && (labels.project !== undefined || (labels.by !== undefined && labels.by !== 'user')))
+  const started = labels.stage === 'started' || (labels.stage === undefined && labels.item === undefined
+    && (labels.project !== undefined || (labels.by !== undefined && labels.by !== 'user')))
   return started ? 'in-progress' : 'planned'
 }
 
@@ -3500,10 +3501,11 @@ const saveLocalImport = ({ plan, config, env }) => writeExclusive(
 )
 
 const saveImported = async ({ plans, config, env, out }) => {
+  const profile = profileOf(config.machine)
   const queued = []
   let saved = 0
   for (const plan of plans) {
-    if (plan.board) queued.push({ rid: plan.rid, name: queueIntent({ fields: plan.fields, repo: plan.board, rid: plan.rid, config, env }).name })
+    if (plan.board) queued.push({ rid: plan.rid, name: queueIntent({ fields: plan.fields, repo: plan.board, rid: plan.rid, profile, config, env }).name })
     else if (saveLocalImport({ plan, config, env })) saved += 1
     else out(`${plan.rid}: already imported, kept as it is`)
   }

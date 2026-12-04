@@ -2263,6 +2263,14 @@ const assertApart = (clones) => {
   assert.equal(devchat({ args: update, cwd: clones[0] }).status, 0)
 }
 
+test('checkouts whose origin is a relative path to different repositories keep their items apart', () => {
+  writeConfig({ mode: 'off', githubLogin: allowed })
+  assertApart(['one', 'two'].map((name) => {
+    makeRepo(`relative-${name}/upstream`)
+    return makeRepo(`relative-${name}/clone`, '../upstream')
+  }))
+})
+
 // A checkout that is not a GitHub one is scoped by its own git directory; its origin is never read.
 test('two clones of one local upstream keep their todos apart, before and after one points at ../backup', () => {
   writeConfig({ mode: 'off', githubLogin: allowed })
@@ -2570,6 +2578,32 @@ test('import sends an allowlisted From: repo to the board and keeps any other he
   writerPass({ legacyTodos: true })
   await syncOk()
   assert.equal(snapshotItem('todo:gh:101').text, 'Board todo.')
+})
+
+test('legacy todo imports from Codex and T3 retry on a contract-4 host', async () => {
+  joinWork()
+  workProxy.app = { ...releaseApp, contract: 4 }
+  const repo = `${allowed}/work-${workRepos}`
+  const sessions = [
+    [103, { CODEX_THREAD_ID: 'codex-session' }],
+    [104, { T3CODE_THREAD_ID: 't3-session' }],
+  ]
+  for (const [number, sessionEnv] of sessions) {
+    const rid = `todo:gh:${number}`
+    ghIssues([ghIssue(number, 'Import this todo.', repo)])
+    workProxy.fault = (req) => (req.method === 'POST' ? 503 : null)
+    const result = await importApproved({ sessionEnv })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, new RegExp(`^${rid}: not sent yet`, 'mu'))
+    assert.equal(filesIn('outbox').length, 1)
+    assert.deepEqual(filesIn('outbox', 'rejected'), [])
+
+    workProxy.fault = () => null
+    await syncOk()
+    assert.deepEqual(filesIn('outbox'), [])
+    assert.deepEqual(sentIntents().at(-1), { v: 1, rid, kind: 'todo', channel: 'todos', text: 'Import this todo.', by: profile, repo, machine })
+    assert.equal((await workInbox(rid)).length, 1)
+  }
 })
 
 test("a 409 duplicate_id moves that post to rejected/, and the flush sends the rest", async () => {
@@ -4954,7 +4988,7 @@ test('Codex items from a private checkout stay local even after an allowlisted w
   const inside = await devchatAsync({ args: ['item', 'add', 'Allowed intake.'], sessionEnv })
   assert.equal(inside.status, 0, inside.stderr)
   assert.equal(filesIn('outbox').length, 1)
-  for (const cwd of [repos.other, repos.other]) {
+  for (const cwd of [repos.other, repos.noRemote]) {
     const result = await devchatAsync({ cwd, args: ['item', 'add', 'Keep this intake here.'], sessionEnv })
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /saved on this machine only \(the working directory is not an allowlisted repo\)/u)
@@ -5115,6 +5149,22 @@ test('live item list does not refold a queued note already on a subsequently res
   const partial = await devchatAsync({ args: ['item', 'list', '--status', 'done'] })
   assert.match(partial.stdout, /Using the item list for item-ack-lost/u)
   assert.match(partial.stdout, /done .* Review the backup\./u)
+})
+
+test('offline item list groups an unfolded item as planned and an agent work root as in progress', async () => {
+  joinWork()
+  workProxy.app = mcpFixture.app
+  const repo = `${allowed}/work-${workRepos}`
+  postAsHost({ on: workBoard, channel: 'work', id: 'item-unfolded', text: 'Plan the backup.', labels: { rid: 'item-unfolded', repo, by: profile, item: '1' } })
+  postAsHost({ on: workBoard, channel: 'work', id: 'work-unfolded', text: 'Run the backup.', labels: { rid: 'work-unfolded', repo, by: profile } })
+  await syncOk()
+  workProxy.fault = () => 503
+
+  const list = await devchatAsync({ args: ['item', 'list'], cwd: workRepo })
+  assert.equal(list.status, 0, list.stderr)
+  assert.match(list.stdout, /Using this machine's view/u)
+  assert.match(list.stdout, /^item-unfolded {2}planned /mu)
+  assert.match(list.stdout, /^work-unfolded {2}in-progress /mu)
 })
 
 test('live item reads include canonical roots when the host epoch is null', async () => {
