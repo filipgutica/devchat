@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { board, type Board } from '@vercel/board'
 import { spawnSync } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -8,8 +9,11 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
+import { cancelInboxSchedules, createBoardPort } from '../server/board-port.ts'
+import { localDate } from '../shared/delivery.ts'
+import { boardMarker, channels } from '../shared/layout.ts'
 import { exportBoard } from './export.ts'
-import { boardLockProblems, lockBoard, setupBoard } from './grants.ts'
+import { boardLockProblems, lockBoard, serviceAccount, setupBoard } from './grants.ts'
 import { abandonMigration, claimMigration, migrateActions, migrateContract, migrateLockFile, parsePlannedRecords, parseSourceIds, planHash, postSources, recordsDigest, releaseMigration, sourceListDigest, withHostLock } from './migrate.ts'
 import { parseSelfName, parseServeStatus, planServe, routesSchema, type Routes } from './serve.ts'
 import { installSteps, migrateSteps, renderPlan, renderScript, uninstallSteps, type Step } from './script.ts'
@@ -47,6 +51,9 @@ const usage = `usage: devchat-host <command> [options]
               [--no-expose] [--purge: also delete the board's data] [--dry-run]
   export      write the daily export (the export timer runs it as the service account)
               --config <file> --dir <dir>
+  restore-epoch
+              fence a restored Board under a fresh epoch, as the service account
+              with Board running, the app stopped, and writers quiesced [--config <file>]
   migrate     a guidance migration's writes in sys, as the service account, with one sudo prompt each
               claim --plan <sha256>     hold the board marker for this plan (exit 0 if it already does)
               sources --plan <sha256> --file <ids> --records <records>
@@ -343,6 +350,31 @@ async function main(argv: string[]) {
       process.env.BOARD_URL = boardUrl(await readSettings(values.config))
       const { file, records, duplicates, pruned } = await exportBoard(board(), values.dir ?? hostPaths.exportDir)
       console.log(`exported ${records} records (${duplicates} with a repeated rid) to ${file}; removed ${pruned.length} old exports`)
+      return 0
+    }
+    case 'restore-epoch': {
+      const { values } = parseArgs({ args: rest, options: { config: { type: 'string' } } })
+      if (unitState(unitNames.app) !== 'inactive') throw new Error(`${unitNames.app} must be inactive to restore the board epoch`)
+      process.env.BOARD_URL = boardUrl(await readSettings(values.config))
+      const handle = await openBoardWhenReady(10)
+      await serviceAccount(handle, 'restore-epoch')
+      const marker = await handle.posted(boardMarker.id)
+      const previousEpoch = marker.labels.epoch
+      if (marker.deleted || marker.channel !== boardMarker.channel || !previousEpoch) throw new Error('the restored board has no live board marker with an epoch')
+      // A backup may be restored more than once. Choose independently of its epoch and stay
+      // within the numeric epoch /devchat.json can report.
+      let epoch: string
+      do {
+        epoch = String(randomInt(2, 2 ** 48))
+      } while (epoch === previousEpoch)
+      // Cancel first so even a schedule that just fired falls before the restore boundary.
+      await cancelInboxSchedules(createBoardPort(handle))
+      const { cursor } = await handle.channel(channels.inbox).messages({ limit: 1 })
+      await handle.label(marker.id, {
+        if: { epoch: previousEpoch },
+        set: { epoch, 'restored-through': cursor, 'restored-on': localDate(new Date()) },
+      })
+      console.log(`board epoch ${epoch} (was ${previousEpoch}), restored through Board cursor ${cursor}`)
       return 0
     }
     case 'migrate': return migrate(rest)

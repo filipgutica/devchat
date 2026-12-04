@@ -258,7 +258,7 @@ export async function checkApp(settings: Pick<InstallSettings, 'appPort'>, check
   // The response is not printed: it could hold what this check guards against.
   check('app: /devchat.json holds only the approved fields', info !== undefined,
     info === undefined ? `${status}, response outside the schema` : `version=${info.version}, contract=${info.contract}, t3=${info.t3.state}`)
-  check('app: /devchat.json reports the board reachable with epoch 1', info?.board.reachable === true && info.epoch === 1,
+  check('app: /devchat.json reports the board reachable with a positive epoch', info?.board.reachable === true && info.epoch !== undefined && info.epoch > 0,
     `reachable=${info?.board.reachable}, epoch=${info?.epoch}`)
   return info
 }

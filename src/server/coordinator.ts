@@ -2,12 +2,11 @@ import { board, type Board, type MessageView } from '@vercel/board'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import type { Settings } from '../host/settings.ts'
-import { deliveryText } from '../shared/delivery.ts'
+import { deliveryText, localDate } from '../shared/delivery.ts'
 import { boardTextLimit, channels } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { brief, summaryState, type BriefItem } from './brief.ts'
 import type { T3Port } from './t3-port.ts'
-import { localDate } from './bridge.ts'
 import { allThreads, findOwn, isAllowlisted, withTurn } from './writer.ts'
 
 /** The day's coordinator thread, once T3 started it. Kept apart from the bridge's state, which a new `epoch` resets. */

@@ -11,13 +11,13 @@ The app is the only writer in `todos`, `work`, `msg`, `sched`, and `out`. Agents
 | `msg` | Message threads | `rid`, `status`, `repo`, `kind=summary`, `ask`, `turn`, `dest`; `fwd` on the user's root and answers once forwarded |
 | `sched` | Schedule roots and replies | `rid`, `status`, `every`, `last`, `repo` |
 | `out` | Delivery roots with ID `out:<delivery id>` | `rid` (the delivery ID), `kind`, `src`, `root`, `re`, `date`, `to`, `nonce`, the root's routing labels, `dest`, `done`, `fwd`, `undeliverable`, `unconfirmed` |
-| `sys` | Board marker with ID `board`, machine markers with ID `machine:<name>`, and from release 3 the migration source list and receipts (see Guidance) | `epoch`, `migrating` on the board marker. `mode`, `synced`, `private` on a machine marker. `kind=migration-sources` on the source list; `kind=migration-receipt`, `plan`, `sources`, `digest`, `records`, `listed`, `done` on a receipt. |
+| `sys` | Board marker with ID `board`, machine markers with ID `machine:<name>`, and from release 3 the migration source list and receipts (see Guidance) | `epoch`, `restored-through`, `restored-on`, `migrating` on the board marker. `mode`, `synced`, `private` on a machine marker. `kind=migration-sources` on the source list; `kind=migration-receipt`, `plan`, `sources`, `digest`, `records`, `listed`, `done` on a receipt. |
 | `guide/global`, `guide/gh/<owner>/<repo>` | Guidance roots and observation replies | Root labels `rid`, `state`, `act`, `subject`, `origin`, `generic`, `created`, `linked`, `trigger.<event>`, `superseded-by`, `pin`, `edit`, `used.<machine>`, `mig.<n>`. Observation labels `signal`, `src`, `ctx`, `counts`. |
 | `dream` | Nightly runs with ID `dream:<date>` and their replies | `run`, `done` |
 
 ## Intents
 
-Submit one label-free root in `inbox`. Put the JSON intent in the post text and use the intent's `rid` as its Board client ID. Repeat the same ID and payload when you retry. A `rid` identifies a devchat post across Board restores. The app gives the canonical post the client ID `app:<rid>`.
+Submit one label-free root in `inbox`. Put the JSON intent in the post text and use the intent's `rid` as its Board client ID. Within one epoch, repeat the same ID and payload when you retry. A `rid` identifies a devchat post across Board restores. The app gives the canonical post the client ID `app:<rid>`.
 
 Every intent has `v: 1`, its own `rid`, `kind`, `text`, and the sender's profile in `by`.
 A `rid` uses 1 to 196 characters, leaving room for the `app:` prefix within Board's 200-character limit.
@@ -60,7 +60,7 @@ The app's state writer reads `inbox` in log order from the app marker's `applied
 - A message root carries `rid`, `by`, `repo`, and `kind=summary` for the morning summary. A queue reply carries `kind=queue` and `dest`.
 - An ack writes no post: the app sets `done=1` on the record `out:<delivery>`, so a replay only sets it again.
 - After each post, the app folds the thread from its root and writes `status`, `ask`, `turn`, `dest`, and the PR links on the root. A note's `pr.<n>` URL goes to `pr.<n>` on the root; a different URL with the same number, from another repo, goes to the next free `pr.<n>.2`, `pr.<n>.3`, in log order, and a URL the root already holds changes nothing. A root deleted on the board keeps no labels, so its fold writes nothing. The first pass of a release whose fold gives existing threads other labels folds every thread again, so a root from an earlier release gets every PR link its notes hold.
-- After each page of `inbox` posts, the app sets `applied` on its marker to the message ID of the last post in the page: a decided intent, a refused one, or the marker itself. Every intent up to `applied` has its canonical post and root labels, or `refused`. A message ID is the board's log index (F2): to learn whether `applied` covers a post, compare the two IDs as integers, never as strings (`'9'` sorts after `'10'`).
+- After each page of `inbox` posts, the app sets `applied` on its marker to the message ID of the last post in the page: a decided intent, a refused one, or the marker itself. Within the current epoch, every intent up to `applied` has its canonical post and root labels, or `refused`. The restore boundary below exempts older inbox posts. A message ID is the board's log index (F2): to learn whether `applied` covers a post, compare the two IDs as integers, never as strings (`'9'` sorts after `'10'`).
 
 | `refused` | Why |
 | --- | --- |
@@ -68,7 +68,7 @@ The app's state writer reads `inbox` in log order from the app marker's `applied
 | `json` | The text is not JSON. |
 | `deferred` | Release 1 only: `kind` was `msg`, `queue`, `ack`, or `react`. Release 2 refuses none as deferred. |
 | `invalid` | The intent does not match the schema: for example `kind=answer`, `kind=react`, `by=user`, a state field such as `status`, or text or a label value Board cannot store. Also a `done` with text outside `msg`, and an intent whose canonical post Board refuses with a 400. |
-| `rid` | The `rid` already names another post: a different channel, parent, kind, text, or label, or a deleted post. Also a new post whose `rid` starts with `ui-`, ignoring case: the UI route's namespace. An intent whose own canonical post already exists still replays. Also a canonical post whose client ID Board reports another author holds (`409 duplicate_id`). |
+| `rid` | The `rid` already names another post: a different channel, parent, kind, text, or label, or a deleted post. Also a new post whose `rid` starts with `ui-`, ignoring case: the UI route's namespace. An intent whose own canonical post already exists still replays. Also a canonical post whose client ID Board reports another author holds (`409 duplicate_id`), or an MCP retry of a pre-restore receipt. |
 | `repo` | `repo`, or a queue's `dest`, is not a name GitHub allows for `<owner>/<repo>` (so no space, `\|`, or `.` or `..` repo) with its owner on the host allowlist (`devchat-host install --allowlist <owner,...>`). An empty allowlist refuses every `repo`. |
 | `root` | No todo, work, or message root has the `rid` that `root` names, or that root is deleted. A queue whose root is not a message the user wrote. |
 | `profile` | A message root, queue, or ack from a profile other than `coordinator`, or a reply in `msg` from another profile while the thread holds no queue post. |
@@ -323,6 +323,14 @@ Each subscription is the browser's `PushSubscription.toJSON()` plus `delivered`:
 - **`pushed` is not part of a post.** An intent or UI write whose canonical root has `pushed` still replays, as it does with the root's state labels and `env`.
 
 The daily export keys each post by its `rid`, and a record in `out` by `out:<delivery id>`, so a record never collides with the message it delivers. A delivery record always keeps `out:<delivery id>`: another post whose `rid` is that same text moves to `#<board id>` and is listed in `duplicates`.
+
+### Restore boundary
+
+`devchat-host restore-epoch` runs as the service account with only Board running and all other writers paused. It changes the board marker's numeric `epoch` and records `restored-through` (the restored Board's global log cursor) and `restored-on` (the host's local ISO date) in the same label update. IDs at or below `restored-through` belong to the restored snapshot across all channels. This field is available to later start-request reconciliation.
+
+The writer starts inbox intake after that cursor and keeps every pending receipt at or below it for reconciliation, including legacy receipts. It still folds restored conversation roots. With T3 configured, the app records a fresh `bridge-cutover.json` before taking its first write. The bridge starts delivery at its saved channel heads and skips the automatic morning summary on `restored-on`.
+
+Clients with the old snapshot or a write queued under the old epoch hold on sync. The restore runbook covers archiving queues and receipts, including unknown-epoch writes, and retiring the snapshot before the first fresh sync. [Restore runbook](restore.md)
 
 ### T3 connection
 
