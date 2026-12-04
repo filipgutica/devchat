@@ -34,14 +34,17 @@ const otherRepo = 'other'
 export function CaptureItem({ repo, repos, offline, onClose, onSaved }: {
   repo: string | null; repos: string[]; offline: boolean; onClose: () => void; onSaved: (repo: string | null) => Promise<void>
 }) {
-  const [title, setTitle] = useState('')
-  const [details, setDetails] = useState('')
-  const [hasDetails, setHasDetails] = useState(false)
-  const [project, setProject] = useState(repo?.toLowerCase() ?? '')
+  const { busy, pending, status, save } = useItemWrite('capture-item')
+  const pendingItem = pending?.body.kind === 'item' ? pending.body : undefined
+  const [pendingTitle, ...pendingDetails] = pendingItem?.text.split('\n\n') ?? []
+  const [title, setTitle] = useState(pendingTitle ?? '')
+  const [details, setDetails] = useState(() => pendingDetails.join('\n\n'))
+  const [hasDetails, setHasDetails] = useState(details !== '')
+  const [project, setProject] = useState(pendingItem ? pendingItem.repo ?? '' : repo?.toLowerCase() ?? '')
   const [customRepo, setCustomRepo] = useState('')
   const [eligibleRepos, setEligibleRepos] = useState<string[]>([])
-  const { busy, pending, status, save } = useItemWrite('capture-item')
-  const options = [...new Set([...repos, ...eligibleRepos, ...(repo ? [repo] : [])].map((option) => option.toLowerCase()))].sort()
+  const options = [...new Set([...repos, ...eligibleRepos, repo, pendingItem?.repo]
+    .flatMap((option) => option ? [option.toLowerCase()] : []))].sort()
 
   useEffect(() => {
     let open = true
@@ -56,11 +59,11 @@ export function CaptureItem({ repo, repos, offline, onClose, onSaved }: {
   const selected = (project === otherRepo ? customRepo : project).trim().toLowerCase()
   const locked = busy || pending !== null
   return (
-    <ItemDialog title="New item" locked={locked} onClose={onClose}>
+    <ItemDialog title="New item" locked={busy} onClose={onClose}>
       <form onSubmit={async (event) => {
         event.preventDefault()
         const dialog = event.currentTarget.closest('dialog')
-        const text = [title.trim(), details.trim()].filter(Boolean).join('\n\n')
+        const text = details.trim() ? `${title.trim()}\n\n${details}` : title.trim()
         const write = await save({ kind: 'item', text, ...(selected ? { repo: selected } : {}) })
         if (write?.kind === 'item') {
           dialog?.close()
@@ -91,12 +94,13 @@ export function EditItem({ root, text, base, offline, onClose, onSaved, reload }
   root: string; text: string; base: string; offline: boolean; onClose: () => void; onSaved: () => Promise<void>
   reload: () => Promise<{ text: string; base: string }>
 }) {
-  const [draft, setDraft] = useState({ text, base })
-  const [reloadError, setReloadError] = useState(false)
   const { busy, pending, status, save, clearError } = useItemWrite(`edit-item:${root}`)
+  const edit = pending?.body.kind === 'edit' ? pending.body : { text, base }
+  const [draft, setDraft] = useState({ text: edit.text, base: edit.base })
+  const [reloadError, setReloadError] = useState(false)
   const locked = busy || pending !== null
   return (
-    <ItemDialog title="Edit item" locked={locked} onClose={onClose}>
+    <ItemDialog title="Edit item" locked={busy} onClose={onClose}>
       <form onSubmit={async (event) => {
         event.preventDefault()
         const dialog = event.currentTarget.closest('dialog')

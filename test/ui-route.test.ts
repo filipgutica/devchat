@@ -1766,3 +1766,26 @@ test('Tracker UI writes use committed state and never admit stale edits or unres
   assert.equal((await host.posted(root)).labels.name, 'Plan the next restore')
   assert.deepEqual(await host.messages('out'), [])
 })
+
+test('Tracker answers refuse a newer question or Done state, and an already saved answer replays', async (t) => {
+  const host = await startHost(t)
+  const root = uiRid()
+  await host.write({ kind: 'item', rid: root, text: 'Review the restore' })
+  await host.submit({ ...agent, kind: 'ask', root, rid: 'first-question', text: 'Use the first backup?' })
+  await host.submit({ ...agent, kind: 'ask', root, rid: 'second-question', text: 'Use the second backup?' })
+  await host.writer.pass()
+  const answer = { kind: 'answer', item: 1, rid: uiRid(), root, re: 'first-question', text: 'Yes.' }
+  const stale = await host.write(answer)
+  assert.deepEqual([stale.status, stale.json().refused], [400, 're'])
+  const current = { ...answer, re: 'second-question' }
+  assert.equal((await host.write(current)).status, 201)
+  assert.equal((await host.write({ kind: 'done', root })).status, 201)
+  assert.equal((await host.write(current)).status, 200, 'retry the answer that already landed')
+  const newAnswer = { ...current, rid: uiRid(), re: undefined }
+  const resolved = await host.write(newAnswer)
+  assert.deepEqual([resolved.status, resolved.json().refused], [409, 'resolved'])
+  assert.equal((await host.posted(root)).labels.status, 'done')
+  await assert.rejects(host.posted(newAnswer.rid), { code: 'post_not_found' })
+  assert.equal((await host.write({ ...newAnswer, rid: uiRid(), item: undefined })).status, 201)
+  assert.equal((await host.posted(root)).labels.status, 'open')
+})

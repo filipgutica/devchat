@@ -135,7 +135,7 @@ export function ItemPane({ rid, thread, readAt, offline, onClose, onSaved }: Ite
       <div className="item-pane-foot" ref={composer}>
         <Composer storeKey={`item:${rid}:${messages ? 'message' : 'note'}`} label={composerLabel} offline={offline}
           question={done ? undefined : question} onSaved={() => onSaved('Saved to the board')}
-          toDraft={(text, re) => messages ? { kind: 'answer', root: rid, text, ...(re ? { re } : {}) } : { kind: 'comment', root: rid, text }} />
+          toDraft={(text, re) => messages ? { kind: 'answer', item: 1, root: rid, text, ...(re ? { re } : {}) } : { kind: 'comment', root: rid, text }} />
       </div>
       {editing && <EditItem root={rid} base={revision.labels.rid ?? rid} text={revision.text} offline={offline}
         onSaved={() => onSaved('Item edited')} onClose={() => { setEditing(false); menuButton.current?.focus() }} reload={async () => {

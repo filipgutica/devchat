@@ -39,7 +39,7 @@ export function itemParts(text: string) {
   const trimmed = text.trimStart()
   const end = trimmed.indexOf('\n')
   const title = end === -1 ? trimmed : trimmed.slice(0, end)
-  return { name: boundedLabel(title) ?? 'Untitled', body: end === -1 ? '' : trimmed.slice(end + 1).trim() }
+  return { name: boundedLabel(title) ?? 'Untitled', body: end === -1 ? '' : trimmed.slice(end + 1).replace(/^(?:[^\S\n]*\n)+/u, '') }
 }
 
 type Revision = { text: string; labels: Readonly<Record<string, string>>; deleted?: boolean }

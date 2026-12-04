@@ -357,7 +357,7 @@ export const userWriteSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('comment'), rid: uiRid, root: rid, text }),
   z.strictObject({ kind: z.literal('edit'), rid: uiRid, root: rid, base: rid, text }),
   z.strictObject({ kind: z.enum(['start', 'reopen']), rid: uiRid, root: rid }),
-  z.strictObject({ kind: z.literal('answer'), rid: uiRid, root: rid, re: rid.optional(), text }),
+  z.strictObject({ kind: z.literal('answer'), rid: uiRid, root: rid, re: rid.optional(), item: z.literal(1).optional(), text }),
   z.strictObject({ kind: z.literal('done'), rid: uiRid, root: rid }),
   z.strictObject({ kind: z.literal('react'), rid: uiRid, root: rid, re: rid, react: z.enum(reactions) }),
   // "Send again" for a delivery the bridge holds because a send's fate is unknown (§13): no post,

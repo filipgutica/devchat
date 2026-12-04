@@ -633,7 +633,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
       return post
     }
     const allowed = write.kind === 'done' ? conversationChannels
-      : write.kind === 'answer' ? [channels.work, channels.msg] : [channels.work]
+      : write.kind === 'answer' && write.item === undefined ? [channels.work, channels.msg] : [channels.work]
     const target = await userWriteRoot(port, write.root, allowed)
     if (!target) return 'root'
     const re = write.kind === 'answer' ? write.re : undefined
@@ -690,7 +690,12 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (write.kind === 'answer' && post.channel === channels.work && post.parent !== null) {
       const { root, replies } = await readWholeThread(port, post.parent)
       if (root.deleted) return { refused: 'root' }
-      const local = await answerLocalLabel({ port, root, state: stateOf(root, replies) })
+      const state = stateOf(root, replies)
+      if (write.item === 1) {
+        if (groupOf(state) === 'done') return { refused: 'resolved' }
+        if (write.re !== (state.ask === 'open' ? state.turn : undefined)) return { refused: 're' }
+      }
+      const local = await answerLocalLabel({ port, root, state })
       if (local !== undefined) post.labels.local = local
     }
     const { channel, parent, ...content } = post

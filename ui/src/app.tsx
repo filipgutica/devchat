@@ -247,6 +247,7 @@ export function App() {
   const threads = list?.key === viewKey(view) ? list.threads ?? undefined : undefined
   const shared = { route, repos, navigate, t3 }
   const waiting = needsYou?.open.length ?? 0
+  const trackerRepos = useMemo(() => [...new Set(repos.map((repo) => repo.toLowerCase()))].sort(), [repos])
   const captureRepo = view.kind === 'tracker' && view.page === 'project' ? view.repo : null
   const pane = route.thread ? {
     rid: route.thread,
@@ -286,10 +287,10 @@ export function App() {
               <div className="alert danger" role="alert"><Icon name="alert" /><WrongHostText hosts={refused.hosts} /></div>
             </main>
           ) : view.kind === 'tracker' ? (
-            <TrackerNavigation view={view} repos={repos} offline={offline} capture={() => setCaptureOpen(true)}
+            <TrackerNavigation view={view} repos={trackerRepos} offline={offline} capture={() => setCaptureOpen(true)}
               waiting={needsYou?.open.filter(({ message }) => message.channel === 'work' && message.labels.ask === 'open').length ?? 0}>
               <main id="main" tabIndex={-1}>
-                <TrackerList view={view} route={route} threads={threads} questions={needsYou} repos={repos} offline={offline}
+                <TrackerList view={view} route={route} threads={threads} questions={needsYou} repos={trackerRepos} offline={offline}
                   capture={() => setCaptureOpen(true)} navigate={navigate} onSaved={onSaved} />
               </main>
               {pane && <ItemPane key={pane.rid} {...pane} />}

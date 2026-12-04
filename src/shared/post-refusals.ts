@@ -1,12 +1,12 @@
 import type { RefusalReason } from './layout.ts'
 
-export const userWriteRefusals = ['repo', 'root', 're', 'invalid', 'conflict', 'stale', 'unresolved'] as const
+export const userWriteRefusals = ['repo', 'root', 're', 'invalid', 'conflict', 'stale', 'unresolved', 'resolved'] as const
 export type UserWriteRefusal = typeof userWriteRefusals[number]
 
 export const launchRefusalReasons = ['machine', 'model', 'repo', 'project', 'offline', 'link-expired', 't3'] as const
 export type LaunchRefusalReason = typeof launchRefusalReasons[number]
 
-type PostRefusal = RefusalReason | UserWriteRefusal | LaunchRefusalReason | 'delivery' | 'resolved'
+type PostRefusal = RefusalReason | UserWriteRefusal | LaunchRefusalReason | 'delivery'
 
 /** HTTP status and fixed copy for post refusals. Intent-only decisions are tool results over HTTP 200. */
 export const postRefusals = {

@@ -212,7 +212,7 @@ export type WriteOutcome =
   | { ok: false; settled: boolean; message: string }
 
 /** The answers that refuse a body for good: an invalid write, a rid conflict, or the text guard. */
-const settles = new Set([400, 404, 409, 422])
+const settles = new Set([400, 409, 422])
 
 /** What each refusal tells the user. None repeats the refused text: it may hold a secret. */
 const refusals: Record<string, string> = {
@@ -270,9 +270,11 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
     return { ok: false, settled: false, message: `Not sent: devchat had an error. ${kept} is kept; retry to send it once.` }
   }
   const reason = await refusalOf(response)
-  const itemWrite = body.kind === 'item' || body.kind === 'edit' || body.kind === 'comment' || body.kind === 'start' || body.kind === 'reopen'
+  const itemWrite = body.kind === 'item' || body.kind === 'edit' || body.kind === 'comment' || body.kind === 'start'
+    || body.kind === 'reopen' || (body.kind === 'answer' && body.item === 1)
   if (itemWrite && reason.refused && isPostRefusal(reason.refused)) {
-    return { ok: false, settled: settles.has(response.status), message: postRefusals[reason.refused][1] }
+    const settled = settles.has(response.status) || (response.status === 404 && reason.refused === 'root')
+    return { ok: false, settled, message: postRefusals[reason.refused][1] }
   }
   if (response.status === 422) {
     const why = reason.detail ? ` (${reason.detail})` : ''
