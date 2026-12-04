@@ -122,6 +122,11 @@ codex plugin add devchat@devchat                    # then restart Codex
   todo: to the board when its `From:` repo is on your allowlist, otherwise on
   the machine. `devchat admin export --rollback` prints the `gh` commands that
   move your todos back to the todos skill.
+- **Agent sandbox:** In a sandboxed Claude Code session, allow writes to
+  `~/.local/state/devchat` and the board's host in the sandbox network
+  settings. The sandbox reaches the network through a proxy that it names in
+  `HTTPS_PROXY`, and the plugin's launcher sets `NODE_USE_ENV_PROXY=1` so
+  Node 22.21, 24.5, or later uses it. An older Node ignores the setting.
 - **Setup:** `devchat setup --host <tailnet host> --github-login <login> --mode
   readwrite` writes the config, installs a `devchat` command in
   `~/.local/bin`, and a sync timer, without sudo. Add `--dry-run` to see the

@@ -606,6 +606,26 @@ test('the hook launcher never runs a Node shim from PATH', () => {
   assert.equal(existsSync(marker), false, 'the PATH node shim never ran')
 })
 
+test('the launcher turns on Node\'s environment proxy only when a proxy is named and unset by the caller', () => {
+  const script = join(home, 'print-proxy-flag.mjs')
+  writeFileSync(script, 'process.stdout.write(process.env.NODE_USE_ENV_PROXY ?? "unset")\n')
+  const { NODE_USE_ENV_PROXY, HTTPS_PROXY, https_proxy, HTTP_PROXY, http_proxy, ...rest } = env
+  const run = (extra) => spawnSync('/bin/sh', [join(pluginRoot, 'scripts/run-node.sh'), script], {
+    encoding: 'utf8', env: { ...rest, DEVCHAT_NODE: process.execPath, ...extra },
+  })
+  const proxy = 'http://127.0.0.1:9'
+  for (const [extra, expected] of [
+    [{}, 'unset'],
+    [{ HTTPS_PROXY: proxy }, '1'],
+    [{ http_proxy: proxy }, '1'],
+    [{ HTTPS_PROXY: proxy, NODE_USE_ENV_PROXY: '0' }, '0'],
+  ]) {
+    const result = run(extra)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, expected, JSON.stringify(extra))
+  }
+})
+
 // Board tests. A real board from `src/testing` sits behind a proxy that plays
 // `tailscale serve`: it adds the tailnet login and the board's host, logs each request's raw
 // body, and injects failures on demand. The test plays the devchat app through the owner token.

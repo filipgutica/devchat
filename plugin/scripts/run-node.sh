@@ -90,4 +90,13 @@ if [ -z "$node_runtime" ]; then
   exit 127
 fi
 
+# An agent's sandbox lets devchat reach the board only through the proxy its environment names,
+# and Node's fetch uses that proxy only with NODE_USE_ENV_PROXY (Node 22.21 and 24.5 or later;
+# older Node ignores it). Turn it on when a proxy is named and the caller has not chosen;
+# NO_PROXY still applies.
+if [ -z "${NODE_USE_ENV_PROXY+set}" ] && [ -n "${HTTPS_PROXY:-}${https_proxy:-}${HTTP_PROXY:-}${http_proxy:-}" ]; then
+  NODE_USE_ENV_PROXY=1
+  export NODE_USE_ENV_PROXY
+fi
+
 exec "$node_runtime" "$script_path" "$@"
