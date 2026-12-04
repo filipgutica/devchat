@@ -8,7 +8,7 @@ import {
 } from '../shared/layout.ts'
 import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
-import { createBoardPort, type BoardPort } from './board-port.ts'
+import { cancelInboxSchedules, createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, foldVersion, isStateLabel, stateChange } from './fold.ts'
 import { modelHarness, type LaunchRefusal } from './send-work.ts'
 
@@ -259,12 +259,6 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return run
   }
 
-  async function cancelInboxSchedules(port: BoardPort) {
-    for (const schedule of await port.listSchedules({ channel: channels.inbox, all: true })) {
-      if (schedule.state === 'pending' && (await port.cancelSchedule(schedule.id)).canceled) inboxSchedulesCanceled += 1
-    }
-  }
-
   /**
    * The text and labels of the canonical post `intent` stands for. A root's routing labels are set
    * here, once; no later post or fold changes them.
@@ -382,6 +376,8 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * intent still has the rid and the machine the mark names.
    */
   async function ingest(port: BoardPort, message: MessageView, mark: VerifiedPost | undefined): Promise<RefusalReason | null> {
+    // A native Board schedule can finish sending after cancellation and cross the restore cursor.
+    if (message.schedule !== undefined) return 'invalid'
     if (message.re !== null) return 'reply'
     let json: unknown
     try {
@@ -430,9 +426,10 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   async function runPass() {
     // Board caches its owner token and never rereads it, and a board restart mints a new one (app.ts).
     const port = createBoardPort(openBoard())
-    await cancelInboxSchedules(port)
+    await cancelInboxSchedules(port, () => { inboxSchedulesCanceled += 1 })
 
-    const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
+    const boardLabels = (await findOwn(port, boardMarker.id))?.labels
+    const epoch = boardLabels?.epoch ?? null
     // A restored board reuses message IDs: a mark made under another epoch could name a client's post.
     for (const [id, mark] of verifiedPosts) if (mark.epoch !== epoch) verifiedPosts.delete(id)
     const saved = await readAppState(stateFile)
@@ -443,7 +440,11 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
     const marker = await findOwn(port, appMarker.id)
       ?? await port.post(appMarker.channel, { id: appMarker.id, text: 'devchat app marker' })
-    await ingestInbox(port, marker, fresh ? '0' : marker.labels.applied ?? '0')
+    const applied = fresh ? '0' : marker.labels.applied ?? '0'
+    const restoredThrough = boardLabels?.['restored-through']
+    // Keep the floor on later passes too: an empty pass leaves applied at its backed-up value.
+    const after = restoredThrough !== undefined && BigInt(applied) < BigInt(restoredThrough) ? restoredThrough : applied
+    await ingestInbox(port, marker, after)
 
     // Recovery, and the posts this pass wrote: fold every thread with a post after the fold cursor.
     for (const channel of conversationChannels) {
@@ -484,9 +485,13 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const message = await writeCanonical(() => port.post(channels.inbox, { id: mcpInboxId(rid), text, labels }))
     if (message === 'invalid') return { rid, refused: 'invalid' }
     if (message === 'taken' || message.labels.digest !== labels.digest) return { rid, refused: 'rid' }
+    const boardLabels = (await findOwn(port, boardMarker.id))?.labels
+    const restoredThrough = boardLabels?.['restored-through']
+    // A retried inbox ID can point to a restored receipt. A later cursor does not decide it.
+    if (restoredThrough !== undefined && BigInt(message.id) <= BigInt(restoredThrough)) return { rid, refused: 'rid' }
     const decided = await decisionOf(port, rid, message.id)
     if (decided) return decided
-    if (machine !== null) verifiedPosts.set(message.id, { rid, machine, epoch: (await findOwn(port, boardMarker.id))?.labels.epoch ?? null })
+    if (machine !== null) verifiedPosts.set(message.id, { rid, machine, epoch: boardLabels?.epoch ?? null })
     await runPass()
     const decision = await decisionOf(port, rid, message.id)
     if (!decision) throw new Error('the pass did not decide the app\'s inbox post')

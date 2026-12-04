@@ -11,6 +11,7 @@
     "fixtures",
     "docs/layout.md",
     "docs/t3.md",
+    "docs/restore.md",
     "README.md"
   ],
   "exports": {
@@ -29,6 +30,7 @@
     "dev": "node scripts/dev.ts",
     "demo:hub": "node scripts/hub-demo.ts",
     "proof:hub": "node scripts/hub-proof.ts",
+    "rehearse:restore": "node --test test/plugin/restore-epoch.test.mjs",
     "release": "semantic-release",
     "test": "node --test test/*.test.ts",
     "test:plugin": "node --test test/plugin/*.test.mjs",

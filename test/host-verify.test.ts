@@ -38,7 +38,7 @@ test('checkApp fails, and does not throw, when the app does not answer (devchat#
   await checkApp({ appPort }, (name, ok, detail) => { results.push({ name, ok, detail }) })
   assert.deepEqual(results.map(({ name, ok }) => [name, ok]), [
     ['app: /devchat.json holds only the approved fields', false],
-    ['app: /devchat.json reports the board reachable with epoch 1', false],
+    ['app: /devchat.json reports the board reachable with a positive epoch', false],
   ])
   assert.match(results[0]?.detail ?? '', /^not answering \(fetch failed\)/)
 })

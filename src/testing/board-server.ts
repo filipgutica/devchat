@@ -38,13 +38,14 @@ export async function startBoardServer({
   // Absolute, because the child resolves paths from its own working directory.
   const runDir = await mkdtemp(join(resolve(directory), 'devchat-board-'))
   const configHome = join(runDir, 'config')
+  const dataDir = join(runDir, 'data')
 
   // Starts `vb serve` and resolves once it has written its owner credential.
   async function launch(port: number, tailnet: boolean) {
     let child: ChildProcessByStdio<null, Readable, null>
     try {
       child = spawn(process.execPath, [
-        cli, 'serve', '--port', String(port), '--dir', join(runDir, 'data'),
+        cli, 'serve', '--port', String(port), '--dir', dataDir,
         ...(tailnet ? ['--tailscale', host] : []), '--no-inspect',
       ], {
         cwd: runDir,
@@ -91,14 +92,16 @@ export async function startBoardServer({
   const server = {
     url,
     configHome,
+    dataDir,
     ownerToken: current.token,
     tailnet: tailnetClient({ url, host, login }),
     /**
      * Stops `vb serve` and starts it again on the same port and data, as a service restart does,
      * with or without the fake tailnet host.
      */
-    async restart({ tailscale: tailnet = tailscale }: { tailscale?: boolean } = {}) {
+    async restart({ tailscale: tailnet = tailscale, whileStopped }: { tailscale?: boolean; whileStopped?: () => Promise<void> } = {}) {
       await current.kill()
+      await whileStopped?.()
       current = await launch(Number(new URL(url).port), tailnet)
       server.ownerToken = current.token
     },
