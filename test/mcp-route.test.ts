@@ -129,6 +129,11 @@ const fixture = z.object({
     })),
     canonicalReplay: z.object({ intent: z.record(z.string(), z.unknown()), answer: z.record(z.string(), z.unknown()) }),
   }),
+  reads: z.object({
+    tools: z.array(z.string()),
+    list: z.object({ args: z.record(z.string(), z.unknown()), answer: z.record(z.string(), z.unknown()) }),
+    show: z.object({ args: z.record(z.string(), z.unknown()), answer: z.record(z.string(), z.unknown()) }),
+  }),
   refusals: z.array(z.object({ refused: z.enum(['no-peer', 'whois', 'machine']), status: z.number() }).loose()),
 }).parse(JSON.parse(readFileSync(new URL('../fixtures/mcp.json', import.meta.url), 'utf8')))
 
@@ -185,7 +190,7 @@ for (const { name, peer, intent, answer, rootLabels } of fixture.post.cases) {
 test('whoami names the machine whois verifies: a mapped peer, a machine name the map spells in another case, and the host\'s own node by its OS host name', async (t) => {
   const host = await startHost(t)
   const whoami = async (peer: string) => (await host.tool('whoami', {}, served(peer))).structuredContent
-  assert.deepEqual(await whoami(peers.laptop), { machine: 'laptop', env: 'env-laptop', login: 'user@example.com', contract: 4, t3: 'off' })
+  assert.deepEqual(await whoami(peers.laptop), { machine: 'laptop', env: 'env-laptop', login: 'user@example.com', contract: 5, t3: 'off' })
   // tailscaled says studio; the map's own spelling is what the app names.
   assert.equal((await whoami(peers.studio))?.machine, 'Studio')
   // The host's own node: its tailnet name is in no map key, its OS host name is, in another case.
@@ -243,7 +248,7 @@ test('/mcp takes only the UI route\'s Host and login, and no browser', async (t)
   assert.equal((await whoami({ ...served(peers.laptop), Origin: 'https://devchat.example.test:8443' })).status, 200)
 })
 
-test('JSON-RPC: initialize, ping, tools/list with exactly whoami and post, notifications, and the errors', async (t) => {
+test('JSON-RPC: initialize, ping, tools/list with the advertised tools, notifications, and the errors', async (t) => {
   const host = await startHost(t)
   const initialize = await host.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } })
   assert.deepEqual(initialize.json(), { jsonrpc: '2.0', id: 7, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'devchat', version: '9.9.9' } } })
@@ -251,7 +256,7 @@ test('JSON-RPC: initialize, ping, tools/list with exactly whoami and post, notif
   assert.equal((await host.rpc('initialize', { protocolVersion: '1999-01-01' })).json().result?.protocolVersion, '2025-06-18')
   assert.deepEqual((await host.rpc('ping')).json(), { jsonrpc: '2.0', id: 7, result: {} })
   const listed = (await host.rpc('tools/list')).json().result as { tools: { name: string; inputSchema: { type: string } }[] }
-  assert.deepEqual(listed.tools.map(({ name }) => name), ['whoami', 'post'])
+  assert.deepEqual(listed.tools.map(({ name }) => name), fixture.reads.tools)
   assert.ok(listed.tools.every(({ inputSchema }) => inputSchema.type === 'object'))
 
   const notified = await host.call('/mcp', { body: { jsonrpc: '2.0', method: 'notifications/initialized' } })
@@ -283,7 +288,7 @@ test('post overwrites a forged machine with the verified one and marks the root 
   assert.equal(decision?.applied, true)
   assert.equal(host.wakes(), 1, 'a post that wrote wakes the ingest loop')
   assert.deepEqual(await host.rootLabels('work-forged'), {
-    rid: 'work-forged', by: 'laptop-claude', repo: 'example/project', machine: 'laptop', env: 'env-laptop', mv: '1', status: 'open',
+    rid: 'work-forged', by: 'laptop-claude', repo: 'example/project', machine: 'laptop', env: 'env-laptop', mv: '1', status: 'open', stage: 'started',
   })
   // The receipt keeps the verification across a restart and scopes it to this epoch.
   const [own] = (await host.inbox()).filter(({ id }) => id === decision?.inbox)
@@ -293,7 +298,7 @@ test('post overwrites a forged machine with the verified one and marks the root 
   await host.submit(work('work-claimed', { machine: 'desktop', thread: 'thread-claimed' }), 'mcp:work-claimed')
   await host.writer.pass()
   assert.deepEqual(await host.rootLabels('work-claimed'), {
-    rid: 'work-claimed', by: 'laptop-claude', repo: 'example/project', machine: 'desktop', env: 'env-desktop', status: 'open',
+    rid: 'work-claimed', by: 'laptop-claude', repo: 'example/project', machine: 'desktop', env: 'env-desktop', status: 'open', stage: 'started',
   })
 })
 
@@ -353,7 +358,7 @@ test('Only a receipt with the current epoch, matching machine, and app receipt I
   await host.writer.pass()
   for (const { rid } of cases) {
     assert.deepEqual(await host.rootLabels(rid), {
-      rid, by: 'laptop-claude', repo: 'example/project', machine: 'laptop', env: 'env-laptop', status: 'open',
+      rid, by: 'laptop-claude', repo: 'example/project', machine: 'laptop', env: 'env-laptop', status: 'open', stage: 'started',
     })
   }
   assert.equal((await host.owner.posted(appMarker.id)).labels.applied, receipts.at(-1)?.id)
@@ -472,4 +477,88 @@ test('Node\'s own fetch, as the plugin calls /mcp, sends neither Origin nor Sec-
   await fetch(`http://127.0.0.1:${(echo.address() as AddressInfo).port}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}', redirect: 'error' })
   assert.equal(headers.origin, undefined)
   assert.equal(headers['sec-fetch-site'], undefined)
+})
+
+test('contract 5 files planned items and publishes read-only item tools', async (t) => {
+  const host = await startHost(t)
+  for (const [name, read] of [['item_list', fixture.reads.list], ['item_show', fixture.reads.show]] as const) {
+    assert.deepEqual((await host.tool(name, read.args)).structuredContent, read.answer)
+  }
+  const item = { ...work('intake'), kind: 'item', harness: 'codex', issue: 'example/project#1' }
+  const posted = await host.post(item)
+  assert.equal(posted?.applied, true)
+  assert.deepEqual(await host.post(item), posted)
+  const filtered = (await host.tool('item_list', { repo: 'Example/Project', status: 'planned' })).structuredContent
+  assert.deepEqual((filtered?.items as { labels: { rid: string; stage: string } }[]).map(({ labels }) => [labels.rid, labels.stage]), [['intake', 'planned']])
+  const shown = (await host.tool('item_show', { rid: item.rid })).structuredContent?.item as { text: string; labels: Record<string, string> }
+  assert.equal(shown.text, item.text)
+  assert.equal(shown.labels.machine, 'laptop')
+  assert.equal(shown.labels.thread, undefined)
+  assert.equal((await host.rpc('tools/call', { name: 'item_show', arguments: { rid: 'no space' } })).json().error?.code, -32602)
+})
+
+test('work-lane item serializes without machine or environment, and appears in Inbox', async (t) => {
+  const host = await startHost(t)
+  const item = { v: 1, rid: 'lane-item', kind: 'item', channel: 'work', text: 'Read the checklist.', by: 'devchat-work', work: 1 }
+  assert.equal((await host.post(item))?.applied, true)
+  const receipt = await host.own('mcp:lane-item')
+  assert.deepEqual(JSON.parse(receipt?.text ?? 'null'), item)
+  for (const key of ['repo', 'issue', 'machine', 'env', 'thread', 'harness', 'mv']) {
+    assert.equal(receipt?.labels[key], undefined, key)
+    assert.equal((await host.rootLabels(item.rid))[key], undefined, key)
+    assert.deepEqual(await host.post({ ...item, rid: `invalid-${key}`, [key]: 'example/data' }), { rid: `invalid-${key}`, refused: 'invalid' })
+  }
+  const inbox = (await host.tool('item_list', { repo: null })).structuredContent?.items as { labels: { rid: string } }[]
+  assert.deepEqual(inbox.map(({ labels }) => labels.rid), ['lane-item'])
+})
+
+test('item canonical replay without an MCP receipt uses the normalized request', async (t) => {
+  const host = await startHost(t)
+  const item = { ...work('direct-item'), kind: 'item', harness: 'codex', issue: 'https://github.com/Example/Project/issues/001' }
+  const variants = [
+    [item, undefined],
+    [{ ...item, repo: 'Example/Project', issue: 'example/project#1' }, undefined],
+    [{ ...item, repo: 'example/other' }, 'rid'],
+    [{ ...item, issue: 'example/project#2' }, 'rid'],
+    [{ ...item, text: 'Different text.' }, 'rid'],
+    [{ ...item, machine: 'desktop' }, 'rid'],
+    [{ ...item, harness: 't3' }, 'rid'],
+    [{ ...item, by: 'other' }, 'rid'],
+    [{ v: 1, rid: item.rid, kind: 'item', channel: 'work', by: item.by, text: item.text, work: 1 }, 'rid'],
+  ] as const
+  const posts = []
+  for (const [index, [intent, refusal]] of variants.entries()) {
+    posts.push([await host.submit(intent, `item-request-${index}`), refusal] as const)
+  }
+  await host.writer.pass()
+  const inbox = await host.inbox()
+  for (const [post, refusal] of posts) assert.equal(inbox.find(({ id }) => id === post.id)?.labels.refused, refusal, post.id)
+  const labels = await host.rootLabels(item.rid)
+  assert.equal(labels.issue, 'example/project#1')
+  assert.match(labels.req ?? '', /^1:[a-f0-9]{64}$/)
+  assert.equal((await host.own(`mcp:${item.rid}`)), null)
+})
+
+test('new todo intents are refused update and applied todos can still replay', async (t) => {
+  const host = await startHost(t)
+  const todo = { v: 1, rid: 'old-todo', kind: 'todo', channel: 'todos', text: 'An existing todo.', by: 'agent', machine: 'laptop' }
+  await host.owner.post('todos', { id: 'app:old-todo', text: todo.text, labels: { rid: todo.rid, by: todo.by, machine: 'laptop', env: 'env-laptop', digest: sha256(todo.text) } })
+  const replay = await host.submit(todo)
+  const newer = await host.submit({ ...todo, rid: 'new-todo' })
+  await host.writer.pass()
+  const inbox = await host.inbox()
+  assert.equal(inbox.find(({ id }) => id === replay.id)?.labels.refused, undefined)
+  assert.equal(inbox.find(({ id }) => id === newer.id)?.labels.refused, 'update')
+  assert.equal(await host.own('app:new-todo'), null)
+  assert.equal((await host.post({ ...todo, rid: 'new-mcp-todo' }))?.refused, 'update')
+})
+
+test('items in Inbox need qualified issues on either ingress', async (t) => {
+  const host = await startHost(t)
+  const item = { v: 1, rid: 'inbox-bare', kind: 'item', channel: 'work', issue: '#42', text: 'Check this.', by: 'agent' }
+  const direct = await host.submit(item)
+  await host.writer.pass()
+  assert.equal((await host.inbox()).find(({ id }) => id === direct.id)?.labels.refused, 'invalid')
+  assert.equal((await host.post({ ...item, rid: 'inbox-bare-mcp' }))?.refused, 'invalid')
+  assert.equal((await host.post({ ...item, issue: 'example/project#42', rid: 'inbox-qualified' }))?.applied, true)
 })

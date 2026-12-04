@@ -42,7 +42,7 @@ test('The demo seeds each machine it can, reports the others with the reason, re
     // The host's own machine is named with no environment, as the bridge sends to it.
     { name: 'studio', env: null, host: true, seeded: false, reason: 'no T3 project with a repo devchat can show (P10)' },
   ])
-  assert.deepEqual(desktop?.todo, { rid: 'demo-todo-1', repo: 'example/devchat', originThread: desktopThread })
+  assert.deepEqual(desktop?.todo, { rid: 'demo-todo-1', repo: 'example/devchat', originThread: null })
   assert.deepEqual(desktop?.work, { rid: 'demo-work-1', repo: 'example/devchat', originThread: desktopThread })
   // The reply went on Send work's item, to the thread the launch started.
   assert.deepEqual(demo.reply && { ...demo.reply, rid: '', sentAt: '' }, { machine: 'desktop', root: demo.launch?.rid, rid: '', sentAt: '', delivered: true, answered: true })

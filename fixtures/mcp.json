@@ -1,71 +1,69 @@
 {
   "notes": "devchat's MCP server (docs/layout.md, MCP). A client flushes its outbox through POST /mcp, tools/call post, only while /devchat.json reports mcp 1; otherwise it posts to Board's inbox. The server is stateless: no initialize is needed before tools/call. Each answer is a JSON-RPC result whose structuredContent is the tool's answer. A request the machine check refuses gets the HTTP status and body of its step, never a JSON-RPC answer; a client sends nothing to Board then.",
-  "app": { "app": "devchat", "version": "1.22.0", "board": { "reachable": true }, "epoch": 1, "inboxSchedulesCanceled": 0, "contract": 4, "t3": { "state": "off" }, "push": { "enabled": false }, "mcp": 1 },
+  "app": {
+    "app": "devchat",
+    "version": "1.22.0",
+    "board": {"reachable": true},
+    "epoch": 1,
+    "inboxSchedulesCanceled": 0,
+    "contract": 5,
+    "t3": {"state": "off"},
+    "push": {"enabled": false},
+    "mcp": 1
+  },
   "path": "/mcp",
-  "headers": { "content-type": "application/json", "accept": "application/json, text/event-stream" },
-  "settings": { "login": "user@example.com", "allowlist": ["example"], "machines": { "laptop": "env-laptop", "desktop": "env-desktop" } },
+  "headers": {"content-type": "application/json", "accept": "application/json, text/event-stream"},
+  "settings": {
+    "login": "user@example.com",
+    "allowlist": ["example"],
+    "machines": {"laptop": "env-laptop", "desktop": "env-desktop"}
+  },
   "whoami": {
-    "request": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "whoami", "arguments": {} } },
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {"name": "whoami", "arguments": {}}
+    },
     "peer": "laptop",
-    "answer": { "machine": "laptop", "env": "env-laptop", "login": "user@example.com", "contract": 4, "t3": "off" }
+    "answer": {"machine": "laptop", "env": "env-laptop", "login": "user@example.com", "contract": 5, "t3": "off"}
   },
   "post": {
-    "request": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "post", "arguments": "<the intent, as the outbox entry's body text holds it>" } },
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {"name": "post", "arguments": "<the intent, as the outbox entry's body text holds it>"}
+    },
     "canonicalReplay": {
-      "intent": { "v": 1, "rid": "note-replay", "kind": "note", "root": "work-replay-root", "text": "The import is ready.", "by": "laptop-claude" },
-      "answer": { "rid": "note-replay", "applied": true, "inbox": "<the inbox post's message ID>" }
+      "intent": {"v": 1, "rid": "note-replay", "kind": "note", "root": "work-replay-root", "text": "The import is ready.", "by": "laptop-claude"},
+      "answer": {"rid": "note-replay", "applied": true, "inbox": "<the inbox post's message ID>"}
     },
     "cases": [
-      {
-        "name": "a work root whose machine the client forged: the app writes the verified machine and mv=1",
-        "peer": "laptop",
-        "intent": { "v": 1, "rid": "work-mcp-1", "kind": "work", "channel": "work", "text": "Fix the import.", "by": "laptop-claude", "repo": "example/project", "machine": "desktop", "harness": "claude" },
-        "answer": { "rid": "work-mcp-1", "applied": true, "inbox": "<the inbox post's message ID>" },
-        "rootLabels": { "rid": "work-mcp-1", "by": "laptop-claude", "repo": "example/project", "machine": "laptop", "env": "env-laptop", "harness": "claude", "mv": "1", "status": "open" }
-      },
-      {
-        "name": "a todo root from the verified machine",
-        "peer": "desktop",
-        "intent": { "v": 1, "rid": "todo-mcp-1", "kind": "todo", "channel": "todos", "text": "Rotate the key.", "by": "desktop-claude", "repo": "example/project", "machine": "desktop" },
-        "answer": { "rid": "todo-mcp-1", "applied": true, "inbox": "<the inbox post's message ID>" },
-        "rootLabels": { "rid": "todo-mcp-1", "by": "desktop-claude", "repo": "example/project", "machine": "desktop", "env": "env-desktop", "mv": "1", "status": "open" }
-      },
-      {
-        "name": "a work-lane todo names no machine, so the app adds none and no mv",
-        "peer": "laptop",
-        "intent": { "v": 1, "rid": "todo-mcp-2", "kind": "todo", "channel": "todos", "text": "Follow up on the review.", "by": "laptop-claude", "work": 1 },
-        "answer": { "rid": "todo-mcp-2", "applied": true, "inbox": "<the inbox post's message ID>" },
-        "rootLabels": { "rid": "todo-mcp-2", "by": "laptop-claude", "work": "1", "status": "open" }
-      },
-      {
-        "name": "an intent the ingest refuses: the refusal and the inbox post that carries it",
-        "peer": "laptop",
-        "intent": { "v": 1, "rid": "work-mcp-2", "kind": "work", "channel": "work", "text": "Off the allowlist.", "by": "laptop-claude", "repo": "elsewhere/project", "machine": "laptop" },
-        "answer": { "rid": "work-mcp-2", "refused": "repo", "inbox": "<the inbox post's message ID>" }
-      },
-      {
-        "name": "an intent outside the schema, such as one that carries mv: refused at the door, nothing written, so no inbox",
-        "peer": "laptop",
-        "intent": { "v": 1, "rid": "work-mcp-3", "kind": "work", "channel": "work", "text": "Claims the mark.", "by": "laptop-claude", "repo": "example/project", "machine": "laptop", "mv": "1" },
-        "answer": { "rid": "work-mcp-3", "refused": "invalid" }
-      },
-      {
-        "name": "guarded text is refused before a receipt is stored",
-        "peer": "laptop",
-        "intent": { "v": 1, "rid": "work-mcp-4", "kind": "work", "channel": "work", "text": "Use api_key=example.", "by": "laptop-claude", "repo": "example/project" },
-        "answer": { "rid": "work-mcp-4", "refused": "guard" }
-      },
-      {
-        "name": "the guard checks the submitted machine even if the server would overwrite it",
-        "peer": "laptop",
-        "intent": { "v": 1, "rid": "work-mcp-5", "kind": "work", "channel": "work", "text": "Review the handoff.", "by": "laptop-claude", "repo": "example/project", "machine": "/home/example/notes" },
-        "answer": { "rid": "work-mcp-5", "refused": "guard" }
-      }
+      {"name": "a work root whose machine the client forged: the app writes the verified machine and mv=1", "peer": "laptop", "intent": {"v": 1, "rid": "work-mcp-1", "kind": "work", "channel": "work", "text": "Fix the import.", "by": "laptop-claude", "repo": "example/project", "machine": "desktop", "harness": "claude"}, "answer": {"rid": "work-mcp-1", "applied": true, "inbox": "<the inbox post's message ID>"}, "rootLabels": {"rid": "work-mcp-1", "by": "laptop-claude", "repo": "example/project", "machine": "laptop", "env": "env-laptop", "harness": "claude", "mv": "1", "status": "open", "stage": "started"}},
+      {"name": "a new legacy todo is refused update", "peer": "desktop", "intent": {"v": 1, "rid": "todo-mcp-1", "kind": "todo", "channel": "todos", "text": "Rotate the key.", "by": "desktop-claude", "repo": "example/project", "machine": "desktop"}, "answer": {"rid": "todo-mcp-1", "refused": "update", "inbox": "<the inbox post's message ID>"}},
+      {"name": "a new legacy work-lane todo is refused update", "peer": "laptop", "intent": {"v": 1, "rid": "todo-mcp-2", "kind": "todo", "channel": "todos", "text": "Follow up on the review.", "by": "laptop-claude", "work": 1}, "answer": {"rid": "todo-mcp-2", "refused": "update", "inbox": "<the inbox post's message ID>"}},
+      {"name": "a work-lane item is planned in Inbox", "peer": "laptop", "intent": {"v": 1, "rid": "item-lane-example", "kind": "item", "channel": "work", "text": "Review the checklist.", "by": "devchat-work", "work": 1}, "answer": {"rid": "item-lane-example", "applied": true, "inbox": "<the inbox post's message ID>"}, "rootLabels": {"rid": "item-lane-example", "by": "devchat-work", "work": "1", "item": "1", "req": "1:a5e0b66f0ccd222c8da5ca478419752bbcd1232abd2dce23954ef2c802339326", "status": "open", "stage": "planned"}},
+      {"name": "an intent the ingest refuses: the refusal and the inbox post that carries it", "peer": "laptop", "intent": {"v": 1, "rid": "work-mcp-2", "kind": "work", "channel": "work", "text": "Off the allowlist.", "by": "laptop-claude", "repo": "elsewhere/project", "machine": "laptop"}, "answer": {"rid": "work-mcp-2", "refused": "repo", "inbox": "<the inbox post's message ID>"}},
+      {"name": "an intent outside the schema, such as one that carries mv: refused at the door, nothing written, so no inbox", "peer": "laptop", "intent": {"v": 1, "rid": "work-mcp-3", "kind": "work", "channel": "work", "text": "Claims the mark.", "by": "laptop-claude", "repo": "example/project", "machine": "laptop", "mv": "1"}, "answer": {"rid": "work-mcp-3", "refused": "invalid"}},
+      {"name": "guarded text is refused before a receipt is stored", "peer": "laptop", "intent": {"v": 1, "rid": "work-mcp-4", "kind": "work", "channel": "work", "text": "Use api_key=example.", "by": "laptop-claude", "repo": "example/project"}, "answer": {"rid": "work-mcp-4", "refused": "guard"}},
+      {"name": "the guard checks the submitted machine even if the server would overwrite it", "peer": "laptop", "intent": {"v": 1, "rid": "work-mcp-5", "kind": "work", "channel": "work", "text": "Review the handoff.", "by": "laptop-claude", "repo": "example/project", "machine": "/home/example/notes"}, "answer": {"rid": "work-mcp-5", "refused": "guard"}}
     ]
   },
   "refusals": [
-    { "refused": "no-peer", "status": 403, "when": "X-Forwarded-For is missing, or its last entry is no IP address" },
-    { "refused": "whois", "status": 503, "when": "tailscaled did not answer whois in time, or not as expected" },
-    { "refused": "machine", "status": 403, "when": "the peer is no tailnet node, or its name is not a key of the host's machine map" }
-  ]
+    {"refused": "no-peer", "status": 403, "when": "X-Forwarded-For is missing, or its last entry is no IP address"},
+    {"refused": "whois", "status": 503, "when": "tailscaled did not answer whois in time, or not as expected"},
+    {"refused": "machine", "status": 403, "when": "the peer is no tailnet node, or its name is not a key of the host's machine map"}
+  ],
+  "reads": {
+    "tools": ["whoami", "post", "item_list", "item_show"],
+    "list": {
+      "args": {"repo": null, "status": "planned"},
+      "answer": {"epoch": "1", "items": []}
+    },
+    "show": {
+      "args": {"rid": "item-missing"},
+      "answer": {"epoch": "1", "item": null}
+    }
+  }
 }

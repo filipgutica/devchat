@@ -81,9 +81,9 @@
   ],
   "commands": [
     {
-      "command": "todo add \"<text>\"",
-      "intent": "todo",
-      "notes": "repo and machine from the router. harness comes from the session's harness (CLAUDE_CODE_SESSION_ID: claude, CODEX_THREAD_ID: codex); thread from T3CODE_THREAD_ID. The client sends harness and thread only while the host's /devchat.json reports contract 4 or more; under an older host the todo carries neither. A work-lane todo carries none of them."
+      "command": "item add \"<title>\"",
+      "intent": "item",
+      "notes": "Files a planned item under --repo or the working directory repo, or in Inbox with --inbox. todo add is an alias. Requires contract 5 and MCP."
     },
     {
       "command": "work start \"<goal>\" [--issue <ref>]",
@@ -145,7 +145,8 @@
         "rid": "todo-1",
         "by": "agent",
         "status": "open"
-      }
+      },
+      "legacy": true
     },
     {
       "name": "work root",
@@ -175,7 +176,8 @@
         "by": "agent",
         "repo": "example/project",
         "issue": "example/project#1",
-        "status": "open"
+        "status": "open",
+        "stage": "started"
       }
     },
     {
@@ -211,7 +213,8 @@
         "machine": "laptop",
         "harness": "claude",
         "status": "open"
-      }
+      },
+      "legacy": true
     },
     {
       "name": "work root with its origin (contract 4): harness beside machine and thread",
@@ -245,7 +248,8 @@
         "repo": "example/project",
         "machine": "laptop",
         "harness": "claude",
-        "status": "open"
+        "status": "open",
+        "stage": "started"
       }
     },
     {
@@ -280,7 +284,8 @@
         "machine": "laptop",
         "harness": "claude",
         "status": "open"
-      }
+      },
+      "legacy": true
     },
     {
       "name": "work root from Codex (contract 4)",
@@ -313,7 +318,8 @@
         "repo": "example/project",
         "machine": "laptop",
         "harness": "codex",
-        "status": "open"
+        "status": "open",
+        "stage": "started"
       }
     },
     {
@@ -348,7 +354,8 @@
         "repo": "example/project",
         "machine": "laptop",
         "harness": "t3",
-        "status": "open"
+        "status": "open",
+        "stage": "started"
       }
     },
     {
@@ -393,7 +400,8 @@
         "by": "agent",
         "repo": "example/project",
         "status": "open",
-        "pr.7": "https://github.com/example/project/pull/7"
+        "pr.7": "https://github.com/example/project/pull/7",
+        "stage": "started"
       }
     },
     {
@@ -424,7 +432,8 @@
         "repo": "example/project",
         "status": "blocked",
         "ask": "open",
-        "turn": "ask-2"
+        "turn": "ask-2",
+        "stage": "started"
       }
     },
     {
@@ -451,7 +460,8 @@
         "rid": "work-1",
         "by": "agent",
         "repo": "example/project",
-        "status": "done"
+        "status": "done",
+        "stage": "started"
       }
     },
     {
@@ -478,7 +488,8 @@
         "rid": "work-1",
         "by": "agent",
         "repo": "example/project",
-        "status": "dropped"
+        "status": "dropped",
+        "stage": "started"
       }
     },
     {
@@ -507,7 +518,8 @@
         "by": "agent",
         "work": "1",
         "status": "open"
-      }
+      },
+      "legacy": true
     },
     {
       "name": "work-lane todo with a repo",
@@ -1083,6 +1095,85 @@
         "repo": "example/project",
         "machine": "laptop",
         "mv": "1"
+      },
+      "refused": "invalid"
+    },
+    {
+      "name": "item add files a planned item",
+      "intent": {
+        "v": 1,
+        "rid": "item-example",
+        "kind": "item",
+        "channel": "work",
+        "text": "Review the backup.",
+        "by": "agent",
+        "repo": "Example/Project",
+        "issue": "example/project#4",
+        "harness": "claude"
+      },
+      "post": {
+        "channel": "work",
+        "root": null,
+        "text": "Review the backup.",
+        "labels": {
+          "rid": "item-example",
+          "by": "agent",
+          "repo": "Example/Project",
+          "issue": "example/project#4",
+          "harness": "claude",
+          "item": "1",
+          "req": "1:3ab4727bc6df4f21e7be03daf287ac543dfeefed7713b2c6bd4d12209f979c1a"
+        }
+      },
+      "rootLabels": {
+        "rid": "item-example",
+        "by": "agent",
+        "repo": "Example/Project",
+        "issue": "example/project#4",
+        "harness": "claude",
+        "item": "1",
+        "req": "1:3ab4727bc6df4f21e7be03daf287ac543dfeefed7713b2c6bd4d12209f979c1a",
+        "status": "open",
+        "stage": "planned"
+      }
+    },
+    {
+      "name": "item issue off the allowlist",
+      "intent": {
+        "v": 1,
+        "rid": "item-denied",
+        "kind": "item",
+        "channel": "work",
+        "text": "Review the backup.",
+        "by": "agent",
+        "repo": "Example/Project",
+        "issue": "other/project#1",
+        "harness": "claude"
+      },
+      "refused": "repo"
+    },
+    {
+      "name": "new todo requires an updated client",
+      "intent": {
+        "v": 1,
+        "rid": "todo-new",
+        "kind": "todo",
+        "channel": "todos",
+        "text": "Write a note.",
+        "by": "agent"
+      },
+      "refused": "update"
+    },
+    {
+      "name": "item in Inbox needs a qualified issue reference",
+      "intent": {
+        "v": 1,
+        "rid": "item-bare-inbox",
+        "kind": "item",
+        "channel": "work",
+        "text": "Check this issue.",
+        "by": "agent",
+        "issue": "#42"
       },
       "refused": "invalid"
     }

@@ -1,6 +1,10 @@
+import type { MessageView } from '@vercel/board'
+import { exportBoard } from '../src/host/export.ts'
+import { isStateLabel } from '../src/server/fold.ts'
+import { previewFold } from '../scripts/fold-preview.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -49,4 +53,29 @@ test('The front server refuses what the app would: a foreign Origin, a cross-sit
   const plain = await startFront(t)
   assert.equal(await plain.write([['Host', `localhost:${plain.port}`], ['Origin', `http://localhost:${plain.port}`]]), 403)
   assert.equal(await plain.write([['Host', `127.0.0.1:${plain.port}`], ['Origin', `http://127.0.0.1:${plain.port}`]]), 201)
+})
+
+test('fold preview on the seed reports the same projected labels by rid as the writer', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'devchat-preview-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const host = await startUiHost({ directory })
+  t.after(host.stop)
+  await host.seed()
+  const { file } = await exportBoard(host.owner, directory)
+  const document = JSON.parse(await readFile(file, 'utf8')) as { records: Record<string, MessageView> }
+  assert.deepEqual(previewFold(document), [], 'the committed seed already has the current projection')
+  const old = structuredClone(document)
+  const expected = new Map<string, Record<string, string>>()
+  for (const [rid, post] of Object.entries(old.records)) {
+    if (post.channel !== 'work' || post.re !== null) continue
+    expected.set(rid, Object.fromEntries(Object.entries(post.labels).filter(([key]) => isStateLabel(key))))
+    delete post.labels.stage
+    if (rid === 'seed-work-5') post.labels.status = 'open'
+  }
+  const preview = previewFold(old)
+  assert.equal(preview.length, expected.size)
+  for (const { rid, after } of preview) assert.deepEqual(after, expected.get(rid), rid)
+  assert.deepEqual(preview.find(({ rid }) => rid === 'seed-work-5')?.after, {
+    status: 'done', stage: 'started', 'pr.18': 'https://github.com/example/devchat/pull/18',
+  })
 })

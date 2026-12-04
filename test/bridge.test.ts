@@ -2525,7 +2525,7 @@ test('A launch root starts one T3 thread on its machine, in its project, with it
   const { digest: _digest, ...labels } = (await host.posted(ui(1))).labels
   assert.deepEqual(labels, {
     rid: ui(1), by: 'user', repo: 'example/project', machine: 'laptop', env: 'env-1', harness: 'codex', mv: '1', project: 'p-1', model: 'codex/gpt-6.2-sol',
-    thread: started?.threadId, title: 'Fix the flaky push test', fwd: started?.threadId, status: 'open',
+    thread: started?.threadId, title: 'Fix the flaky push test', fwd: started?.threadId, status: 'open', stage: 'started',
   })
 
   // Later runs start nothing more, and leave the thread as it is.

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import {
@@ -25,7 +25,7 @@ import {
 } from './devchat-migrate.mjs'
 
 /** The commands the skill shows agents. The skill's command block must list exactly these. */
-export const agentCommands = ['work start', 'work note', 'work done', 'todo add']
+export const agentCommands = ['work start', 'work note', 'work done', 'item add', 'item list', 'item show', 'item comment', 'item update']
 
 const modes = ['off', 'read', 'readwrite']
 const todoChannel = 'todos'
@@ -303,7 +303,9 @@ const sessionVariables = { claude: 'CLAUDE_CODE_SESSION_ID', codex: 'CODEX_THREA
  */
 const sessionKeyOf = (env = process.env) => {
   const found = Object.entries(sessionVariables).filter(([, name]) => env[name])
-  if (found.length === 0) return { key: null, source: null }
+  if (found.length === 0) return env.T3CODE_THREAD_ID
+    ? { key: { harness: 't3', id: env.T3CODE_THREAD_ID }, source: 'T3CODE_THREAD_ID' }
+    : { key: null, source: null }
   if (found.length > 1) return { key: null, source: 'ambiguous' }
   const [[harness, name]] = found
   return { key: { harness, id: env[name] }, source: name }
@@ -419,11 +421,14 @@ const elsewhere = (reason) => ({ target: 'local', reason, laneEligible: true })
  * mode `readwrite` and both the session's starting repo and the working directory allowlisted.
  * A `readwrite` session that fails only those carries `laneEligible`: a work lane may take its write.
  */
-export const route = ({ mode, sessionKey, record, cwdIdentity, allowlist }) => {
+export const route = ({ mode, sessionKey, record, cwdIdentity, allowlist, intentWrite = true }) => {
   if (!sessionKey) return local('no session key')
-  // Codex can skip an untrusted hook on resume, and records the first turn's directory, which a
-  // client may override. So a Codex record does not prove where the session started yet.
-  if (sessionKey.harness !== 'claude') return local(`${sessionKey.harness} sessions stay on this machine`)
+  if (sessionKey.harness !== 'claude') {
+    if (!intentWrite) return local(`${sessionKey.harness} sessions stay on this machine`)
+    if (mode !== 'readwrite') return local(`mode ${mode}`)
+    const repo = allowlistedRepo({ identity: cwdIdentity, allowlist })
+    return repo ? { target: 'board', repo } : local('the working directory is not an allowlisted repo')
+  }
   if (!record) return local('no session record')
   if (record.conflicting) return local('conflicting session record')
   if (mode !== 'readwrite') return local(`mode ${mode}`)
@@ -433,12 +438,13 @@ export const route = ({ mode, sessionKey, record, cwdIdentity, allowlist }) => {
   return { target: 'board', repo }
 }
 
-const routeHere = ({ config, env, cwd }) => {
+const routeHere = ({ config, env, cwd, intentWrite = true }) => {
   const { key } = sessionKeyOf(env)
   return route({
     mode: config.mode,
     sessionKey: key,
-    record: key ? readSessionRecord({ key, env }) : null,
+    record: key?.harness === 'claude' ? readSessionRecord({ key, env }) : null,
+    intentWrite,
     cwdIdentity: repoIdentityOf({ cwd, env }),
     allowlist: config.allowlist,
   })
@@ -529,10 +535,12 @@ const foldRows = {
     state.ask = 'answered'
     state.turn = post.rid
   },
-  note: (state, post) => {
+  note: (state, post, channel) => {
+    const prs = Object.entries(post).filter(([key]) => key.startsWith('pr.'))
+    for (const [key, url] of prs) linkPr(state, key, url)
+    if (channel === workChannel && prs.length > 0 && isResolved(state)) return
     clearAsk(state)
     state.status = 'open'
-    for (const [key, url] of Object.entries(post)) if (key.startsWith('pr.')) linkPr(state, key, url)
   },
   ask: (state, post) => {
     if (post.rid === undefined) return
@@ -558,10 +566,10 @@ const foldRows = {
 const blockedByPending = (labels, post) => post.by !== 'user' && labels.ask === 'answered' && !(post.re !== undefined && post.re === labels.turn)
 
 /** Returns a root's labels after one more post in its thread, `post` being that post's labels (spec §2). */
-export const foldStep = (labels, post) => {
+export const foldStep = (labels, post, channel) => {
   const state = { ...labels }
   if (blockedByPending(state, post)) return state
-  if (Object.hasOwn(foldRows, post.kind)) foldRows[post.kind](state, post)
+  if (Object.hasOwn(foldRows, post.kind)) foldRows[post.kind](state, post, channel)
   return state
 }
 
@@ -573,7 +581,7 @@ const foldReply = (item, reply) => {
   if (isResolveKind(reply.labels.kind) && blockedByPending(item.labels, reply.labels)) return item
   return {
     ...item,
-    labels: foldStep({ status: 'open', ...item.labels }, reply.labels),
+    labels: foldStep({ status: 'open', ...item.labels }, reply.labels, item.channel),
     replies: [...(item.replies ?? []), reply],
   }
 }
@@ -702,7 +710,8 @@ const saveLocalRoot = ({ kind, text, labels = {}, identity, config, env, rid = n
 const localRoot = ({ kind, text, labels, identity, config, rid }) => {
   const now = new Date().toISOString()
   const channel = kind === 'todo' ? todoChannel : workChannel
-  return { rid, channel, text, labels: definedLabels({ rid, status: 'open', host: config.machine, ...labels }), identity, createdAt: now, updatedAt: now }
+  const stage = channel === workChannel ? (kind === 'item' ? 'planned' : 'started') : undefined
+  return { rid, channel, text, labels: definedLabels({ rid, status: 'open', host: config.machine, stage, ...labels }), identity, createdAt: now, updatedAt: now }
 }
 
 // Outbox
@@ -711,9 +720,9 @@ const localRoot = ({ kind, text, labels, identity, config, rid }) => {
 const profilePattern = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u
 
 /** Returns this machine's board profile for Claude Code writes, `<machine>-claude`, as a valid profile name. */
-const profileOf = (machine) => {
+const profileOf = (machine, harness = 'claude') => {
   const name = machine.replace(/[^A-Za-z0-9-]+/gu, '-').replace(/^[^A-Za-z]+/u, '').slice(0, 25).replace(/-+$/u, '')
-  return `${name || 'devchat'}-claude`
+  return `${name || 'devchat'}-${harness}`
 }
 
 // The fields of the outbox record that carries an intent. `target` is the intent's own rid, `repo`
@@ -727,6 +736,8 @@ const messageContract = 2
 const guideContract = 3
 // The contract a new root's origin needs: its `harness`, and on a todo its `thread` (hub H1).
 const originContract = 4
+const itemContract = 5
+const itemLaneProfile = 'devchat-work'
 // Board refuses a post whose text is longer than this, in UTF-16 code units. An intent's post text
 // is the serialized intent.
 const boardTextLimit = 10_000
@@ -736,6 +747,7 @@ const boardTextLimit = 10_000
 // names its root's rid. A message root never carries `repo`: the client sends no message about a repo.
 const intentShapes = {
   todo: { channel: todoChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: ['thread', 'harness'] },
+  item: { channel: workChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by'], optional: ['repo', 'issue', 'machine', 'harness'] },
   work: { channel: workChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: ['thread', 'issue', 'harness'] },
   note: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re', 'pr'] },
   ask: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re', 'block'] },
@@ -749,13 +761,20 @@ const intentShapes = {
 // A work-lane todo (R3.3): `work: 1`, and no `repo`, `machine`, or `thread`, so nothing of the work
 // repo, its session, or this machine but the profile reaches the board.
 const laneTodoShape = { channel: todoChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'work'], optional: [] }
-const shapeOf = (intent) => (intent.kind === 'todo' && intent.work !== undefined ? laneTodoShape : intentShapes[intent.kind])
+const laneItemShape = { ...laneTodoShape, channel: workChannel }
+const shapeOf = (intent) => {
+  if (intent.work !== undefined) {
+    if (intent.kind === 'todo') return laneTodoShape
+    if (intent.kind === 'item') return laneItemShape
+  }
+  return intentShapes[intent.kind]
+}
 // The kinds only the coordinator sends; the app refuses them from any other profile.
 const coordinatorKinds = new Set(['msg', 'queue', 'ack'])
 // A delivery record's nonce, which `msg verify` prints and `msg ack` returns.
 const noncePattern = /^[0-9a-f]{32}$/u
 const isIntentKind = (kind) => isString(kind) && Object.hasOwn(intentShapes, kind)
-const isRootKind = (kind) => kind === 'todo' || kind === 'work'
+const isRootKind = (kind) => kind === 'todo' || kind === 'work' || kind === 'item'
 const isResolveKind = (kind) => kind === 'done' || kind === 'drop'
 // Whether a root carries a contract 4 field: a `harness`, or a todo's `thread`. A work item's
 // `thread` predates contract 4, so it needs none.
@@ -768,7 +787,7 @@ const canonicalIntent = (intent) => {
   return Object.fromEntries([...required, ...optional].filter((key) => intent[key] !== undefined).map((key) => [key, intent[key]]))
 }
 const requestBodyOf = (intent) => JSON.stringify({ channel: 'inbox', id: intent.rid, text: JSON.stringify(intent) })
-const intentNouns = { todo: 'todo', work: 'goal', note: 'note', ask: 'question', done: 'closing reply', msg: 'message', ack: 'acknowledgement' }
+const intentNouns = { item: 'item', todo: 'todo', work: 'goal', note: 'note', ask: 'question', done: 'closing reply', msg: 'message', ack: 'acknowledgement' }
 
 // The board epoch an intent is queued for: the one in the configured board's snapshot, or null when
 // this machine has no readable snapshot of that board. Sync holds a file whose epoch has changed.
@@ -794,7 +813,9 @@ const intentSize = ({ fields, rid, profile }) => JSON.stringify(canonicalIntent(
  * when the board's has changed since. Returns the rid and the outbox file name, which sorts by
  * queue time.
  */
-const queueIntent = ({ fields, repo, lane = 'repo', config, env, epoch = intendedEpoch({ config, env }), rid = newRid(fields.kind), profile = profileOf(config.machine), contract }) => {
+const queueIntent = ({ fields, repo, lane = 'repo', config, env, epoch = intendedEpoch({ config, env }), rid = newRid(fields.kind), profile = profileOf(config.machine, sessionKeyOf(env).key?.harness), contract }) => {
+  const harness = sessionKeyOf(env).key?.harness
+  const needsMcp = fields.kind === 'item' || (fields.kind !== 'todo' && (harness === 'codex' || harness === 't3'))
   const intent = canonicalIntent({ ...fields, v: 1, rid, by: profile })
   const size = intentSize({ fields, rid, profile })
   if (size > boardTextLimit) {
@@ -802,7 +823,7 @@ const queueIntent = ({ fields, repo, lane = 'repo', config, env, epoch = intende
   }
   const queuedAt = new Date().toISOString()
   const name = nextOutboxName({ env, rid })
-  writeJsonAtomic(join(outboxDir(env), name), { schema: 1, op: 'post', target: rid, profile, repo, lane, board: config.boardUrl, epoch, contract, body: requestBodyOf(intent), queuedAt })
+  writeJsonAtomic(join(outboxDir(env), name), { schema: 1, op: 'post', target: rid, profile, repo, lane, board: config.boardUrl, epoch, contract: needsMcp ? itemContract : contract, body: requestBodyOf(intent), queuedAt })
   return { rid, name }
 }
 
@@ -877,14 +898,15 @@ const intentProblem = ({ entry, body, intent, config }) => {
     [() => ridPattern.test(intent.rid) && !isUiRid(intent.rid) && intent.rid === body.id && intent.rid === entry.target, 'the intent rid does not match the post id'],
     [() => [intent.root, intent.re].every((rid) => rid === undefined || ridPattern.test(rid)), 'a target is not a rid'],
     [() => intent.kind !== 'ack' || (isDeliveryId(intent.delivery) && noncePattern.test(intent.nonce)), 'the ack names no delivery ID and nonce'],
-    [() => intent.harness === undefined || Object.hasOwn(sessionVariables, intent.harness), 'the harness is not one this client names'],
+    [() => intent.harness === undefined || ['claude', 'codex', 't3'].includes(intent.harness), 'the harness is not one this client names'],
     [() => (intent.work === 1) === (entry.lane === 'work'), 'the intent does not match its lane'],
-    [() => intent.by === entry.profile && (!isRootKind(intent.kind) || entry.lane === 'work' || intent.repo === entry.repo), 'the intent does not match its outbox record'],
+    [() => intent.by === entry.profile && (!isRootKind(intent.kind) || entry.lane === 'work' || intent.kind === 'item' || intent.repo === entry.repo), 'the intent does not match its outbox record'],
     // The board refuses a bad profile with a 400, which would stop every flush at this file.
     [() => profilePattern.test(entry.profile) && intent.by !== 'user', 'the profile is not a board profile name'],
     [() => !coordinatorKinds.has(intent.kind) || intent.by === coordinator, 'only the coordinator sends this kind'],
     [() => contractFits({ entry, intent }), 'the contract does not match the write'],
     [() => entry.lane === 'work' || allowlistedRepo({ identity: `github.com/${entry.repo}`, allowlist: config.allowlist }) === entry.repo, 'the source repo is not on the allowlist'],
+    [() => intent.kind !== 'item' || intent.repo === undefined || isAllowlisted({ repo: intent.repo, allowlist: config.allowlist }), 'the filing repo is not on the allowlist'],
     [() => textFits(intent), 'the text is empty or too long'],
     [() => labels.every(isLabelValue), 'a provenance field is not a board label value'],
     [() => intent.pr === undefined || prRepoOf(intent.pr) !== null, 'the pr is not a pull request URL'],
@@ -899,6 +921,8 @@ const intentProblem = ({ entry, body, intent, config }) => {
 // release 3 one; another new todo or work item carries contract 4 when it carries its origin and
 // none otherwise, and a reply never the release 3 or 4 one.
 const contractFits = ({ entry, intent }) => {
+  if (entry.contract === itemContract) return intent.kind !== 'todo'
+  if (intent.kind === 'item') return false
   if (intent.by === coordinator) return entry.contract === messageContract
   if (entry.lane === 'work') return entry.contract === guideContract
   if (isRootKind(intent.kind)) return entry.contract === (carriesOrigin(intent) ? originContract : undefined)
@@ -937,7 +961,7 @@ const isBoardUrl = (value) => isString(value) && checkBoardUrl(value).url === va
 const isOutboxPost = (entry) => {
   const recordFields = [entry?.target, entry?.profile, entry?.repo, entry?.board, entry?.body, entry?.queuedAt]
   return hasExactly({ epoch: null, contract: undefined, ...entry }, outboxFields) && (entry.epoch == null || isString(entry.epoch))
-    && [undefined, messageContract, guideContract, originContract].includes(entry.contract) && entry.schema === 1 && entry.op === 'post'
+    && [undefined, messageContract, guideContract, originContract, itemContract].includes(entry.contract) && entry.schema === 1 && entry.op === 'post'
     && ['repo', 'work'].includes(entry.lane) && recordFields.every(isString)
 }
 
@@ -1396,10 +1420,10 @@ const flush = async ({ client, config, env, epoch, app, out, outcomes }) => {
   for (const name of pendingOutbox(env)) {
     const path = join(outboxDir(env), name)
     const entry = checkedOutboxEntry({ env, dir: outboxDir(env), folder: 'outbox/', name, config, epoch, check: outboxProblem, out, outcomes })
-    if (!entry || keptLaneTodo({ env, name, entry, config, out, outcomes })) continue
+    if (!entry || keepLaneItem({ env, name, entry, config, out, outcomes })) continue
     // An app below the write's contract would refuse it and move past it, so it waits, in order,
     // for a host that takes it.
-    const need = entry.contract === guideContract ? laneWrites : entry.contract === originContract ? originWrites : messageWrites
+    const need = { [guideContract]: laneWrites, [originContract]: originWrites, [itemContract]: itemWrites }[entry.contract] ?? messageWrites
     if (entry.contract !== undefined && contractProblem(app, need)) {
       return { message: `${name} is ${need.noun}, and ${contractProblem(app, need)}: nothing is sent until the host runs ${need.deploy}`, brief: need.brief }
     }
@@ -1414,12 +1438,13 @@ const flush = async ({ client, config, env, epoch, app, out, outcomes }) => {
  * `rejected/`, and its outbox file goes. A crash between the two repeats both. Returns whether it
  * kept the todo.
  */
-const keptLaneTodo = ({ env, name, entry, config, out, outcomes }) => {
+const keepLaneItem = ({ env, name, entry, config, out, outcomes }) => {
   if (entry.lane !== 'work') return false
   const intent = intentOfEntry(entry)
-  const { closed, refused } = laneCheck({ strings: [intent.text, entry.profile], config })
+  const legacyProfile = intent.kind === 'item' ? profileOf(config.machine) : entry.profile
+  const { closed, refused } = laneCheck({ strings: [intent.text, entry.profile, legacyProfile], config })
   if (!closed && !refused) return false
-  saveLocalRoot({ kind: 'todo', text: intent.text, identity: entry.repo, config, env, rid: intent.rid })
+  saveLocalRoot({ kind: intent.kind, text: intent.text, identity: entry.repo, config, env, rid: intent.rid })
   ignoreMissing(() => unlinkSync(join(outboxDir(env), name)))
   outcomes.set(name, { local: 'the work lane refused it' })
   out(`kept ${intent.rid} on this machine: the work lane refused it`, { repo: entry.repo })
@@ -1922,22 +1947,29 @@ const outstandingIntents = ({ config, snapshot, env }) => {
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/** The configured board's items: the snapshot's open and resolved roots, with this machine's outstanding intents folded in. */
-const boardView = ({ config, env }) => {
-  const snapshot = currentSnapshot({ config, env })
+/** A board read with this machine's outstanding intents folded in. */
+const boardView = ({
+  config, env, live = false, snapshot = currentSnapshot({ config, env }),
+  pending = outstandingIntents({ config, snapshot, env }),
+}) => {
   const roots = [...(snapshot?.items ?? []), ...(snapshot?.resolved ?? [])]
   // Each board item carries the epoch it belongs to: the snapshot's, or its outbox entry's, which
   // is null while the epoch was unknown when it was queued.
   const items = new Map(roots.map((item) => [item.rid, { ...item, source: 'board', epoch: snapshot.epoch }]))
-  for (const { intent, entry, queuedAt, source } of outstandingIntents({ config, snapshot, env })) {
+  for (const { intent, entry, queuedAt, source } of pending) {
+    // MCP decides each receipt synchronously. A live read already includes sent writes.
+    if (live && source === 'sent') continue
     if (isRootKind(intent.kind)) {
       if (items.has(intent.rid)) continue
-      const labels = definedLabels({ rid: intent.rid, status: 'open', repo: intent.repo, thread: intent.thread, issue: intent.issue })
+      const stage = intent.kind === 'item' ? 'planned' : intent.kind === 'work' ? 'started' : undefined
+      const labels = definedLabels({ rid: intent.rid, status: 'open', repo: intent.repo, thread: intent.thread, issue: intent.issue, stage })
       items.set(intent.rid, { rid: intent.rid, channel: intent.channel, text: intent.text, labels, createdAt: queuedAt, source, epoch: entry.epoch ?? null })
       continue
     }
     const root = items.get(intent.root)
-    if (root) items.set(root.rid, foldReply(root, { labels: postLabelsOf(intent), text: replyTextOf(intent), createdAt: queuedAt }))
+    if (!root || (live && root.replies?.some(({ labels }) => labels.rid === intent.rid))) continue
+    const { group: _projectedGroup, ...item } = root
+    items.set(item.rid, foldReply(item, { labels: postLabelsOf(intent), text: replyTextOf(intent), createdAt: queuedAt }))
   }
   return [...items.values()]
 }
@@ -2025,8 +2057,8 @@ const findTarget = ({ prefix, channels, openOnly = false, config, env, cwd }) =>
  * item's repo and epoch need no check here: `findTarget` sees only this repo's items of the
  * configured board's current epoch. Nothing about the item prints before this passes.
  */
-const boardWriteTo = ({ target, config, env, cwd, outcome = 'Nothing was saved.' }) => {
-  const decision = routeHere({ config, env, cwd })
+const boardWriteTo = ({ target, config, env, cwd, outcome = 'Nothing was saved.', intentWrite = true }) => {
+  const decision = routeHere({ config, env, cwd, intentWrite })
   if (decision.target !== 'board') throw new UsageError(`${target.rid} is on the board, and this session's writes stay on this machine (${decision.reason}). ${outcome}`)
   return decision
 }
@@ -2055,8 +2087,8 @@ const writeReply = async ({ target, fields, config, env, cwd, out, profile, rid 
 }
 
 // The two lines every board write prints: where it went, then what its own sync did with it.
-const reportQueued = async ({ queued: { rid, name }, repo, config, env, out }) => {
-  out(`${rid}: saved to the board (${repo}) through the outbox`)
+const reportQueued = async ({ queued: { rid, name }, repo, filedUnder = repo, config, env, out }) => {
+  out(`${rid}: saved to the board (${filedUnder}) through the outbox`)
   out(`${rid}: ${await syncAfterWrite({ config, env, name, repo, out })}`)
 }
 
@@ -2068,6 +2100,10 @@ const messageWrites = {
 const guidanceWrites = { contract: guideContract, writes: 'guidance writes', deploy: '@filipgutica/devchat 1.9.0 or later' }
 // What a new root's origin needs (contract 4). Only a root queued under it carries one, so this
 // holds a queued root only when the host went back to an older release since.
+const itemWrites = {
+  contract: itemContract, writes: 'items and these session writes', deploy: '@filipgutica/devchat with contract 5 and MCP enabled', noun: 'a contract 5 write',
+  brief: 'the queued write needs contract 5 and MCP; run devchat sync for details',
+}
 const originWrites = {
   contract: originContract, writes: 'origin fields', deploy: '@filipgutica/devchat 1.17.0 or later', noun: 'a root with its origin',
   brief: 'a root with its origin waits for a host that takes it; run devchat sync for details',
@@ -2092,6 +2128,8 @@ const lastApp = ({ config, env }) => {
  * carries no new field.
  */
 const originOf = ({ kind, config, env }) => {
+  const harness = sessionKeyOf(env).key?.harness
+  if (harness === 'codex' || harness === 't3') return { fields: { harness }, contract: itemContract }
   if (contractProblem(lastApp({ config, env }), originWrites)) return { fields: {}, contract: undefined }
   const thread = kind === 'todo' && env.T3CODE_THREAD_ID ? requireLabel({ value: env.T3CODE_THREAD_ID, name: 'T3CODE_THREAD_ID' }) : undefined
   const fields = { harness: sessionKeyOf(env).key?.harness, ...(thread ? { thread } : {}) }
@@ -2101,7 +2139,9 @@ const originOf = ({ kind, config, env }) => {
 /** Why `app`, the app a sync read, takes none of `need`'s writes (messages by default), or null when it takes them. */
 const contractProblem = (app, need = messageWrites) => {
   if (!app) return 'no devchat app answered beside this board'
-  if (Number.isSafeInteger(app.contract) && app.contract >= need.contract) return null
+  if (Number.isSafeInteger(app.contract) && app.contract >= need.contract) {
+    return need.contract === itemContract && app.mcp !== 1 ? 'the host has no MCP route enabled' : null
+  }
   return `the board's devchat app is ${app.version ?? 'an unknown version'} with intent contract ${app.contract ?? 'unknown'}, and ${need.writes} need contract ${need.contract}`
 }
 
@@ -2157,13 +2197,13 @@ const oneLine = (text, max) => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
-const replyCall = (item) => `devchat work note ${item.rid} --re ${item.labels.turn} "<what you did, or the next question>"`
-const answerCall = (item) => `Answer it: ${replyCall(item)}`
+const replyCall = (item, itemCommand = false) => `devchat ${itemCommand ? 'item comment' : 'work note'} ${item.rid} --re ${item.labels.turn} "<what you did, or the next question>"`
+const answerCall = (item, itemCommand) => `Answer it: ${replyCall(item, itemCommand)}`
 
 const changedNote = 'changed since the last sync: run devchat sync, then answer it'
 
 /** The one line pickup always prints for a pending item: its rid, its goal, and the call, or why it has none yet. */
-const pendingSummary = (item) => `${item.rid}  ${oneLine(item.text, 48)}  ${item.changed ? changedNote : `answer: ${replyCall(item)}`}`
+const pendingSummary = (item, itemCommand = false) => `${item.rid}  ${oneLine(item.text, 48)}  ${item.changed ? changedNote : `answer: ${replyCall(item, itemCommand)}`}`
 
 /** A pending item's unanswered messages, each with the question it answers, cut short. */
 const pendingReplies = (item) => {
@@ -2178,11 +2218,11 @@ const pendingReplies = (item) => {
 // A message the coordinator queued: `turn` names the root, so the user's own message is what waits.
 const queuedMessage = (item) => (item.labels.turn === item.rid && !item.changed ? [`  the user wrote: ${oneLine(item.text, 120)}`] : [])
 
-const pendingLines = (item) => [
-  pendingSummary(item),
+const pendingLines = (item, itemCommand = false) => [
+  pendingSummary(item, itemCommand),
   ...queuedMessage(item),
   ...pendingReplies(item),
-  `  Read them whole: devchat work show ${item.rid}`,
+  `  Read them whole: devchat ${itemCommand ? 'item' : 'work'} show ${item.rid}`,
 ]
 
 // The intents the app refused for the configured board, which sync moved to `rejected/` with
@@ -2300,11 +2340,12 @@ const workStart = async ({ args, env, cwd, out }) => {
   for (const line of startContext({ config, env, identity, exclude: rid })) out(line)
 }
 
-const workNote = async ({ args, env, cwd, out }) => {
-  const usage = 'usage: devchat work note [<rid>] "<text>" [--pr <url>] [--ask|--blocked] [--re <id>]'
+const workNote = async ({ args, env, cwd, out, itemCommand = false }) => {
+  const command = itemCommand ? 'item comment <rid>' : 'work note [<rid>]'
+  const usage = `usage: devchat ${command} "<text>" [--pr <url>] [--ask|--blocked] [--re <id>]`
   const options = { pr: { type: 'string' }, ask: { type: 'boolean' }, blocked: { type: 'boolean' }, re: { type: 'string' } }
   const { values, positionals } = parseCommand({ args, options, usage })
-  if (positionals.length < 1 || positionals.length > 2 || (values.ask && values.blocked)) throw new UsageError(usage)
+  if (positionals.length < (itemCommand ? 2 : 1) || positionals.length > 2 || (values.ask && values.blocked)) throw new UsageError(usage)
   const question = values.ask || values.blocked
   if (question && values.pr !== undefined) throw new UsageError('--pr goes on a plain note, not on a question')
   const [prefix, text] = positionals.length === 2 ? positionals : [undefined, positionals[0]]
@@ -2315,31 +2356,35 @@ const workNote = async ({ args, env, cwd, out }) => {
     block: values.blocked ? 1 : undefined,
   }
   const config = readConfig(env)
-  const target = findTarget({ prefix, channels: workChannels, config, env, cwd })
+  const target = itemCommand ? await findItem({ id: prefix, config, env, cwd, out })
+    : findTarget({ prefix, channels: workChannels, config, env, cwd })
   if (values.pr !== undefined) fields.pr = requirePr({ value: values.pr, repo: repoOfItem(target), board: target.source !== 'local', config })
   await writeReply({ target, fields, config, env, cwd, out })
   // While a reply is pending, a note that does not name `turn` is stored and changes nothing (spec §2).
   if (isPending(target) && fields.re !== target.labels.turn) {
     out(`${target.rid} waits on a reply from the user, so this ${intentNouns[fields.kind]} changes nothing there until you answer it:`)
-    for (const line of pendingLines(target)) out(line)
+    for (const line of pendingLines(target, itemCommand)) out(line)
   }
 }
 
-const workResolve = (kind) => async ({ args, env, cwd, out }) => {
-  const usage = `usage: devchat work ${kind} ${kind === 'done' ? '[<rid>]' : '<rid>'} [--re <id>]`
-  const { values, positionals } = parseCommand({ args, options: { re: { type: 'string' } }, usage })
-  if (positionals.length > 1 || (kind === 'drop' && positionals.length !== 1)) throw new UsageError(usage)
+const workResolve = (kind) => async ({ args, env, cwd, out, itemCommand = false }) => {
+  const usage = itemCommand ? 'usage: devchat item update <rid> --done [--re <id>]' : `usage: devchat work ${kind} ${kind === 'done' ? '[<rid>]' : '<rid>'} [--re <id>]`
+  const { values, positionals } = parseCommand({ args, options: { re: { type: 'string' }, ...(itemCommand ? { done: { type: 'boolean' } } : {}) }, usage })
+  if (positionals.length > 1 || (kind === 'drop' && positionals.length !== 1) || (itemCommand && (positionals.length !== 1 || !values.done))) throw new UsageError(usage)
   const re = values.re === undefined ? undefined : requireRid({ value: values.re, name: '--re' })
   const config = readConfig(env)
   // A worker closes a message it picked up with `work done`; `work drop` names work items only.
-  const target = findTarget({ prefix: positionals[0], channels: kind === 'done' ? workChannels : [workChannel], openOnly: true, config, env, cwd })
+  const target = itemCommand ? await findItem({ id: positionals[0], config, env, cwd, out })
+    : findTarget({ prefix: positionals[0], channels: kind === 'done' ? workChannels : [workChannel], openOnly: true, config, env, cwd })
+  if (itemCommand && !isOpen(target)) throw new UsageError(`${target.rid} is already resolved`)
   if (target.source !== 'local') boardWriteTo({ target, config, env, cwd })
   // While the view shows a pending reply, a resolve without `re` sends nothing: the app would
   // refuse it, and the user's message would wait unseen (spec §4).
   if (isPending(target) && re === undefined) {
-    out(`${target.rid} waits on a reply from the user, so work ${kind} sent nothing:`)
-    for (const line of pendingLines(target)) out(line)
-    if (!target.changed) out(`  Then resolve it: devchat work ${kind} ${target.rid} --re ${target.labels.turn}`)
+    const command = itemCommand ? 'item update' : `work ${kind}`
+    out(`${target.rid} waits on a reply from the user, so ${command} sent nothing:`)
+    for (const line of pendingLines(target, itemCommand)) out(line)
+    if (!target.changed) out(`  Then resolve it: devchat ${command} ${target.rid}${itemCommand ? ' --done' : ''} --re ${target.labels.turn}`)
     return 1
   }
   await writeReply({ target, fields: { kind, text: '', re }, config, env, cwd, out })
@@ -2361,7 +2406,11 @@ const workList = ({ args, env, cwd, out }) => {
 const workShow = ({ args, env, cwd, out }) => {
   if (args.length !== 1) throw new UsageError('usage: devchat work show <rid>')
   const item = findTarget({ prefix: args[0], channels: workChannels, config: readConfig(env), env, cwd })
-  const { status = 'open', repo, issue } = item.labels
+  showConversation({ item, out })
+}
+
+const showConversation = ({ item, out, status = item.labels.status ?? 'open', itemCommand = false }) => {
+  const { repo, issue } = item.labels
   out(`${item.rid}  ${item.source}  ${status}${repo ? `  ${repo}` : ''}${issue ? `  issue ${issue}` : ''}`)
   if (item.text) out(item.text)
   // A changed item's replies are older than its thread: show none, and no call, until a sync.
@@ -2370,7 +2419,7 @@ const workShow = ({ args, env, cwd, out }) => {
     return
   }
   for (const reply of item.replies ?? []) out(`  ${reply.labels.by ?? 'unknown'} (${reply.labels.kind ?? 'reply'}): ${reply.text}`)
-  if (isPending(item)) out(answerCall(item))
+  if (isPending(item)) out(answerCall(item, itemCommand))
 }
 
 const workCommands = { start: workStart, note: workNote, done: workResolve('done'), drop: workResolve('drop'), list: workList, show: workShow }
@@ -2380,40 +2429,183 @@ const work = ({ args: [subcommand, ...args], ...context }) => {
   return workCommands[subcommand]({ args, ...context })
 }
 
-// Todo commands
+// Item commands
 
-// A todo within the text limit can still outgrow the board's once serialized as an intent. On the
-// work lane it then stays here, as any write the lane cannot take does.
-const laneTooLong = ({ fields, rid, config }) => (intentSize({ fields, rid, profile: profileOf(config.machine) }) > boardTextLimit
-  ? 'the work lane refused the text: longer than the board takes'
-  : null)
+const itemRepo = ({ value, config }) => {
+  if (!isGithubRepoName(value)) throw new UsageError('--repo must be <owner>/<repo>')
+  requireLabel({ value, name: '--repo' })
+  if (!isAllowlisted({ repo: value, allowlist: config.allowlist })) throw new UsageError('--repo names an owner off the allowlist. Nothing was saved.')
+  return value
+}
 
-const todoAdd = async ({ args, env, cwd, out }) => {
-  if (args.length !== 1) throw new UsageError('usage: devchat todo add "<text>"')
-  const text = requireText(args[0])
+const itemAdd = async ({ args, env, cwd, out, todoAlias = false }) => {
+  const usage = todoAlias ? 'usage: devchat todo add "<text>"'
+    : 'usage: devchat item add "<title>" [--body-file <path>] [--repo <owner>/<repo> | --inbox] [--issue <ref>]'
+  const options = todoAlias ? {} : { 'body-file': { type: 'string' }, repo: { type: 'string' }, inbox: { type: 'boolean' }, issue: { type: 'string' } }
+  const { values, positionals } = parseCommand({ args, options, usage })
+  if (positionals.length !== 1 || (values.inbox && values.repo !== undefined)) throw new UsageError(usage)
+  const [title] = positionals
+  if (!todoAlias && /[\r\n]/u.test(title)) throw new UsageError('Pass the title on one line and use --body-file for details.')
+  let body
+  if (values['body-file'] !== undefined) {
+    try {
+      body = readFileSync(resolve(cwd, values['body-file']), 'utf8')
+    } catch {
+      throw new UsageError('Could not read --body-file. Nothing was saved.')
+    }
+  }
+  const text = requireText(body ? `${title}\n\n${body}` : title, 'item')
+  if (!title.trim()) throw new UsageError('item title is required')
   const config = readConfig(env)
   const decision = routeHere({ config, env, cwd })
+  const identity = decision.repo ? `github.com/${decision.repo}` : scopeIdentityOf({ cwd, env })
+  const here = allowlistedRepo({ identity, allowlist: config.allowlist })
+  const repo = values.repo === undefined ? (values.inbox ? undefined : here ?? undefined) : itemRepo({ value: values.repo, config })
+  const issue = values.issue === undefined ? undefined : requireIssue({ value: values.issue, board: decision.target === 'board', config })
+  if (repo === undefined && issue !== undefined && issueRepoOf(issue) === '') throw new UsageError('Inbox items need a qualified issue reference. Nothing was saved.')
+  const fields = { kind: 'item', channel: workChannel, text }
   if (decision.target === 'board') {
-    const origin = originOf({ kind: 'todo', config, env })
-    const fields = { kind: 'todo', channel: todoChannel, text, repo: decision.repo, machine: config.machine, ...origin.fields }
-    const queued = queueIntent({ fields, repo: decision.repo, config, env, contract: origin.contract })
-    await reportQueued({ queued, repo: decision.repo, config, env, out })
-    return 0
+    const origin = { machine: config.machine, harness: sessionKeyOf(env).key?.harness }
+    const queued = queueIntent({ fields: { ...fields, ...origin, repo, issue }, repo: decision.repo, config, env })
+    await reportQueued({ queued, repo: decision.repo, filedUnder: repo ?? 'Inbox', config, env, out })
+    return
   }
-  const identity = scopeIdentityOf({ cwd, env })
-  // A work-lane todo (R3.3): only the board's #global shows it, and only the UI resolves it.
-  const fields = { kind: 'todo', channel: todoChannel, text, work: 1 }
-  const rid = newRid('todo')
-  const kept = laneRefusal({ decision, config, env, strings: [text] }) ?? laneTooLong({ fields, rid, config })
+  const rid = newRid('item')
+  const laneFields = { ...fields, work: 1 }
+  // A lane cannot carry a caller's project or issue. An explicit Inbox capture and the alias can use it.
+  const localOnly = values.repo !== undefined || issue !== undefined ? decision.reason
+    : laneRefusal({ decision, config, env, strings: [text, itemLaneProfile] })
+  const kept = localOnly ?? (intentSize({ fields: laneFields, rid, profile: itemLaneProfile }) > boardTextLimit
+    ? 'the work lane refused the text: longer than the board takes' : null)
   if (kept !== null) {
-    out(`${saveLocalRoot({ kind: 'todo', text, identity, config, env, rid })}: saved on this machine only (${kept})`)
-    return 0
+    out(`${saveLocalRoot({ kind: 'item', text, labels: { repo, issue }, identity, config, env, rid })}: saved on this machine only (${kept})`)
+    return
   }
-  const queued = queueIntent({ fields, rid, repo: identity, lane: 'work', contract: guideContract, config, env })
+  const queued = queueIntent({ fields: laneFields, rid, repo: identity, lane: 'work', profile: itemLaneProfile, config, env })
   out(`${queued.rid}: saved to the board (work lane) through the outbox`)
   out(`${queued.rid}: ${await syncAfterWrite({ config, env, name: queued.name, repo: identity, out })}`)
-  return 0
 }
+
+// The offline view uses the host's stage when available and recognizes pre-contract-5 work roots.
+const itemGroup = ({ group, labels }) => {
+  if (group !== undefined) return group
+  if (isResolved(labels)) return 'done'
+  if (labels.status === 'blocked' && labels.ask === 'open') return 'blocked'
+  const started = labels.stage === 'started' || (labels.stage === undefined && labels.item === undefined
+    && (labels.project !== undefined || (labels.by !== undefined && labels.by !== 'user')))
+  return started ? 'in-progress' : 'planned'
+}
+
+const itemRead = async ({ name, args, config, env, out, fallback }) => {
+  const snapshot = currentSnapshot({ config, env })
+  const client = boardClient({ boardUrl: config.boardUrl })
+  try {
+    const app = await readAppInfo(client)
+    const problem = contractProblem(app, itemWrites)
+    if (problem) throw new SyncStop(problem)
+    return await client.tool(name, args)
+  } catch (error) {
+    if (!(error instanceof SyncStop)) throw error
+    const when = snapshot ? ` from ${snapshot.pulledAt}` : ' (no board snapshot yet)'
+    out(`${fallback ?? `Using this machine's view${when}`}: ${error.message}`)
+    return null
+  }
+}
+
+// Explicit item commands can name the work's repo from another allowlisted checkout. The legacy
+// work and todo commands continue to scope lookups to the current checkout.
+const itemContext = ({ config, env, cwd }) => {
+  const identity = scopeIdentityOf({ cwd, env })
+  const repo = allowlistedRepo({ identity, allowlist: config.allowlist })
+  const board = config.mode !== 'off' && (identity === '' || Boolean(repo))
+  const local = readLocalItems(env).filter((item) => item.channel === workChannel && sameRepo(item.identity, identity))
+    .map((item) => ({ ...item, source: 'local' }))
+  return { repo: repo ?? undefined, board, local }
+}
+
+const itemView = ({ config, env, epoch, posts, pending }) => {
+  const live = posts !== undefined
+  const snapshot = live
+    ? { epoch, items: posts.map((post) => ({ ...post, rid: post.labels.rid, channel: workChannel })) }
+    : currentSnapshot({ config, env })
+  return boardView({ config, env, live, snapshot, pending }).filter((item) => item.channel === workChannel
+    && ((live && item.source === 'board') || inCurrentEpoch({ item, epoch: snapshot?.epoch ?? null })))
+}
+
+// A lost response can leave an applied reply queued. Read the history only for roots affected
+// by a queued reply, and fold from one copy of the outbox so every overlay has that check.
+const readItemList = async ({ repo, config, env, out }) => {
+  const answer = await itemRead({ name: 'item_list', args: { repo }, config, env, out })
+  if (!answer) return itemView({ config, env })
+  const { epoch } = answer
+  const pending = outstandingIntents({ config, env, snapshot: { epoch } })
+  const targets = new Set(pending.filter(({ intent, source }) => source === 'queued' && intent.root !== undefined).map(({ intent }) => intent.root))
+  const missingHistory = new Set()
+  const posts = await Promise.all(answer.items.map(async (post) => {
+    const { rid } = post.labels
+    if (!targets.has(rid)) return post
+    const detail = await itemRead({ name: 'item_show', args: { rid }, config, env, out, fallback: `Using the item list for ${rid}` })
+    if (detail && detail.epoch === epoch) return detail.item
+    missingHistory.add(rid)
+    return post
+  }))
+  return itemView({ config, env, epoch, posts: posts.filter(Boolean), pending: pending.filter(({ intent }) => !missingHistory.has(intent.root)) })
+}
+
+const itemList = async ({ args, env, cwd, out }) => {
+  const usage = 'usage: devchat item list [--repo <owner>/<repo> | --inbox | --all] [--status planned|in-progress|blocked|done]'
+  const options = { repo: { type: 'string' }, inbox: { type: 'boolean' }, all: { type: 'boolean' }, status: { type: 'string' } }
+  const { values, positionals } = parseCommand({ args, options, usage })
+  if (positionals.length || [values.repo !== undefined, values.inbox, values.all].filter(Boolean).length > 1) throw new UsageError(usage)
+  if (values.status !== undefined && !['planned', 'in-progress', 'blocked', 'done'].includes(values.status)) throw new UsageError(usage)
+  const config = readConfig(env)
+  const context = itemContext({ config, env, cwd })
+  const repo = values.repo !== undefined ? itemRepo({ value: values.repo, config })
+    : values.inbox ? null : values.all ? undefined : context.repo
+  const matchesRepo = ({ labels }) => repo === undefined || (labels.repo?.toLowerCase() ?? null) === (repo?.toLowerCase() ?? null)
+  const local = values.inbox || values.repo !== undefined ? context.local.filter(matchesRepo) : context.local
+  const boardItems = context.board ? (await readItemList({ repo, config, env, out })).filter(matchesRepo) : []
+  const items = [...boardItems, ...local].filter((entry) => values.status === undefined || itemGroup(entry) === values.status)
+  if (items.length === 0) out('No items.')
+  for (const entry of items) {
+    const title = entry.text.split(/\r?\n/u).find((line) => line.trim()) ?? 'Untitled'
+    out(`${entry.rid}  ${itemGroup(entry)}  ${entry.labels.repo ?? 'Inbox'}  ${entry.source}  ${title}`)
+  }
+}
+
+const findItem = async ({ id, config, env, cwd, out }) => {
+  requireRid({ value: id, name: 'item id' })
+  const context = itemContext({ config, env, cwd })
+  const local = context.local.find(({ rid }) => rid === id)
+  if (local) return local
+  if (context.board) {
+    const answer = await itemRead({ name: 'item_show', args: { rid: id }, config, env, out })
+    const posts = answer ? (answer.item ? [answer.item] : []) : undefined
+    const item = itemView({ config, env, epoch: answer?.epoch, posts }).find(({ rid }) => rid === id)
+    if (item) return item
+  }
+  throw new UsageError('no item has that id in this view: find it with devchat item list')
+}
+
+const itemShow = async ({ args, env, cwd, out }) => {
+  if (args.length !== 1) throw new UsageError('usage: devchat item show <rid>')
+  const item = await findItem({ id: args[0], config: readConfig(env), env, cwd, out })
+  showConversation({ item, out, status: itemGroup(item), itemCommand: true })
+}
+
+const itemCommands = {
+  add: itemAdd, list: itemList, show: itemShow,
+  comment: (context) => workNote({ ...context, itemCommand: true }),
+  update: (context) => workResolve('done')({ ...context, itemCommand: true }),
+}
+
+const item = ({ args: [subcommand, ...args], ...context }) => {
+  if (!Object.hasOwn(itemCommands, subcommand ?? '')) throw new UsageError('usage: devchat item <add|list|show|comment|update> ...')
+  return itemCommands[subcommand]({ args, ...context })
+}
+
+// Older todo records are still readable and resolvable during the transition.
+const todoAdd = (context) => itemAdd({ ...context, todoAlias: true })
 
 const todoList = ({ args, env, cwd, out }) => {
   if (args.length > 0) throw new UsageError('usage: devchat todo list')
@@ -2806,8 +2998,9 @@ const pluginPathCheck = (env) => {
 
 const sessionStatus = ({ key, env }) => {
   const record = readSessionRecord({ key, env })
-  if (!record) return 'no record (writes stay on this machine)'
-  return record.conflicting ? 'conflicting (writes stay on this machine)' : 'recorded'
+  const consequence = key.harness === 'claude' ? ' (writes stay on this machine)' : ''
+  if (!record) return `no record${consequence}`
+  return record.conflicting ? `conflicting${consequence}` : 'recorded'
 }
 
 const localChecks = ({ config, env, cwd }) => {
@@ -3308,10 +3501,11 @@ const saveLocalImport = ({ plan, config, env }) => writeExclusive(
 )
 
 const saveImported = async ({ plans, config, env, out }) => {
+  const profile = profileOf(config.machine)
   const queued = []
   let saved = 0
   for (const plan of plans) {
-    if (plan.board) queued.push({ rid: plan.rid, name: queueIntent({ fields: plan.fields, repo: plan.board, rid: plan.rid, config, env }).name })
+    if (plan.board) queued.push({ rid: plan.rid, name: queueIntent({ fields: plan.fields, repo: plan.board, rid: plan.rid, profile, config, env }).name })
     else if (saveLocalImport({ plan, config, env })) saved += 1
     else out(`${plan.rid}: already imported, kept as it is`)
   }
@@ -3341,6 +3535,7 @@ const syncBeforeImport = async ({ config, env }) => {
   const result = await runSync({ config, env })
   if (result.locked) throw new UsageError('another devchat sync holds the outbox lock: run import again when it ends. Nothing was imported.')
   if (result.stopped) throw new UsageError(`import syncs first, and that sync stopped: ${result.stopped}. Nothing was imported.`)
+  if (lastApp({ config, env })?.contract >= itemContract) throw new UsageError('legacy todo import requires a host below contract 5. Nothing was imported.')
 }
 
 /**
@@ -3723,7 +3918,7 @@ const guideCapture = async ({ args, env, cwd, out }) => {
   // The router decides, as for every write: a capture with unknown provenance, or from a session
   // that started outside an allowlisted repo, stays on this machine. So does one for a repo Board
   // cannot name as a channel.
-  const decision = routeHere({ config, env, cwd })
+  const decision = routeHere({ config, env, cwd, intentWrite: false })
   const channel = decision.target !== 'board' ? null : capture.project ? guideChannelFor(decision.repo) : globalChannel
   if (channel) return captureOnBoard({ config, env, out, channel, repo: decision.repo, ctx: decision.repo.toLowerCase(), capture })
   const reason = keptCaptureReason({ decision, capture, config, env })
@@ -3808,7 +4003,7 @@ const hookLocalGuidance = (env) => {
 // (R3.3), so the marks release 4 sends route by the lane; else null.
 const trustedSessionRepo = ({ config, env, key }) => {
   const record = key ? readSessionRecord({ key, env }) : null
-  const decision = route({ mode: 'readwrite', sessionKey: key, record, cwdIdentity: record?.repo, allowlist: config.allowlist })
+  const decision = route({ mode: 'readwrite', sessionKey: key, record, cwdIdentity: record?.repo, allowlist: config.allowlist, intentWrite: false })
   if (decision.target === 'board') return decision.repo.toLowerCase()
   // A lane write needs mode readwrite, so only then is a work session's exposure the lane's.
   const laneOpen = config.mode === 'readwrite' && openLanes({ lanes: config.lanes, path: termsPathFor(config.path) }).closed === undefined
@@ -3895,7 +4090,7 @@ const guideLabelCommand = (transition) => async ({ args, env, cwd, out }) => {
   const onBoard = copies.filter(({ record }) => !record.local)
   if (onBoard.length === 0) return
   const outcome = here.length > 0 ? 'Only this machine\'s copy changed.' : 'Nothing was saved.'
-  boardWriteTo({ target: { rid }, config, env, cwd, outcome })
+  boardWriteTo({ target: { rid }, config, env, cwd, outcome, intentWrite: false })
   requireContract({ config, env, need: guidanceWrites, outcome })
   const names = onBoard.map(({ record, change }) => queueGuideWrite({ config, env, write: { op: 'label', channel: record.channel, rid, transition: step, change } }).name)
   out(`${rid}: ${step} queued through the outbox`)
@@ -4764,13 +4959,13 @@ const migrate = ({ args: [subcommand, ...args], ...context }) => {
   return migrateCommands[subcommand]({ args, ...context })
 }
 
-const commands = { work, todo, msg, guide, guard, doctor, sync, setup, admin, migrate }
+const commands = { item, work, todo, msg, guide, guard, doctor, sync, setup, admin, migrate }
 
 /** Runs one CLI invocation and returns its exit code. */
 const main = async ({ argv, env = process.env, cwd = process.cwd(), out = (line) => process.stdout.write(`${line}\n`), stdin = () => readFileSync(0, 'utf8'), ask = readLine }) => {
   const [command, ...args] = argv
   try {
-    if (!Object.hasOwn(commands, command ?? '')) throw new UsageError('usage: devchat <work|todo|msg|guide|sync|doctor|setup|guard|admin|migrate> ...')
+    if (!Object.hasOwn(commands, command ?? '')) throw new UsageError('usage: devchat <item|work|todo|msg|guide|sync|doctor|setup|guard|admin|migrate> ...')
     return (await commands[command]({ args, env, cwd, out, stdin, ask })) ?? 0
   } catch (error) {
     if (!(error instanceof UsageError)) throw error

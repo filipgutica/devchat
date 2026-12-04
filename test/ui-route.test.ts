@@ -1,3 +1,4 @@
+import { seedLegacyTodo } from '../src/testing/legacy-todo.ts'
 import assert from 'node:assert/strict'
 import { createECDH, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -266,10 +267,10 @@ test('A UI post carries by=user and the browser\'s UI rid; no request field sets
   assert.equal(root.status, 201)
   const { rid, state } = root.json()
   assert.match(rid, /^ui-[0-9a-f-]{36}$/)
-  assert.deepEqual(state, { status: 'open' })
+  assert.deepEqual(state, { status: 'open', stage: 'planned' })
   const stored = await host.posted(rid)
   assert.equal(stored.channel, 'work')
-  assert.deepEqual(stored.labels, { rid, by: 'user', repo: 'Example/project', status: 'open' })
+  assert.deepEqual(stored.labels, { rid, by: 'user', repo: 'Example/project', status: 'open', stage: 'planned' })
 
   const todo = (await host.write({ kind: 'todo', text: 'Review the handoff.' })).json()
   assert.equal((await host.posted(todo.rid)).channel, 'todos')
@@ -297,8 +298,8 @@ test('A UI reply sets ask=answered and turn; Resolve sets status=done, and a lat
   const answer = await host.write({ kind: 'answer', root: 'work-1', re: 'ask-1', text: '8443.' })
   assert.equal(answer.status, 201)
   const answerRid = answer.json().rid
-  const answered = { rid: 'work-1', by: 'laptop-claude', repo: 'example/project', status: 'blocked', ask: 'answered', turn: answerRid }
-  assert.deepEqual(answer.json().state, { status: 'blocked', ask: 'answered', turn: answerRid })
+  const answered = { rid: 'work-1', by: 'laptop-claude', repo: 'example/project', status: 'blocked', stage: 'started', ask: 'answered', turn: answerRid }
+  assert.deepEqual(answer.json().state, { status: 'blocked', stage: 'started', ask: 'answered', turn: answerRid })
   assert.deepEqual((await host.posted('work-1')).labels, answered)
   assert.deepEqual((await host.posted(answerRid)).labels, { rid: answerRid, by: 'user', kind: 'answer', re: 'ask-1' })
   // Answering a blocking question moves the item from the first Needs you list to the second.
@@ -310,10 +311,10 @@ test('A UI reply sets ask=answered and turn; Resolve sets status=done, and a lat
   const resolved = await host.posted(done.json().rid)
   assert.equal(resolved.text, 'Resolved.')
   assert.deepEqual(resolved.labels, { rid: done.json().rid, by: 'user', kind: 'done' })
-  assert.deepEqual((await host.posted('work-1')).labels, { rid: 'work-1', by: 'laptop-claude', repo: 'example/project', status: 'done' })
+  assert.deepEqual((await host.posted('work-1')).labels, { rid: 'work-1', by: 'laptop-claude', repo: 'example/project', status: 'done', stage: 'started' })
 
   const reopen = await host.write({ kind: 'answer', root: 'work-1', text: 'One more thing.' })
-  assert.deepEqual(reopen.json().state, { status: 'open', ask: 'answered', turn: reopen.json().rid })
+  assert.deepEqual(reopen.json().state, { status: 'open', stage: 'started', ask: 'answered', turn: reopen.json().rid })
   assert.deepEqual((await host.posted(reopen.json().rid)).labels, { rid: reopen.json().rid, by: 'user', kind: 'answer' })
 
   // A todo resolves from the UI; answers go to work items only, and never to a reply.
@@ -329,7 +330,7 @@ test('The read endpoints give Needs you, channels, open or resolved threads, and
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Asks.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'ask-1', root: 'work-1', kind: 'ask', text: 'Which port?' })
   await host.submit({ ...agent, rid: 'work-2', kind: 'work', channel: 'work', text: 'Answered.', repo: 'example/two' })
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Global todo.' })
+  await seedLegacyTodo({ board: host.owner, todo: { ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Global todo.' } })
   await host.writer.pass()
   await host.write({ kind: 'answer', root: 'work-2', text: 'Go ahead.' })
   const done = (await host.write({ kind: 'todo', text: 'Resolved todo.', repo: 'example/one' })).json().rid
@@ -452,7 +453,7 @@ test('A retried UI write replays: the same rid and body answer 200 with one post
   const crashed = uiRid()
   await host.owner.post('work', { id: `app:${crashed}`, text: 'A goal.', labels: { rid: crashed, by: 'user', digest: sha256('A goal.') } })
   const repaired = await host.write({ rid: crashed, kind: 'work', text: 'A goal.' })
-  assert.deepEqual([repaired.status, repaired.json().state], [200, { status: 'open' }])
+  assert.deepEqual([repaired.status, repaired.json().state], [200, { status: 'open', stage: 'planned' }])
   assert.equal((await host.posted(crashed)).labels.status, 'open')
 
   // A post without `digest` was not written as this body, so it never matches (devchat#6).
@@ -632,7 +633,7 @@ test('Search finds open and resolved threads in todos, work, and msg by their ro
   const host = await startHost(t)
   await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the parrot exporter.', repo: 'example/one' })
   await host.submit({ ...agent, rid: 'note-1', root: 'work-1', kind: 'note', text: 'The walrus step is slow.' })
-  await host.submit({ ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Feed the parrot.' })
+  await seedLegacyTodo({ board: host.owner, todo: { ...agent, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Feed the parrot.' } })
   await host.writer.pass()
   await host.write({ kind: 'done', root: 'todo-1' })
   // Words that sit only in an intent's JSON in inbox, or in another channel, never come back.
@@ -1678,7 +1679,7 @@ test('A launch write posts the user\'s work root with machine, env, repo, harnes
   const written = await host.write(body)
   assert.equal(written.status, 201)
   assert.deepEqual((await host.posted(body.rid)).labels, {
-    rid: body.rid, by: 'user', repo: 'Example/project', machine: 'laptop', env: 'env-1', harness: 'codex', mv: '1', project: 'p-1', model: 'codex/gpt-6.2-sol', status: 'open',
+    rid: body.rid, by: 'user', repo: 'Example/project', machine: 'laptop', env: 'env-1', harness: 'codex', mv: '1', project: 'p-1', model: 'codex/gpt-6.2-sol', status: 'open', stage: 'started',
   })
   assert.equal((await host.posted(body.rid)).channel, 'work')
   // The bridge started its thread: a retry of the same body still replays, with no T3 read.

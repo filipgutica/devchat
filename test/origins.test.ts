@@ -1,3 +1,4 @@
+import { seedLegacyTodo } from '../src/testing/legacy-todo.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -17,7 +18,7 @@ async function startHost(t: TestContext, machines: Record<string, string> = {}) 
   t.after(close)
   const dir = await mkdtemp(join(tmpdir(), 'devchat-origins-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const map = { laptop: 'env-laptop', ...machines }
+  const map: Record<string, string> = { laptop: 'env-laptop', ...machines }
   await handle.post(boardMarker.channel, { id: boardMarker.id, text: 'devchat board marker', labels: { epoch: '1' } })
   const writer = createStateWriter({ settings: { allowlist: ['example'], machines: map }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
   const fake = createT3Fake()
@@ -25,8 +26,11 @@ async function startHost(t: TestContext, machines: Record<string, string> = {}) 
   const submit = async (...intents: OriginIntent[]) => {
     for (const intent of intents) {
       assert.ok(intent.machine && Object.hasOwn(map, intent.machine))
-      const decision = await writer.post({ intent, machine: intent.machine })
-      assert.ok('applied' in decision)
+      if (intent.kind === 'todo') await seedLegacyTodo({ board: handle, todo: intent, env: map[intent.machine]!, verified: true })
+      else {
+        const decision = await writer.post({ intent, machine: intent.machine })
+        assert.ok('applied' in decision)
+      }
     }
   }
   // Seed earlier roots that recorded a thread before its machine appeared in the map.

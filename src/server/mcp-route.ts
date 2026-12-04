@@ -1,12 +1,15 @@
+import type { Board, MessageView } from '@vercel/board'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { machineKey, type Settings } from '../host/settings.ts'
-import { intentSchema, rid } from '../shared/layout.ts'
+import { boardMarker, channels, groupOf, intentSchema, itemGroups, rid } from '../shared/layout.ts'
+import { isGithubRepo } from '../shared/github.ts'
+import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { T3State } from './t3-port.ts'
 import { header, json, readBody, tailnetGate } from './ui-route.ts'
 import type { Whois } from './whois.ts'
-import type { PostDecision, StateWriter } from './writer.ts'
+import { allThreads, findOwn, readWholeThread, type PostDecision, type StateWriter } from './writer.ts'
 
 export type McpRouteOptions = {
   settings: Pick<Settings, 'login' | 'host' | 'httpsPort' | 'machines' | 'mcp'>
@@ -15,6 +18,7 @@ export type McpRouteOptions = {
   /** This host's OS host name, `os.hostname()`: the machine name for a request from the host's own node. */
   hostname: string
   writer: Pick<StateWriter, 'post'>
+  openBoard: () => Board
   /** The app's version, `initialize` names it. */
   version: string
   /** The board contract `/devchat.json` reports. */
@@ -47,6 +51,9 @@ type RpcId = string | number | null
 
 const toolCall = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).optional() })
 
+const listArgs = z.strictObject({ repo: z.string().refine(isGithubRepo).nullable().optional(), status: z.enum(itemGroups).optional() })
+const showArgs = z.strictObject({ rid })
+
 const tools = [
   {
     name: 'whoami',
@@ -55,8 +62,21 @@ const tools = [
   },
   {
     name: 'post',
-    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat answers {rid, applied: true, inbox} on success and {rid, refused: <reason>} on refusal. A refused write includes inbox when a receipt holds the intent. For a new todo or work root with provenance, devchat sets its machine to the verified one.',
+    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat answers {rid, applied: true, inbox} on success and {rid, refused: <reason>} on refusal. A refused write includes inbox when a receipt holds the intent. For a root with provenance, devchat sets its machine to the verified one.',
     inputSchema: { type: 'object', required: ['v', 'rid', 'kind', 'by'] },
+  },
+  {
+    name: 'item_list',
+    description: 'List work items. Omit repo for all projects, or pass null for Inbox.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { repo: { type: ['string', 'null'] }, status: { enum: itemGroups } },
+    },
+  },
+  {
+    name: 'item_show',
+    description: 'Read one work item by its exact rid, with its replies in log order.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['rid'], properties: { rid: { type: 'string' } } },
   },
 ]
 
@@ -66,10 +86,31 @@ const rpcError = (response: ServerResponse, status: number, id: RpcId, code: num
 /** A tool's answer: JSON text, and the same object as structured content. */
 const toolResult = (answer: object, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(answer) }], structuredContent: answer, ...(isError ? { isError } : {}) })
 
+const itemPost = ({ text, labels, createdAt }: MessageView) => ({ text, labels, createdAt })
+
+async function listItems(port: BoardPort, { repo, status }: z.infer<typeof listArgs>) {
+  const threads = await allThreads(port, { channel: channels.work })
+  const items = threads.flatMap(({ message }) => {
+    const { labels } = message
+    if (!labels.rid || (repo !== undefined && labels.repo?.toLowerCase() !== repo?.toLowerCase())) return []
+    const group = groupOf(labels)
+    return status !== undefined && status !== group ? [] : [{ ...itemPost(message), group }]
+  })
+  return { items }
+}
+
+async function showItem(port: BoardPort, { rid }: z.infer<typeof showArgs>) {
+  const post = await findOwn(port, `app:${rid}`)
+  if (!post || post.deleted || post.re !== null || post.channel !== channels.work) return { item: null }
+  const { root, replies } = await readWholeThread(port, post.id)
+  if (root.deleted) return { item: null }
+  return { item: { ...itemPost(root), group: groupOf(root.labels), replies: replies.filter(({ deleted }) => !deleted).map(itemPost) } }
+}
+
 /**
  * devchat's MCP server (hub plan §1.2) at `POST /mcp`: Streamable HTTP, stateless, JSON answers
  * only, no event stream and no session. It answers `initialize`, `ping`, `tools/list`, and
- * `tools/call` for `whoami` and `post`; a notification gets 202 with no body.
+ * `tools/call` for `whoami`, `post`, `item_list`, and `item_show`; a notification gets 202 with no body.
  *
  * Each request passes the UI route's `tailnetGate` (exact `Host`, the configured login), then the
  * machine check: the peer is the last `X-Forwarded-For` entry. `tailscale serve` sets the header to
@@ -84,7 +125,7 @@ const toolResult = (answer: object, isError = false) => ({ content: [{ type: 'te
  * fields are its claims. Direct Board intents can still apply, with no verified thread binding.
  * On loopback the host trusts local processes, as the UI route does.
  */
-export function createMcpRoute({ settings, whois, hostname, writer, version, contract, t3State, onWrite }: McpRouteOptions) {
+export function createMcpRoute({ settings, whois, hostname, writer, openBoard, version, contract, t3State, onWrite }: McpRouteOptions) {
   const gate = tailnetGate({ settings })
 
   /** The machine of the host's map the request comes from, or the step that refused it. */
@@ -127,6 +168,19 @@ export function createMcpRoute({ settings, whois, hostname, writer, version, con
     if (name === 'whoami') {
       if (Object.keys(args).length > 0) return rpcError(response, 200, id, -32602, 'whoami takes no arguments')
       return rpcResult(response, id, toolResult({ machine, env: settings.machines[machine], login: settings.login, contract, t3: t3State() }))
+    }
+    if (name === 'item_list' || name === 'item_show') {
+      const query = name === 'item_list' ? listArgs.safeParse(args) : showArgs.safeParse(args)
+      if (!query.success) return rpcError(response, 200, id, -32602, 'Invalid item arguments')
+      try {
+        const port = createBoardPort(openBoard())
+        const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
+        const result = 'rid' in query.data ? await showItem(port, query.data) : await listItems(port, query.data)
+        return rpcResult(response, id, toolResult({ epoch, ...result }))
+      } catch (error) {
+        console.error('devchat: MCP item read failed:', error instanceof Error ? error.message : error)
+        return rpcResult(response, id, toolResult({ error: 'devchat could not read its board' }, true))
+      }
     }
     if (name !== 'post') return rpcError(response, 200, id, -32602, 'Unknown tool')
     let decision

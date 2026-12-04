@@ -224,7 +224,7 @@ for (const [label, size, entry] of [
 
 test('Opened from a channel whose repo no online machine lists, Send work says so and leaves the machine to the user', async ({ page, host }) => {
   await host.seed()
-  await host.submit({ v: 1, by: 'laptop-claude', rid: 'todo-x', kind: 'todo', channel: 'todos', text: 'A todo in a repo no T3 lists.', repo: 'example/elsewhere' })
+  await host.seedLegacyTodo({ v: 1, by: 'laptop-claude', rid: 'todo-x', kind: 'todo', channel: 'todos', text: 'A todo in a repo no T3 lists.', repo: 'example/elsewhere' })
   await host.pass()
   await page.setViewportSize({ width: 1280, height: 800 })
   await open(page, host, '#/repo/example/elsewhere')

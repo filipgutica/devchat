@@ -19,7 +19,7 @@ export type AppInfo = {
   board: { reachable: boolean }
   epoch?: number
   /**
-   * The board contract the app accepts: 2 from release 2, 3 from release 3, 4 from the hub's origin
+   * The board contract the app accepts: 5 for items, 2 from release 2, 3 from release 3, 4 from the hub's origin
    * fields. A client queues a release 2 write only under 2 or more, a work-lane todo or a write in
    * `guide/*` only under 3, and a root's `harness`, or a todo's `thread`, only under 4.
    */
@@ -40,12 +40,13 @@ export type AppInfo = {
 } & Partial<WriterStats>
 
 /**
+ * Contract 5 adds item roots and requires MCP for new client writes using it.
  * Contract 4: release 3's, plus a root's origin, `harness` on a todo or work root and `thread` on a
  * todo. Release 3's is release 2's messages, queue, ack, and reactions, plus work-lane todos and
  * the guidance contract (`fixtures/guide.json`). `push` follows the host's `push.enabled`, and `t3`
  * the bridge's connection; each reads off without one.
  */
-const release = { contract: 4 } as const satisfies Pick<AppInfo, 'contract'>
+const release = { contract: 5 } as const satisfies Pick<AppInfo, 'contract'>
 
 /**
  * The board client caches its owner token until it expires and never reads the file again, while
@@ -171,7 +172,7 @@ type AppOptions = {
    * Serves devchat's MCP server at `/mcp` (hub plan §1.2), and `/devchat.json` then says `mcp: 1`,
    * unless its settings turn it off or name no machine (`servesMcp`).
    */
-  mcp?: Omit<McpRouteOptions, 'version' | 'contract' | 't3State'>
+  mcp?: Omit<McpRouteOptions, 'version' | 'contract' | 't3State' | 'openBoard'>
 }
 
 /**
@@ -181,7 +182,7 @@ type AppOptions = {
 export function createApp({ version, openBoard = () => board(), writerStats, t3, push, ui, shell, mcp }: AppOptions) {
   const uiRoute = ui && createUiRoute({ ...ui, openBoard, ...(push ? { push } : {}) })
   const t3State = () => t3?.status().state ?? 'off'
-  const mcpRoute = mcp && servesMcp(mcp.settings) && createMcpRoute({ ...mcp, version, contract: release.contract, t3State })
+  const mcpRoute = mcp && servesMcp(mcp.settings) && createMcpRoute({ ...mcp, openBoard, version, contract: release.contract, t3State })
   const shellFiles: Shell = shell === undefined ? { root: '', files: new Map() } : listShell(shell)
   return createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://app.invalid')

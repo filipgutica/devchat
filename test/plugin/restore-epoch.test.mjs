@@ -31,8 +31,8 @@ const clientCli = fileURLToPath(new URL('../../plugin/skills/devchat/scripts/dev
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'))
 const firstLaunch = 'ui-00000000-0000-4000-8000-000000000001'
 const laterLaunch = 'ui-00000000-0000-4000-8000-000000000002'
-const todo = (rid) => ({
-  v: 1, rid, kind: 'todo', channel: 'todos', text: 'Check restored records.', by: 'laptop-codex',
+const item = (rid) => ({
+  v: 1, rid, kind: 'item', channel: 'work', text: 'Check restored records.', by: 'laptop-codex',
   repo: 'example/project', machine: 'laptop',
 })
 
@@ -100,11 +100,11 @@ test('Offline backup and restore under a new epoch, with the T3 fake', async (t)
   assert.ok((await readJson(stateFile)).attempts[firstLaunch], 'a resend attempt is saved in the backup')
 
   const owner = openBoard()
-  const pendingLegacy = await owner.post('inbox', { id: 'legacy-held', text: JSON.stringify(todo('legacy-held')) })
-  const pendingMcp = todo('mcp-held')
+  const pendingLegacy = await owner.post('inbox', { id: 'legacy-held', text: JSON.stringify(item('legacy-held')) })
+  const pendingMcp = item('mcp-held')
   await owner.post('inbox', { id: 'mcp:mcp-held', ...withDigest({ text: JSON.stringify(intentSchema.parse(pendingMcp)), labels: {} }) })
   const scheduled = await server.tailnet.request('/schedules', {
-    method: 'POST', body: { channel: 'inbox', text: JSON.stringify(todo('held-schedule')), in: '1h' },
+    method: 'POST', body: { channel: 'inbox', text: JSON.stringify(item('held-schedule')), in: '1h' },
   })
   assert.equal(scheduled.status, 201, scheduled.body)
   const exportRecords = async (date) => readJson((await exportBoard(openBoard(), exports, date)).file)
@@ -118,7 +118,7 @@ test('Offline backup and restore under a new epoch, with the T3 fake', async (t)
     ])
   } })
   await launch(laterLaunch)
-  await writerFor().post({ intent: todo('post-backup-write'), machine: 'laptop' })
+  await writerFor().post({ intent: item('post-backup-write'), machine: 'laptop' })
   now = afterSummary
   await bridgeFor().run()
   assert.equal(fake.accepted.launch, 2, 'the saved resend found the original thread, and one later request started')
@@ -245,7 +245,7 @@ test('Offline backup and restore under a new epoch, with the T3 fake', async (t)
       const sync = () => run(process.execPath, [clientCli, 'sync'], { env })
       const entry = (rid, epoch) => ({
         schema: 1, op: 'post', target: rid, profile: 'laptop-codex', repo: 'example/project', lane: 'repo',
-        board: proxy.url, epoch, body: JSON.stringify({ channel: 'inbox', id: rid, text: JSON.stringify(todo(rid)) }),
+        board: proxy.url, epoch, contract: 5, body: JSON.stringify({ channel: 'inbox', id: rid, text: JSON.stringify(item(rid)) }),
         queuedAt: beforeSummary.toISOString(),
       })
       const snapshot = join(state, 'snapshot.json')
@@ -313,7 +313,7 @@ test('A canceled inbox schedule that was already sending cannot apply after the 
     posted.resolve()
   }] })
   const marker = await owner.post('sys', { id: 'board', text: 'devchat board marker', labels: { epoch: '1' } })
-  const schedule = await owner.schedule('inbox', { text: JSON.stringify(todo('in-flight')), at: new Date().toISOString() })
+  const schedule = await owner.schedule('inbox', { text: JSON.stringify(item('in-flight')), at: new Date().toISOString() })
   await sending.promise
   await cancelInboxSchedules(createBoardPort(owner))
   const { cursor } = await owner.channel('inbox').messages({ limit: 1 })

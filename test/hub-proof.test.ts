@@ -123,7 +123,7 @@ test('After a demo run, every row reads the app, the board, and T3 as the live p
   })
   const by = (n: number) => rows.filter((row) => row.n === n).map(({ machine, result, actual }) => ({ machine, result, actual }))
   // The dev host serves no MCP (`mcp` absent) and reports version `dev`: both are the live host's to pass.
-  assert.deepEqual(by(1), [{ machine: 'studio', result: 'fail', actual: 'contract 4, t3.state connected, mcp absent, version dev' }])
+  assert.deepEqual(by(1), [{ machine: 'studio', result: 'fail', actual: 'contract 5, t3.state connected, mcp absent, version dev' }])
   assert.equal(by(2)[0]?.result, 'pass')
   assert.match(by(2)[0]?.actual ?? '', /^desktop reachable, expires \d{4}-/)
   assert.deepEqual(by(3), [
@@ -356,7 +356,7 @@ test('Row 10 fails when the router kept the todo for read mode or a missing sess
   // An earlier run's gate leaked and was resolved: it is still on the board, and search finds resolved roots too.
   const { row } = await proveAfterDemo(t, {
     before: async (hub) => {
-      await hub.host.submit({ v: 1, by: 'desktop-claude', rid: 'gate-old', kind: 'todo', channel: 'todos', text: 'hub proof: gate x', repo: 'example/devchat' })
+      await hub.host.seedLegacyTodo({ v: 1, by: 'desktop-claude', rid: 'gate-old', kind: 'todo', channel: 'todos', text: 'hub proof: gate x', repo: 'example/devchat' })
       await hub.host.pass()
       assert.equal(await markDone(hub.serve, 'gate-old'), 201)
       await hub.host.pass()

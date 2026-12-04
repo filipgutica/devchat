@@ -222,11 +222,11 @@ export async function runProof({ t3, serve, machines, demo, version, log, thread
 
   // 1. The host's version and state, as the clients read it.
   let hostVersion: string | null = null
-  const one = { n: 1, check: 'Host version and state', how: `GET ${serve.url}/devchat.json`, expected: `contract 4, t3.state connected, mcp 1, version ≥ ${version}`, machine: hostName }
+  const one = { n: 1, check: 'Host version and state', how: `GET ${serve.url}/devchat.json`, expected: `contract 5, t3.state connected, mcp 1, version ≥ ${version}`, machine: hostName }
   try {
     const info = appInfo.parse(await serve.read('/devchat.json'))
     hostVersion = info.version ?? null
-    const ok = info.contract === 4 && info.t3.state === 'connected' && info.mcp === 1 && hostVersion !== null && versionAtLeast(hostVersion, version)
+    const ok = info.contract === 5 && info.t3.state === 'connected' && info.mcp === 1 && hostVersion !== null && versionAtLeast(hostVersion, version)
     add({ ...one, actual: `contract ${info.contract ?? '?'}, t3.state ${info.t3.state}, mcp ${info.mcp ?? 'absent'}, version ${hostVersion ?? '?'}`, result: ok ? 'pass' : 'fail' })
   } catch (error) {
     add({ ...one, actual: failed(error), result: 'fail' })
@@ -338,16 +338,16 @@ async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: 
   // no longer names, or names with another environment, is still read where the demo acted (null is the host's own).
   const on = (env: string | null | undefined) => (env ? { environmentId: env } : {})
   const noDemo = 'no --demo <dir> with hub-demo.json from pnpm demo:hub'
-  const seeded = demo?.machines.filter(({ seeded: done, todo }) => done && todo) ?? []
+  const seeded = demo?.machines.filter(({ seeded: done, work }) => done && work) ?? []
 
   // 4. Origin stored on one item per seeded machine.
-  if (seeded.length === 0) add({ n: 4, check: 'Origin stored', how: 'GET /api/ui/thread?rid=<todo rid>', expected: 'machine, mv=1, harness, thread, title set', actual: demo ? 'the demo seeded no machine' : noDemo, result: 'skip', machine: 'none' })
+  if (seeded.length === 0) add({ n: 4, check: 'Origin stored', how: 'GET /api/ui/thread?rid=<work rid>', expected: 'machine, mv=1, harness, thread, title set', actual: demo ? 'the demo seeded no machine' : noDemo, result: 'skip', machine: 'none' })
   for (const entry of seeded) {
     const verified = throughMcp.get(entry.name) !== false
     const origin = verified ? 'mv=1, harness, thread, title set' : 'harness set, mv, thread and title unset (direct inbox)'
-    const four = { n: 4, check: 'Origin stored', how: `GET /api/ui/thread?rid=${entry.todo?.rid}`, expected: `machine ${entry.name}, ${origin}`, machine: entry.name }
+    const four = { n: 4, check: 'Origin stored', how: `GET /api/ui/thread?rid=${entry.work?.rid}`, expected: `machine ${entry.name}, ${origin}`, machine: entry.name }
     try {
-      const { labels } = (await readThread(serve, entry.todo?.rid ?? '')).root
+      const { labels } = (await readThread(serve, entry.work?.rid ?? '')).root
       const binding = verified ? labels.mv === '1' && labels.thread && labels.title : !labels.mv && !labels.thread && !labels.title
       const ok = labels.machine === entry.name && Boolean(labels.harness && binding)
       add({ ...four, actual: ['machine', 'mv', 'harness', 'thread', 'title'].map((key) => `${key}=${labels[key] ?? '(unset)'}`).join(', '), result: ok ? 'pass' : 'fail' })

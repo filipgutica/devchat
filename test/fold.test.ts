@@ -3,13 +3,13 @@ import { test } from 'node:test'
 import { foldState, isStateLabel, stateChange } from '../src/server/fold.ts'
 import { foldFixture } from './fold-fixture.ts'
 
-for (const { name, steps } of foldFixture) {
+for (const { name, channel, steps } of foldFixture) {
   test(`fold: ${name} (fixtures/fold.json, §2 table and pending guard)`, () => {
     const [root, ...replies] = steps.map(({ post }) => post.labels)
     assert.ok(root)
     steps.forEach(({ rootLabels }, index) => {
       const own = Object.fromEntries(Object.entries(root).filter(([key]) => !isStateLabel(key)))
-      assert.deepEqual({ ...own, ...foldState({ root, replies: replies.slice(0, index) }) }, rootLabels, `after step ${index + 1}`)
+      assert.deepEqual({ ...own, ...foldState({ channel, root, replies: replies.slice(0, index) }) }, rootLabels, `after step ${index + 1}`)
     })
   })
 }
