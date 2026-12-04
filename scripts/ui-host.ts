@@ -275,6 +275,12 @@ export async function startUiHost({
     if (response.status !== 201) throw new Error(`inbox post failed: ${response.status} ${response.body}`)
   }
 
+  /** Seeds a root through the writer as if MCP already verified its machine. */
+  async function submitVerified(intent: Extract<Intent, { kind: 'todo' | 'work' }> & { machine: string }) {
+    const decision = await writer.post({ intent, machine: intent.machine })
+    if ('refused' in decision) throw new Error(`the seed's verified write was refused: ${decision.refused}`)
+  }
+
   /**
    * Four work items from T3 threads on desktop, each with a question the user answered, so the
    * bridge delivers each answer and watches its turn (hub plan §3.5): one sent a day early, whose
@@ -292,7 +298,7 @@ export async function startUiHost({
     const rid = (n: number) => `ui-00000000-0000-4000-8000-0000000000${n}`
     for (const { n, thread, title, ask } of items) {
       fake.addThread({ threadId: thread, title, providerInstanceId: 'codex', environmentId: 'env-desktop' })
-      await submit({ ...agent, rid: `seed-work-${n}`, kind: 'work', channel: 'work', text: title, thread })
+      await submitVerified({ ...agent, rid: `seed-work-${n}`, kind: 'work', channel: 'work', text: title, thread })
       await submit({ v: 1, by: agent.by, rid: `seed-ask-${n}`, kind: 'ask', root: `seed-work-${n}`, text: ask })
     }
     await pass()
@@ -355,7 +361,7 @@ export async function startUiHost({
     await pass()
     // A work item whose thread was deleted before the user's answer reached it.
     fake.addThread({ threadId: '5d8a0c62-bf71-42de-a395-a1624fbd7e58', title: 'Tidy the export folder', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })
-    await submit({ v: 1, by: 'desktop-claude', rid: 'seed-work-33', kind: 'work', channel: 'work', text: 'Tidy the export folder', repo: 'example/devchat', machine: 'desktop', harness: 'claude', thread: '5d8a0c62-bf71-42de-a395-a1624fbd7e58' })
+    await submitVerified({ v: 1, by: 'desktop-claude', rid: 'seed-work-33', kind: 'work', channel: 'work', text: 'Tidy the export folder', repo: 'example/devchat', machine: 'desktop', harness: 'claude', thread: '5d8a0c62-bf71-42de-a395-a1624fbd7e58' })
     await submit({ v: 1, by: 'desktop-claude', rid: 'seed-ask-33', kind: 'ask', root: 'seed-work-33', text: 'Delete exports older than 90 days?' })
     await pass()
     fake.removeThread('5d8a0c62-bf71-42de-a395-a1624fbd7e58')
@@ -379,6 +385,7 @@ export async function startUiHost({
     pass,
     /** Posts an agent's intent in `inbox`, as the tailnet login; a pass applies it. */
     submit,
+    submitVerified,
     /**
      * Sample items, as agents and the user would make them: open, blocked, and answered work items,
      * todos in #global and a project channel, among them the user's own, a long one, a resolved todo, every
@@ -398,13 +405,16 @@ export async function startUiHost({
     async seed() {
       // Two work items in #global with the user's reply from before this release first ran. One is from
       // a T3 thread on desktop, written before the host had a machine map (release 1.4.0): its root has
-      // `machine` and `thread` but no `env`, made here by a machine name the map spells in another case.
+      // `machine` and `thread` but no `env`. The map spells the machine name in another case.
       // The bridge sends to it through the map now, but never sends that old reply ("Not sent: … Send it
       // again."). The other names no thread: its reply goes to the coordinator, and with `coordinator`
       // off it has nowhere to go ("Saved. No thread to deliver to.").
       const oldThread = '6e2f9a14-3b7c-4d81-9a5e-0c4b7d2f8e61'
       fake.addThread({ threadId: oldThread, title: 'Restore the board backup to the old drive', providerInstanceId: 'claudeAgent', environmentId: 'env-desktop' })
-      await this.submit({ v: 1, by: 'desktop-claude', rid: 'seed-work-41', kind: 'work', channel: 'work', text: 'Restore last week\'s board backup to the old drive', machine: 'Desktop', harness: 'claude', thread: oldThread })
+      await this.owner.post('work', {
+        id: 'app:seed-work-41', text: 'Restore last week\'s board backup to the old drive',
+        labels: { by: 'desktop-claude', rid: 'seed-work-41', machine: 'Desktop', harness: 'claude', thread: oldThread },
+      })
       await this.submit({ v: 1, by: 'desktop-claude', rid: 'seed-ask-41', kind: 'ask', root: 'seed-work-41', text: 'Did the restore finish?' })
       await this.submit({ v: 1, by: 'laptop-claude', rid: 'seed-work-42', kind: 'work', channel: 'work', text: 'Swap the backup drive', machine: 'laptop' })
       await this.submit({ v: 1, by: 'laptop-claude', rid: 'seed-ask-42', kind: 'ask', root: 'seed-work-42', text: 'Which drive should I use until the new one arrives?' })
@@ -500,7 +510,15 @@ export async function startUiHost({
         { v: 1, by: 'coordinator', rid: 'seed-queue-1', kind: 'queue', root: message, dest: 'example/devchat', text: '' },
         { ...agent, rid: 'seed-ask-4', kind: 'ask', root: message, re: message, text: 'Post the totals in this thread, as a table?' },
       )
-      for (const intent of intents) await this.submit(intent)
+      for (const intent of intents) {
+        if ((intent.kind === 'work' || intent.kind === 'todo') && intent.thread && intent.machine && Object.hasOwn(machines, intent.machine)) {
+          await submitVerified({ ...intent, machine: intent.machine })
+        } else if (intent.kind === 'work' && intent.thread && intent.machine && intent.repo && intent.harness) {
+          // A legacy root whose machine has no entry in the map.
+          const { rid, text, by, machine, thread, repo, harness } = intent
+          await this.owner.post('work', { id: `app:${rid}`, text, labels: { rid, by, machine, thread, repo, harness } })
+        } else await this.submit(intent)
+      }
       await pass()
       await writer.writeUser({ kind: 'todo', rid: 'ui-00000000-0000-4000-8000-000000000020', text: 'Check the new board backup restores.', repo: 'example/devchat' })
       await writer.writeUser({ kind: 'answer', rid: 'ui-00000000-0000-4000-8000-000000000001', root: 'seed-work-3', re: 'seed-ask-3', text: 'Only for pull requests.' })

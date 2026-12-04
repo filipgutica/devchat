@@ -20,7 +20,7 @@ export const boardMarker = { id: 'board', channel: channels.sys } as const
 export const appMarker = { id: 'app', channel: channels.inbox } as const
 
 /** The values of `refused` on an `inbox` post the app rejected; docs/layout.md says what each means. */
-export const refusalReasons = ['reply', 'json', 'deferred', 'invalid', 'rid', 'repo', 'root', 'profile', 'pr', 'pending', 'ack'] as const
+export const refusalReasons = ['reply', 'json', 'deferred', 'invalid', 'rid', 'guard', 'repo', 'root', 'profile', 'pr', 'pending', 'ack'] as const
 export type RefusalReason = typeof refusalReasons[number]
 
 export const labelKeys = [

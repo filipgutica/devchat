@@ -812,14 +812,17 @@ test('"You answered" shows the user\'s answer, not an agent note posted after it
 })
 
 test('A work item shows its issue and pull requests, linked only from values that check out, and its source thread ID to copy', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', repo: 'example/one', issue: 'example/one#12', thread: 'thread-7f3a' })
+  await host.submitVerified({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', repo: 'example/one', issue: 'example/one#12', machine: 'laptop', thread: 'thread-7f3a' })
   await host.submit({ ...agent, rid: 'note-1', root: 'work-1', kind: 'note', text: 'Opened the PR.', pr: 'https://github.com/example/one/pull/34' })
   await host.submit({ ...agent, rid: 'note-2', root: 'work-1', kind: 'note', text: 'And one in the service.', pr: 'https://github.com/example/service/pull/35' })
   // The same number from another repo keeps its own label, pr.35.2.
   await host.submit({ ...agent, rid: 'note-5', root: 'work-1', kind: 'note', text: 'And one in the docs.', pr: 'https://github.com/example/docs/pull/35' })
-  await host.submit({ ...agent, rid: 'work-2', kind: 'work', channel: 'work', text: 'Odd refs.', repo: 'example/one', issue: 'javascript:alert(1)', thread: 'https://example.com/t/1' })
-  await host.submit({ ...agent, rid: 'note-3', root: 'work-2', kind: 'note', text: 'A PR.', pr: 'javascript:alert(1)//pull/7' })
-  await host.submit({ ...agent, rid: 'note-4', root: 'work-2', kind: 'note', text: 'Elsewhere.', pr: 'https://gitlab.example.com/example/one/pull/8' })
+  // Earlier releases could store these references. The UI still renders the old records safely.
+  const legacy = await host.owner.post('work', { id: 'app:work-2', text: 'Odd refs.', labels: {
+    rid: 'work-2', by: agent.by, repo: 'example/one', issue: 'javascript:alert(1)', thread: 'https://example.com/t/1',
+  } })
+  await host.owner.reply(legacy.id, { id: 'app:note-3', text: 'A PR.', labels: { rid: 'note-3', by: agent.by, kind: 'note', 'pr.7': 'javascript:alert(1)//pull/7' } })
+  await host.owner.reply(legacy.id, { id: 'app:note-4', text: 'Elsewhere.', labels: { rid: 'note-4', by: agent.by, kind: 'note', 'pr.8': 'https://gitlab.example.com/example/one/pull/8' } })
   await host.pass()
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
 
@@ -851,7 +854,7 @@ test('A work item shows its issue and pull requests, linked only from values tha
 })
 
 test('Without the Clipboard API, as on the tailnet plain-http origin, Copy thread ID copies through the copy command', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', thread: 'thread-7f3a' })
+  await host.submitVerified({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the exporter.', machine: 'laptop', thread: 'thread-7f3a' })
   await host.pass()
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: undefined })
@@ -1120,7 +1123,8 @@ test('Message Markdown renders structure and safe links, preserves stored text, 
   ].join('\n')
   const requests: string[] = []
   page.on('request', (request) => { if (new URL(request.url()).hostname === 'example.com') requests.push(request.url()) })
-  await host.submit({ ...agent, rid: 'work-md', kind: 'work', channel: 'work', text: markdown })
+  // Earlier releases could store percent-encoded links that the ingest guard now holds.
+  await host.owner.post('work', { id: 'app:work-md', text: markdown, labels: { rid: 'work-md', by: agent.by } })
   await host.pass()
   await open(page, host, '#/global?tab=work&thread=work-md')
   const body = page.getByRole('list', { name: 'Thread root' }).locator('.msg-body')
@@ -2454,7 +2458,7 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
     host.setLinks([{ environmentId: 'env-desktop', label: 'desktop', status: 'reachable', access: 'full-access', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }])
     fake.addThread({ threadId: thread, title: 'Fix the flaky push test', providerInstanceId: 'codex', environmentId: 'env-desktop' })
     const by = { v: 1, by: 'desktop-codex', machine: 'desktop', harness: 'codex', repo: 'example/devchat' } as const
-    await host.submit({ ...by, rid: 'work-x', kind: 'work', channel: 'work', text: 'Fix the flaky push test', thread })
+    await host.submitVerified({ ...by, rid: 'work-x', kind: 'work', channel: 'work', text: 'Fix the flaky push test', thread })
     await host.submit({ v: 1, by: by.by, rid: 'ask-x', root: 'work-x', kind: 'ask', text: 'Wait for the subscription write?' })
     await host.pass()
     const answer = page.getByRole('list', { name: 'Replies' }).locator('li.msg', { hasText: 'Yes, wait for it.' }).locator('.delivery')
@@ -2478,8 +2482,12 @@ test.describe('with T3 connected, answers to a root\'s own thread', () => {
 })
 
 test('An origin line shows whichever parts a root has, as plain text, and cuts a thread at 8 characters, not code units', async ({ page, host }) => {
-  await host.submit({ ...agent, rid: 'origin-odd', kind: 'work', channel: 'work', text: 'Odd labels.', machine: '<svg onload=x>', thread: '1234567😀suffix' })
-  await host.submit({ ...agent, rid: 'origin-partial', kind: 'work', channel: 'work', text: 'No machine.', harness: 'codex', thread: '0d6a71fb-more' })
+  await host.owner.post('work', { id: 'app:origin-odd', text: 'Odd labels.', labels: {
+    by: agent.by, rid: 'origin-odd', machine: '<svg onload=x>', thread: '1234567😀suffix',
+  } })
+  await host.owner.post('work', { id: 'app:origin-partial', text: 'No machine.', labels: {
+    by: agent.by, rid: 'origin-partial', harness: 'codex', thread: '0d6a71fb-more',
+  } })
   await host.submit({ ...agent, rid: 'origin-none', kind: 'work', channel: 'work', text: 'No origin.' })
   // A harness devchat does not know, as a later host might write it, shows no name.
   await host.owner.post('work', { id: 'origin-unknown', text: 'Unknown harness.', labels: {

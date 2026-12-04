@@ -15,8 +15,9 @@ import { createApp } from '../src/server/app.ts'
 import { machineRefusals } from '../src/server/mcp-route.ts'
 import { createLocalWhois, type Whois, type WhoisAnswer } from '../src/server/whois.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { appMarker } from '../src/shared/layout.ts'
+import { appMarker, boardMarker } from '../src/shared/layout.ts'
 import { startBoardServer } from '../src/testing/index.ts'
+import { sha256 } from './digest.ts'
 
 const settings = { login: 'user@example.com', host: 'devchat.example.test', httpsPort: 8443, allowlist: ['example'] }
 const machines = { laptop: 'env-laptop', desktop: 'env-desktop', 'build-host': 'env-host', Studio: 'env-studio' }
@@ -44,8 +45,8 @@ type Rpc = { jsonrpc: '2.0'; id: number | string | null; result?: { structuredCo
  * A real `vb serve` with devchat's grants, a state writer, and the app with `/mcp`, whose whois is
  * `whois` (the fake tailnet by default), with the host's `mcp` setting and machine `map`.
  */
-async function startHost(t: TestContext, { whois = async (address: string) => tailnet[address] ?? 'unknown', hostname = 'BUILD-HOST', mcp, map = machines }: {
-  whois?: Whois; hostname?: string; mcp?: { enabled: boolean }; map?: Record<string, string>
+async function startHost(t: TestContext, { whois = async (address: string) => tailnet[address] ?? 'unknown', hostname = 'BUILD-HOST', mcp, map = machines, allowlist = [...settings.allowlist] }: {
+  whois?: Whois; hostname?: string; mcp?: { enabled: boolean }; map?: Record<string, string>; allowlist?: string[]
 } = {}) {
   const server = await startBoardServer()
   t.after(server.stop)
@@ -55,7 +56,7 @@ async function startHost(t: TestContext, { whois = async (address: string) => ta
   const dir = await mkdtemp(join(tmpdir(), 'devchat-mcp-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const stateFile = join(dir, 'app-state.json')
-  const writer = createStateWriter({ settings: { allowlist: settings.allowlist, machines: map }, stateFile })
+  const writer = createStateWriter({ settings: { allowlist, machines: map }, stateFile })
   let wakes = 0
   const app = createApp({ version: '9.9.9', writerStats: writer.stats, mcp: { settings: { ...settings, machines: map, ...(mcp ? { mcp } : {}) }, whois, hostname, writer, onWrite: () => { wakes += 1 } } })
   app.listen(0, '127.0.0.1')
@@ -90,8 +91,8 @@ async function startHost(t: TestContext, { whois = async (address: string) => ta
   }
   const post = async (intent: object, peer = peers.laptop) => (await tool('post', intent, served(peer))).structuredContent
   /** An intent a client posts to Board's `inbox` itself, as the tailnet login. */
-  const submit = async (intent: { rid: string }) => {
-    const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: 'inbox', text: JSON.stringify(intent), id: intent.rid } })
+  const submit = async (intent: { rid: string }, id = intent.rid) => {
+    const response = await server.tailnet.request('/messages', { method: 'POST', body: { channel: 'inbox', text: JSON.stringify(intent), id } })
     assert.equal(response.status, 201, response.body)
     return (JSON.parse(response.body) as { message: MessageView }).message
   }
@@ -126,6 +127,7 @@ const fixture = z.object({
       name: z.string(), peer: z.string(), intent: z.record(z.string(), z.unknown()),
       answer: z.record(z.string(), z.unknown()), rootLabels: z.record(z.string(), z.string()).optional(),
     })),
+    canonicalReplay: z.object({ intent: z.record(z.string(), z.unknown()), answer: z.record(z.string(), z.unknown()) }),
   }),
   refusals: z.array(z.object({ refused: z.enum(['no-peer', 'whois', 'machine']), status: z.number() }).loose()),
 }).parse(JSON.parse(readFileSync(new URL('../fixtures/mcp.json', import.meta.url), 'utf8')))
@@ -283,16 +285,75 @@ test('post overwrites a forged machine with the verified one and marks the root 
   assert.deepEqual(await host.rootLabels('work-forged'), {
     rid: 'work-forged', by: 'laptop-claude', repo: 'example/project', machine: 'laptop', env: 'env-laptop', mv: '1', status: 'open',
   })
-  // The app's inbox post carries the verified machine in its text, and only `digest` as a label.
+  // The receipt keeps the verification across a restart and scopes it to this epoch.
   const [own] = (await host.inbox()).filter(({ id }) => id === decision?.inbox)
   assert.equal(JSON.parse(own?.text ?? '{}').machine, 'laptop')
-  assert.deepEqual(Object.keys(own?.labels ?? {}), ['digest'])
+  assert.deepEqual({ ...own?.labels, digest: undefined }, { digest: undefined, machine: 'laptop', epoch: '1' })
 
-  await host.submit(work('work-claimed', { machine: 'desktop' }))
+  await host.submit(work('work-claimed', { machine: 'desktop', thread: 'thread-claimed' }), 'mcp:work-claimed')
   await host.writer.pass()
   assert.deepEqual(await host.rootLabels('work-claimed'), {
     rid: 'work-claimed', by: 'laptop-claude', repo: 'example/project', machine: 'desktop', env: 'env-desktop', status: 'open',
   })
+})
+
+test('A saved MCP decision and a canonical-only reply replay after the target repo leaves the allowlist', async (t) => {
+  const allowlist = ['example']
+  const host = await startHost(t, { allowlist })
+  await host.post(work('work-replay-root'))
+  const { intent, answer } = fixture.post.canonicalReplay
+  const saved = { ...intent, rid: 'note-saved' }
+  const first = await host.post(saved)
+  assert.equal(first?.applied, true)
+  await host.submit({ ...intent, rid: String(intent.rid) })
+  await host.writer.pass()
+  allowlist.pop()
+
+  assert.deepEqual(await host.post(saved), first)
+  assert.deepEqual(await host.post(intent), answer)
+  assert.equal(await host.own(`mcp:${intent.rid}`), null)
+  const newest = await host.post({ ...intent, rid: 'note-new' })
+  assert.equal(newest?.refused, 'repo')
+  assert.equal(await host.own('app:note-new'), null)
+})
+
+test('MCP refolds a canonical-only replay before applying the guard to new text', async (t) => {
+  const host = await startHost(t)
+  const intent = work('work-legacy-guard', { text: 'Use api_key=example.' })
+  const old = await host.owner.post('work', {
+    id: 'app:work-legacy-guard',
+    text: intent.text,
+    labels: { rid: intent.rid, by: 'laptop-claude', repo: 'example/project', machine: 'laptop', mv: '1',
+      digest: sha256(intent.text) },
+  })
+  assert.equal(old.labels.status, undefined)
+  assert.deepEqual(await host.post(intent), { rid: intent.rid, applied: true })
+  assert.equal(await host.own('mcp:work-legacy-guard'), null)
+  assert.equal((await host.rootLabels(intent.rid)).status, 'open')
+})
+
+test('Only a receipt with the current epoch, matching machine, and app receipt ID can verify a new root', async (t) => {
+  const host = await startHost(t)
+  await host.writer.pass()
+  const marker = await host.owner.posted(boardMarker.id)
+  await host.owner.label(marker.id, { set: { epoch: '2' } })
+  const cases = [
+    { rid: 'work-prior-epoch', id: 'mcp:work-prior-epoch', machine: 'laptop', epoch: '1' },
+    { rid: 'work-mismatched-machine', id: 'mcp:work-mismatched-machine', machine: 'desktop', epoch: '2' },
+    { rid: 'work-other-id', id: 'other-id', machine: 'laptop', epoch: '2' },
+  ]
+  const receipts = []
+  for (const { rid, id, machine, epoch } of cases) {
+    const intent = work(rid, { thread: 'thread-claimed' })
+    receipts.push(await host.owner.post('inbox', { id, text: JSON.stringify(intent), labels: { machine, epoch } }))
+  }
+  await host.writer.pass()
+  for (const { rid } of cases) {
+    assert.deepEqual(await host.rootLabels(rid), {
+      rid, by: 'laptop-claude', repo: 'example/project', machine: 'laptop', env: 'env-laptop', status: 'open',
+    })
+  }
+  assert.equal((await host.owner.posted(appMarker.id)).labels.applied, receipts.at(-1)?.id)
 })
 
 test('A rid a client posted to Board first is refused rid through post, and the client\'s root never gets mv', async (t) => {
@@ -342,14 +403,17 @@ test('A rid that names one of the app\'s own client IDs takes none of them: not 
 
 test('A root post wrote keeps mv when a later process re-reads the same inbox post without the mark', async (t) => {
   const host = await startHost(t)
-  const decision = await host.post(work('work-restart'))
+  const decision = await host.post(work('work-restart', { thread: 'thread-restart' }))
   assert.equal(decision?.applied, true)
-  // A new process with no state file reads inbox from the start, with no marks.
+  // Re-read an older receipt from before the app stored verification labels.
+  const receipt = await host.owner.posted('mcp:work-restart')
+  await host.owner.label(receipt.id, { unset: ['machine', 'epoch'] })
   await rm(host.stateFile)
   await createStateWriter({ settings: { allowlist: settings.allowlist, machines }, stateFile: host.stateFile }).pass()
   const own = (await host.inbox()).find(({ id }) => id === decision?.inbox)
   assert.equal(own?.labels.refused, undefined, 'the replay is not refused rid')
   assert.equal((await host.rootLabels('work-restart')).mv, '1')
+  assert.equal((await host.rootLabels('work-restart')).thread, 'thread-restart')
 })
 
 test('The LocalAPI whois: the socket path, Host header, and query tailscaled takes; the machine name from Node.Name, never Hostinfo; the self rule; 404 as unknown; a deadline', async (t) => {

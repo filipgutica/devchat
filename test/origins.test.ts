@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createOriginFill, launchFallbackTitle, launchTitle, titleLabel } from '../src/server/origins.ts'
-import { createStateWriter } from '../src/server/writer.ts'
-import type { Intent } from '../src/shared/layout.ts'
+import { createStateWriter, withDigest } from '../src/server/writer.ts'
+import { boardMarker, type Intent } from '../src/shared/layout.ts'
 import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
 
 const agent = { v: 1, by: 'laptop-claude' } as const
+type OriginIntent = Extract<Intent, { kind: 'todo' | 'work' }>
 
 /** A board in memory with the state writer, a T3 fake, and the origin fill over them; `laptop` maps to `env-laptop`, and `machines` adds more. */
 async function startHost(t: TestContext, machines: Record<string, string> = {}) {
@@ -17,15 +18,22 @@ async function startHost(t: TestContext, machines: Record<string, string> = {}) 
   const dir = await mkdtemp(join(tmpdir(), 'devchat-origins-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const map = { laptop: 'env-laptop', ...machines }
+  await handle.post(boardMarker.channel, { id: boardMarker.id, text: 'devchat board marker', labels: { epoch: '1' } })
   const writer = createStateWriter({ settings: { allowlist: ['example'], machines: map }, stateFile: join(dir, 'app-state.json'), openBoard: () => handle })
   const fake = createT3Fake()
   const fill = createOriginFill({ t3: fake.port, openBoard: () => handle, readsPerRun: 3, machines: map })
-  const submit = async (...intents: Intent[]) => {
-    for (const [n, intent] of intents.entries()) await handle.post('inbox', { id: `${intent.rid}-${Date.now()}-${n}`, text: JSON.stringify(intent) })
-    await writer.pass()
+  const submit = async (...intents: OriginIntent[]) => {
+    for (const intent of intents) {
+      assert.ok(intent.machine && Object.hasOwn(map, intent.machine))
+      const decision = await writer.post({ intent, machine: intent.machine })
+      assert.ok('applied' in decision)
+    }
   }
+  // Seed earlier roots that recorded a thread before its machine appeared in the map.
+  const legacy = ({ rid, machine, thread }: { rid: string; machine: string; thread: string }) =>
+    handle.post('work', { id: `app:${rid}`, ...withDigest({ text: 'Work to do.', labels: { rid, by: agent.by, machine, thread, status: 'open' } }) })
   const labels = async (rid: string) => (await handle.posted(`app:${rid}`)).labels
-  return { handle, writer, fake, fill, submit, labels }
+  return { handle, writer, fake, fill, submit, legacy, labels }
 }
 
 test('A root with env and thread gets its title and T3\'s harness once, read in its env; one with no env or no thread is not read', async (t) => {
@@ -38,11 +46,11 @@ test('A root with env and thread gets its title and T3\'s harness once, read in 
     { ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', repo: 'example/project', machine: 'laptop', harness: 'claude', thread: 'thread-a' },
     { ...agent, rid: 'todo-b', kind: 'todo', channel: 'todos', text: 'B.', machine: 'laptop', thread: 'thread-b' },
     { ...agent, rid: 'work-c', kind: 'work', channel: 'work', text: 'C.', machine: 'laptop', harness: 'codex', thread: 'thread-c' },
-    // Off the machine map: no env, so no machine to read the thread on.
-    { ...agent, rid: 'work-d', kind: 'work', channel: 'work', text: 'D.', machine: 'desktop', thread: 'thread-a' },
     // A CLI session: no thread.
     { ...agent, rid: 'work-e', kind: 'work', channel: 'work', text: 'E.', machine: 'laptop', harness: 'claude' },
   )
+  // Off the machine map: no env, so no machine to read the thread on.
+  await host.legacy({ rid: 'work-d', machine: 'desktop', thread: 'thread-a' })
   await host.fill.run()
   assert.deepEqual(await host.labels('work-a').then(({ title, harness }) => [title, harness]), ['Fix the export', 'codex'])
   assert.deepEqual(await host.labels('todo-b').then(({ title, harness }) => [title, harness]), ['Plan the hub', 'claude'])
@@ -63,8 +71,7 @@ test('A root with env and thread gets its title and T3\'s harness once, read in 
 test('A root with machine and thread but no env, as one from before the machine map, gets its title read in the env the map names, ignoring case; env stays unwritten', async (t) => {
   const host = await startHost(t)
   host.fake.addThread({ threadId: 'thread-a', title: 'Plan the nightly backup', providerInstanceId: 'claudeAgent', environmentId: 'env-laptop' })
-  // The map has `laptop`, so the writer gives `LAPTOP` no env.
-  await host.submit({ ...agent, rid: 'work-a', kind: 'work', channel: 'work', text: 'A.', repo: 'example/project', machine: 'LAPTOP', thread: 'thread-a' })
+  await host.legacy({ rid: 'work-a', machine: 'LAPTOP', thread: 'thread-a' })
   assert.equal((await host.labels('work-a')).env, undefined)
   await host.fill.run()
   assert.deepEqual(host.fake.targets.map(({ threadId, environmentId }) => [threadId, environmentId]), [['thread-a', 'env-laptop']])
@@ -115,7 +122,7 @@ test('Roots whose reads keep failing cannot spend every run\'s reads: the next r
   for (let n = 0; n < 3; n += 1) host.fake.addThread({ threadId: `thread-${n}`, title: `Item ${n}`, providerInstanceId: 'codex', environmentId: 'env-laptop' })
   host.fake.addThread({ threadId: 'thread-w', title: 'On the workstation', providerInstanceId: 'codex', environmentId: 'env-workstation' })
   await host.submit(
-    ...[0, 1, 2].map((n): Intent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
+    ...[0, 1, 2].map((n): OriginIntent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
     { ...agent, rid: 'work-w', kind: 'work', channel: 'work', text: 'W.', machine: 'workstation', thread: 'thread-w' },
   )
   // Answered errors that do not say the thread is gone, so each todo is read again later.
@@ -135,7 +142,7 @@ test('A read that times out skips the other roots in its env for the rest of the
   for (let n = 0; n < 3; n += 1) host.fake.addThread({ threadId: `thread-${n}`, title: `Item ${n}`, providerInstanceId: 'codex', environmentId: 'env-laptop' })
   host.fake.addThread({ threadId: 'thread-w', title: 'On the workstation', providerInstanceId: 'codex', environmentId: 'env-workstation' })
   await host.submit(
-    ...[0, 1, 2].map((n): Intent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
+    ...[0, 1, 2].map((n): OriginIntent => ({ ...agent, rid: `todo-${n}`, kind: 'todo', channel: 'todos', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })),
     { ...agent, rid: 'work-w', kind: 'work', channel: 'work', text: 'W.', machine: 'workstation', thread: 'thread-w' },
   )
   host.fake.failNext({ kind: 'timeout' })
@@ -148,7 +155,7 @@ test('A read that times out skips the other roots in its env for the rest of the
 
 test('One run reads at most readsPerRun roots; the rest wait for the next', async (t) => {
   const host = await startHost(t)
-  const intents: Intent[] = []
+  const intents: OriginIntent[] = []
   for (let n = 0; n < 5; n += 1) {
     host.fake.addThread({ threadId: `thread-${n}`, title: `Item ${n}`, providerInstanceId: 'codex', environmentId: 'env-laptop' })
     intents.push({ ...agent, rid: `work-${n}`, kind: 'work', channel: 'work', text: `${n}.`, machine: 'laptop', thread: `thread-${n}` })

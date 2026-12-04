@@ -343,12 +343,13 @@ async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: 
   // 4. Origin stored on one item per seeded machine.
   if (seeded.length === 0) add({ n: 4, check: 'Origin stored', how: 'GET /api/ui/thread?rid=<todo rid>', expected: 'machine, mv=1, harness, thread, title set', actual: demo ? 'the demo seeded no machine' : noDemo, result: 'skip', machine: 'none' })
   for (const entry of seeded) {
-    // `mv` marks a root MCP `post` wrote: expected unless row 3 showed the machine's doctor with no `whoami`, an older plugin that posts to inbox.
-    const mv = throughMcp.get(entry.name) !== false
-    const four = { n: 4, check: 'Origin stored', how: `GET /api/ui/thread?rid=${entry.todo?.rid}`, expected: `machine ${entry.name}, ${mv ? 'mv=1' : 'no mv (its doctor shows no /mcp)'}, harness, thread, title set`, machine: entry.name }
+    const verified = throughMcp.get(entry.name) !== false
+    const origin = verified ? 'mv=1, harness, thread, title set' : 'harness set, mv, thread and title unset (direct inbox)'
+    const four = { n: 4, check: 'Origin stored', how: `GET /api/ui/thread?rid=${entry.todo?.rid}`, expected: `machine ${entry.name}, ${origin}`, machine: entry.name }
     try {
       const { labels } = (await readThread(serve, entry.todo?.rid ?? '')).root
-      const ok = labels.machine === entry.name && (!mv || labels.mv === '1') && Boolean(labels.harness && labels.thread && labels.title)
+      const binding = verified ? labels.mv === '1' && labels.thread && labels.title : !labels.mv && !labels.thread && !labels.title
+      const ok = labels.machine === entry.name && Boolean(labels.harness && binding)
       add({ ...four, actual: ['machine', 'mv', 'harness', 'thread', 'title'].map((key) => `${key}=${labels[key] ?? '(unset)'}`).join(', '), result: ok ? 'pass' : 'fail' })
     } catch (error) {
       add({ ...four, actual: failed(error), result: 'fail' })

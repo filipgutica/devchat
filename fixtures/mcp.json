@@ -11,6 +11,10 @@
   },
   "post": {
     "request": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "post", "arguments": "<the intent, as the outbox entry's body text holds it>" } },
+    "canonicalReplay": {
+      "intent": { "v": 1, "rid": "note-replay", "kind": "note", "root": "work-replay-root", "text": "The import is ready.", "by": "laptop-claude" },
+      "answer": { "rid": "note-replay", "applied": true }
+    },
     "cases": [
       {
         "name": "a work root whose machine the client forged: the app writes the verified machine and mv=1",
@@ -44,6 +48,18 @@
         "peer": "laptop",
         "intent": { "v": 1, "rid": "work-mcp-3", "kind": "work", "channel": "work", "text": "Claims the mark.", "by": "laptop-claude", "repo": "example/project", "machine": "laptop", "mv": "1" },
         "answer": { "rid": "work-mcp-3", "refused": "invalid" }
+      },
+      {
+        "name": "guarded text is refused before a receipt is stored",
+        "peer": "laptop",
+        "intent": { "v": 1, "rid": "work-mcp-4", "kind": "work", "channel": "work", "text": "Use api_key=example.", "by": "laptop-claude", "repo": "example/project" },
+        "answer": { "rid": "work-mcp-4", "refused": "guard" }
+      },
+      {
+        "name": "the guard checks the submitted machine even if the server would overwrite it",
+        "peer": "laptop",
+        "intent": { "v": 1, "rid": "work-mcp-5", "kind": "work", "channel": "work", "text": "Review the handoff.", "by": "laptop-claude", "repo": "example/project", "machine": "/home/example/notes" },
+        "answer": { "rid": "work-mcp-5", "refused": "guard" }
       }
     ]
   },

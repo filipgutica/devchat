@@ -19,10 +19,13 @@ export const hubMap = { desktop: 'env-desktop', laptop: 'env-laptop', studio: 'e
  * with the hub's machines: desktop online with repos, laptop's link expired, studio the host with no
  * repo. Each `hub demo <machine>` thread the run starts posts the three intents its agent would, from
  * that machine, unless the machine is `silent` (a plugin in `read` mode, P10), or only the todo when
- * it is in `todoOnly` (a thread that stopped part way). A thread whose title
+ * it is in `todoOnly` (a thread that stopped part way). Machines in `directInbox` use the older
+ * path straight to the board. A thread whose title
  * `answers` names answers its first message with that text and ends its run, as the proof's threads do.
  */
-export async function startHub(t: TestContext, { silent = [], todoOnly = [], answers = {} }: { silent?: string[]; todoOnly?: string[]; answers?: Record<string, string> } = {}) {
+export async function startHub(t: TestContext, { silent = [], todoOnly = [], answers = {}, directInbox = [] }: {
+  silent?: string[]; todoOnly?: string[]; answers?: Record<string, string>; directInbox?: string[]
+} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'devchat-hub-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const host = await startUiHost({ directory, t3: 'connected' })
@@ -48,9 +51,10 @@ export async function startHub(t: TestContext, { silent = [], todoOnly = [], ans
       if (input.title === `hub demo ${machine}` && !silent.includes(machine)) {
         const at = ++n
         const base = { v: 1, by: `${machine}-claude`, repo: 'example/devchat', machine, harness: 'claude', thread: launched.threadId } as const
-        await host.submit({ ...base, rid: `demo-todo-${at}`, kind: 'todo', channel: 'todos', text: todoText(machine) })
+        const submitRoot = directInbox.includes(machine) ? host.submit : host.submitVerified
+        await submitRoot({ ...base, rid: `demo-todo-${at}`, kind: 'todo', channel: 'todos', text: todoText(machine) })
         if (!todoOnly.includes(machine)) {
-          await host.submit({ ...base, rid: `demo-work-${at}`, kind: 'work', channel: 'work', text: workText(machine) })
+          await submitRoot({ ...base, rid: `demo-work-${at}`, kind: 'work', channel: 'work', text: workText(machine) })
           await host.submit({ v: 1, by: `${machine}-claude`, rid: `demo-ask-${at}`, kind: 'ask', root: `demo-work-${at}`, text: questionText })
         }
         await host.pass()

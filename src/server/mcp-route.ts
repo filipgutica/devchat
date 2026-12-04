@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { machineKey, type Settings } from '../host/settings.ts'
-import { intentSchema, rid, type Intent } from '../shared/layout.ts'
+import { intentSchema, rid } from '../shared/layout.ts'
 import type { T3State } from './t3-port.ts'
 import { header, json, readBody, tailnetGate } from './ui-route.ts'
 import type { Whois } from './whois.ts'
@@ -55,7 +55,7 @@ const tools = [
   },
   {
     name: 'post',
-    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat overwrites a root\'s machine with the verified one, writes the intent to inbox, applies it, and answers {rid, applied: true} or {rid, refused: <reason>}, with inbox, the inbox post that holds it.',
+    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat answers {rid, applied: true} or {rid, refused: <reason>}, with inbox when a receipt holds the intent. For a new todo or work root with provenance, devchat sets its machine to the verified one.',
     inputSchema: { type: 'object', required: ['v', 'rid', 'kind', 'by'] },
   },
 ]
@@ -65,10 +65,6 @@ const rpcError = (response: ServerResponse, status: number, id: RpcId, code: num
   json(response, status, { jsonrpc: '2.0', id, error: { code, message } })
 /** A tool's answer: JSON text, and the same object as structured content. */
 const toolResult = (answer: object, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(answer) }], structuredContent: answer, ...(isError ? { isError } : {}) })
-
-/** A root intent that names its machine: a todo or a work item, but no work-lane todo, which names none. */
-const namesMachine = (intent: Intent): intent is Extract<Intent, { kind: 'todo' | 'work' }> =>
-  (intent.kind === 'todo' && intent.work === undefined) || intent.kind === 'work'
 
 /**
  * devchat's MCP server (hub plan §1.2) at `POST /mcp`: Streamable HTTP, stateless, JSON answers
@@ -84,9 +80,9 @@ const namesMachine = (intent: Intent): intent is Extract<Intent, { kind: 'todo' 
  * `hostname` when the node is the host's own, must be a key of the host's machine map, ignoring case. Refusals are fixed words (`machineRefusals`), never
  * the request's or tailscaled's text. A browser request is refused too: a page has no use here.
  *
- * This is a provenance check, not a security boundary. Any tailnet client of the login can still
- * post an intent to Board's `inbox` directly; it then applies as a claim, without `mv`. And any
- * process on the host can forge these headers on loopback, as spec §13 accepts for the UI route.
+ * Machine verification delegates to every process on that machine. The thread, harness, and by
+ * fields are its claims. Direct Board intents can still apply, with no verified thread binding.
+ * On loopback the host trusts local processes, as the UI route does.
  */
 export function createMcpRoute({ settings, whois, hostname, writer, version, contract, t3State, onWrite }: McpRouteOptions) {
   const gate = tailnetGate({ settings })
@@ -119,8 +115,8 @@ export function createMcpRoute({ settings, whois, hostname, writer, version, con
     // Refused at the door, nothing written: the issues would quote the request.
     if (!parsed.success) return { rid: String(args.rid), refused: 'invalid' }
     const intent = parsed.data
-    const decision = await writer.post(namesMachine(intent) ? { intent: { ...intent, machine }, machine } : { intent, machine: null })
-    if (decision.inbox !== undefined) onWrite?.()
+    const decision = await writer.post({ intent, machine })
+    if ('applied' in decision || decision.inbox !== undefined) onWrite?.()
     return decision
   }
 

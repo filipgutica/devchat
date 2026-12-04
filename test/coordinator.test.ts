@@ -81,7 +81,17 @@ async function startHost(t: TestContext, { writerAllowlist = ['example'], allowl
   // The app first started before any write a test makes (`main.ts`): its cutover is recorded first.
   await bridge().cutover()
   const submit = async (...intents: Intent[]) => {
-    for (const intent of intents) await owner.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+    for (const intent of intents) {
+      if (intent.kind === 'work' && intent.thread && intent.machine) {
+        if (intent.machine === 'laptop') {
+          assert.ok('applied' in await writer.post({ intent, machine: intent.machine }))
+        } else {
+          // A legacy root from a machine outside the host map.
+          const { rid, text, by, machine, thread, repo } = intent
+          await owner.post('work', { id: `app:${rid}`, ...withDigest({ text, labels: { rid, by, machine, thread, ...(repo ? { repo } : {}) } }) })
+        }
+      } else await owner.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+    }
     await writer.pass()
   }
   /**

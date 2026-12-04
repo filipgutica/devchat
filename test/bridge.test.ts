@@ -13,7 +13,7 @@ import { createApp } from '../src/server/app.ts'
 import { createBridge, cutAnswer, cutoverFileOf, heldAnswer, mirrorText } from '../src/server/bridge.ts'
 import { guardReason } from '../src/server/guard.ts'
 import { T3Error, type T3Port } from '../src/server/t3-port.ts'
-import { createStateWriter, type StateWriter } from '../src/server/writer.ts'
+import { createStateWriter, withDigest, type StateWriter } from '../src/server/writer.ts'
 import { attemptLine, deliveryRecord, envelopeLine } from '../src/shared/delivery.ts'
 import type { Intent, UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, createT3Fake } from '../src/testing/index.ts'
@@ -79,7 +79,7 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   const clock = { now: new Date('2026-12-02T12:00:00Z') }
   const now = () => clock.now
   // `desktop` is the host itself; `server` is a machine the host's T3 has no link to.
-  const machines = { laptop: 'env-1', desktop: 'env-host', server: 'env-2' }
+  const machines: Record<string, string> = { laptop: 'env-1', desktop: 'env-host', server: 'env-2' }
   const writer = createStateWriter({
     settings: { allowlist: ['example'], machines },
     stateFile: join(dir, 'app-state.json'),
@@ -138,7 +138,15 @@ async function startHost(t: TestContext, { pageSize = 3, wrap = (port) => port, 
   // The app first started before any write a test makes, as on the host, where it is the only writer.
   if (marker) await made().cutover()
   const submit = async (...intents: Intent[]) => {
-    for (const intent of intents) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+    for (const intent of intents) {
+      if (intent.kind === 'work' && intent.thread && intent.machine) {
+        // Seed a root with an existing origin, including roots written before the machine map.
+        const { rid, by, machine, thread, repo, harness, text } = intent
+        const env = machines[machine]
+        const labels = { rid, by, machine, thread, ...(env ? { env } : {}), ...(repo ? { repo } : {}), ...(harness ? { harness } : {}) }
+        await handle.post('work', { id: `app:${rid}`, ...withDigest({ text, labels }) })
+      } else await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+    }
     await writer.pass()
   }
   const write = async (...writes: UserPostWrite[]) => {
@@ -1454,13 +1462,14 @@ test('The origin envelope cuts the question at 2,000 characters and quotes the r
 
 test('The origin envelope quotes no question the server guard refuses, whole or cut: a fixed line says to read it in devchat', async (t) => {
   const host = await startOriginHost(t)
-  // An agent's text reaches the board unguarded; the cut of the second passes whole but not with its `…`.
+  // A question written before the ingest guard. The second question passes whole, but its cut adds `…`.
   const held = 'Read /home/example/notes.md first?'
   const cutHeld = `${'q'.repeat(1_995)} a:b? more`
-  await host.submit(
-    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'The root.', repo: 'example/project', machine: 'laptop', thread: 't-1' },
-    { ...agent, rid: 'work-1-ask', kind: 'ask', root: 'work-1', text: held },
-  )
+  await host.submit({ ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'The root.', repo: 'example/project', machine: 'laptop', thread: 't-1' })
+  await host.handle.reply((await host.posted('work-1')).id, {
+    id: 'app:work-1-ask', text: held, labels: { rid: 'work-1-ask', by: agent.by, kind: 'ask' },
+  })
+  await host.writer.pass()
   assert.equal((await host.posted('work-1-ask')).text, held)
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'work-1-ask', text: 'Yes.' })
   await host.bridge().run()

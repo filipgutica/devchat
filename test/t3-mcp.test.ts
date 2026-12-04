@@ -1260,10 +1260,14 @@ test('With t3 and no coordinator, /devchat.json says connected, the user\'s answ
   // The user's message root, and the user's answer to an agent's question in a work item with a thread.
   assert.ok(!('refused' in await writer.writeUser({ kind: 'msg', rid: ui(1), text: 'A message.' })))
   const agent = { v: 1, by: 'laptop-claude' } as const
-  for (const intent of [
-    { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the draft.', repo: 'example/project', machine: 'laptop', thread: 't3-thread-1' },
-    { ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Ship it now?' },
-  ]) await handle.post('inbox', { id: intent.rid, text: JSON.stringify(intent) })
+  const submitted = await writer.post({
+    machine: 'laptop',
+    intent: { ...agent, rid: 'work-1', kind: 'work', channel: 'work', text: 'Ship the draft.', repo: 'example/project', thread: 't3-thread-1' },
+  })
+  assert.ok('applied' in submitted)
+  await handle.post('inbox', {
+    id: 'ask-1', text: JSON.stringify({ ...agent, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Ship it now?' }),
+  })
   await writer.pass()
   assert.ok(!('refused' in await writer.writeUser({ kind: 'answer', rid: ui(2), root: 'work-1', re: 'ask-1', text: 'Yes.' })))
   for (let run = 0; run < 3; run += 1) await loop.wake()
