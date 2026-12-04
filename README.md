@@ -112,7 +112,10 @@ codex plugin add devchat@devchat                    # then restart Codex
   `--repo owner/name` to file under another project or `--inbox` to leave the
   project empty. Use `item list`, `item show <rid>`, `item comment <rid> "<text>"`,
   and `item update <rid> --done` to follow up. `todo add` also files an item.
-  The older `work` commands still handle starting work and pending replies.
+  Run `devchat item update <rid> --start` to start an existing item and attach
+  it to your current T3 thread when available. In T3 you can omit the rid from
+  a comment or update when one open item matches your thread and environment.
+  Replies saved on an unattached item stay on the board after it is attached.
 - **Messages:** The coordinator answers the messages you write in the devchat
   UI with `devchat msg post`, `msg reply`, and `msg queue`. A queued message
   waits for the repo that does the work, and `work start` there prints it with

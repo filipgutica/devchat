@@ -3,13 +3,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { machineKey, type Settings } from '../host/settings.ts'
-import { boardMarker, channels, groupOf, intentSchema, itemGroups, rid } from '../shared/layout.ts'
+import { attachmentOf, boardMarker, channels, groupOf, intentSchema, itemGroups, labelValue, rid } from '../shared/layout.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import type { T3State } from './t3-port.ts'
 import { header, json, readBody, tailnetGate } from './ui-route.ts'
 import type { Whois } from './whois.ts'
-import { allThreads, findOwn, readWholeThread, type PostDecision, type StateWriter } from './writer.ts'
+import { allThreads, findOwn, originEnv, readWholeThread, type PostDecision, type StateWriter } from './writer.ts'
 
 export type McpRouteOptions = {
   settings: Pick<Settings, 'login' | 'host' | 'httpsPort' | 'machines' | 'mcp'>
@@ -51,7 +51,11 @@ type RpcId = string | number | null
 
 const toolCall = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).optional() })
 
-const listArgs = z.strictObject({ repo: z.string().refine(isGithubRepo).nullable().optional(), status: z.enum(itemGroups).optional() })
+const listArgs = z.strictObject({
+  repo: z.string().refine(isGithubRepo).nullable().optional(),
+  status: z.enum(itemGroups).optional(),
+  thread: labelValue.optional(),
+})
 const showArgs = z.strictObject({ rid })
 
 const tools = [
@@ -62,15 +66,15 @@ const tools = [
   },
   {
     name: 'post',
-    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat answers {rid, applied: true, inbox} on success and {rid, refused: <reason>} on refusal. A refused write includes inbox when a receipt holds the intent. For a root with provenance, devchat sets its machine to the verified one.',
+    description: 'Submit one devchat intent, the JSON the outbox holds (docs/layout.md, Intents). devchat answers {rid, applied: true, inbox} on success and {rid, refused: <reason>} on refusal. A refused write includes inbox when a receipt holds the intent. For a root with provenance or a start, devchat sets its machine to the verified one.',
     inputSchema: { type: 'object', required: ['v', 'rid', 'kind', 'by'] },
   },
   {
     name: 'item_list',
-    description: 'List work items. Omit repo for all projects, or pass null for Inbox.',
+    description: 'List work items. Omit repo for all projects, or pass null for Inbox. Pass thread for open items attached to that T3 thread in the caller’s verified environment.',
     inputSchema: {
       type: 'object', additionalProperties: false,
-      properties: { repo: { type: ['string', 'null'] }, status: { enum: itemGroups } },
+      properties: { repo: { type: ['string', 'null'] }, status: { enum: itemGroups }, thread: { type: 'string' } },
     },
   },
   {
@@ -88,23 +92,36 @@ const toolResult = (answer: object, isError = false) => ({ content: [{ type: 'te
 
 const itemPost = ({ text, labels, createdAt }: MessageView) => ({ text, labels, createdAt })
 
-async function listItems(port: BoardPort, { repo, status }: z.infer<typeof listArgs>) {
+const itemRoot = (root: MessageView, machines: Settings['machines']) => {
+  const attachment = attachmentOf(root.labels)
+  return {
+    ...itemPost(root),
+    group: groupOf(root.labels),
+    ...(attachment && { attachment: { ...attachment, env: originEnv(attachment, machines) } }),
+  }
+}
+
+async function listItems({ port, query: { repo, status, thread }, machines, env }: {
+  port: BoardPort; query: z.infer<typeof listArgs>; machines: Settings['machines']; env: string | undefined
+}) {
   const threads = await allThreads(port, { channel: channels.work })
   const items = threads.flatMap(({ message }) => {
     const { labels } = message
     if (!labels.rid || (repo !== undefined && labels.repo?.toLowerCase() !== repo?.toLowerCase())) return []
-    const group = groupOf(labels)
-    return status !== undefined && status !== group ? [] : [{ ...itemPost(message), group }]
+    const item = itemRoot(message, machines)
+    if (thread !== undefined && (env === undefined || item.attachment?.env !== env
+      || item.attachment.thread !== thread || item.group === 'done')) return []
+    return status !== undefined && status !== item.group ? [] : [item]
   })
   return { items }
 }
 
-async function showItem(port: BoardPort, { rid }: z.infer<typeof showArgs>) {
+async function showItem({ port, rid, machines }: { port: BoardPort; rid: string; machines: Settings['machines'] }) {
   const post = await findOwn(port, `app:${rid}`)
   if (!post || post.deleted || post.re !== null || post.channel !== channels.work) return { item: null }
   const { root, replies } = await readWholeThread(port, post.id)
   if (root.deleted) return { item: null }
-  return { item: { ...itemPost(root), group: groupOf(root.labels), replies: replies.filter(({ deleted }) => !deleted).map(itemPost) } }
+  return { item: { ...itemRoot(root, machines), replies: replies.filter(({ deleted }) => !deleted).map(itemPost) } }
 }
 
 /**
@@ -175,7 +192,9 @@ export function createMcpRoute({ settings, whois, hostname, writer, openBoard, v
       try {
         const port = createBoardPort(openBoard())
         const epoch = (await findOwn(port, boardMarker.id))?.labels.epoch ?? null
-        const result = 'rid' in query.data ? await showItem(port, query.data) : await listItems(port, query.data)
+        const { machines } = settings
+        const result = 'rid' in query.data ? await showItem({ port, rid: query.data.rid, machines })
+          : await listItems({ port, query: query.data, machines, env: machines[machine] })
         return rpcResult(response, id, toolResult({ epoch, ...result }))
       } catch (error) {
         console.error('devchat: MCP item read failed:', error instanceof Error ? error.message : error)

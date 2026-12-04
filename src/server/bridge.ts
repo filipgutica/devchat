@@ -8,9 +8,10 @@ import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, localD
 import { boardMarker, boardTextLimit, channels, isStorable, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
-import { launchTitle, originEnv } from './origins.ts'
+import { attachmentOf } from '../shared/items.ts'
+import { launchTitle } from './origins.ts'
 import { linkState, T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
-import { channelPages, findOwn, isAllowlisted, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
+import { canMirrorRepo, channelPages, findOwn, originEnv, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
 
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
 const messageChannels = [channels.work, channels.msg] as const
@@ -221,8 +222,7 @@ const summaryEnvelope = (id: string, key: string) => [
 /**
  * The envelope for a delivery to the root's own thread (hub plan §3.2): line 1, the user's whole
  * text, the question it answers as context (the post its `re` names, else the root), cut at 2,000
- * characters, how the answer reaches the user (`answerLine`: mirrored when `watched`, else with the
- * CLI), and last the attempt line. Only
+ * characters, how the answer reaches the user (mirrored when `watched`, else with the CLI), and last the attempt line. Only
  * line 1 and the last line are contract. The user's text passed the server guard when the UI route
  * wrote it; an agent's question never did, so the guard checks it here, whole and as quoted, and a
  * refused one is left out for a fixed line.
@@ -233,6 +233,11 @@ function originEnvelope({ id, key, message, root, replies, watched }: { id: stri
   const quoted = question.text.length > quoteLimit ? `${question.text.slice(0, quoteLimit)}…` : question.text
   const guarded = guardReason(question.text) !== null || guardReason(quoted) !== null
   const item = root.labels.rid ?? ''
+  // Item commands use the explicit rid even when the project in T3 differs from the filing repo.
+  const itemCommands = attachmentOf(root.labels)?.rid !== undefined || root.labels.repo === undefined
+  const comment = itemCommands ? 'devchat item comment' : 'devchat work note'
+  const answer = `${comment} ${item} --re ${id} "<text>"`
+  const done = itemCommands ? `devchat item update ${item} --done` : `devchat work done ${item}`
   return [
     envelopeLine(id),
     'The user answered in devchat:',
@@ -242,8 +247,8 @@ function originEnvelope({ id, key, message, root, replies, watched }: { id: stri
     guarded ? 'The question is held by devchat\'s guard; read it in devchat.' : quoted,
     '',
     watched
-      ? answerLine(item, id)
-      : `Answer with devchat work note ${item} --re ${id} "<text>"; use --ask only for a new question. Run devchat work done ${item} when the work is complete.`,
+      ? `Answer in this thread: devchat shows your final message to the user. Use \`${comment} --ask\` only for a new question. To close the item when the work is complete, post your answer with \`${answer}\` instead, then run \`${done}\`.`
+      : `Answer with ${answer}; use --ask only for a new question. Run ${done} when the work is complete.`,
     '',
     attemptLine(key),
   ].join('\n')
@@ -291,13 +296,6 @@ export function mirrorText({ text, truncated }: Pick<T3Message, 'text' | 'trunca
 
 /** The rid of the note that mirrors a delivery's answer: one per delivery, so no retry writes a second. */
 const mirrorRid = (id: string) => `t3-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`
-
-/**
- * How a watched thread answers the user (hub plan §3.2, §3.3): devchat mirrors the final message of
- * the turn the envelope starts, unless the thread's own `work note --re` answered first. A plain
- * `work done` sends nothing while the user's answer waits, so closing the item takes the note first.
- */
-const answerLine = (item: string, id: string) => `Answer in this thread: devchat shows your final message to the user. Use \`devchat work note --ask\` only for a new question. To close the item when the work is complete, post your answer with \`devchat work note ${item} --re ${id} "<text>"\` instead, then run \`devchat work done ${item}\`.`
 
 /** Whether a delivery ID is a morning summary's, `summary@<date>`. */
 const isSummaryId = (id: string) => parseDeliveryId(id)?.kind === 'summary'
@@ -371,13 +369,14 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * its `machine` (`originEnv`). Null when the root lacks either, as a message root in `msg` does.
    */
   const originOf = (root: MessageView) => {
-    const { thread } = root.labels
-    const env = originEnv(root.labels, machines)
-    return thread !== undefined && env !== undefined ? { thread, env } : null
+    const attachment = attachmentOf(root.labels)
+    if (!attachment) return null
+    const env = originEnv(attachment, machines)
+    return env === undefined ? null : { ...attachment, env }
   }
 
   /** Whether a message under this root goes to its own thread on a machine the map gives, as the root names no `env`. */
-  const derived = (root: MessageView) => root.labels.env === undefined && originOf(root) !== null
+  const derived = (root: MessageView) => attachmentOf(root.labels)?.env === undefined && originOf(root) !== null
 
   /**
    * Whether `message` was written before the app's start that recorded `boundary`. Undefined when the
@@ -557,8 +556,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const date = localDate(now())
     const to = origin ? origin.thread : await dayThread(date)
     // The record keeps the `env` it was sent to, derived or not, so a later run sends to the same machine.
-    const { repo, machine, thread, dest } = root.labels
-    const env = origin?.env ?? root.labels.env
+    const { repo, dest } = root.labels
+    const { machine, thread, env } = origin ?? attachmentOf(root.labels) ?? (root.labels.item === '1' ? {} : root.labels)
     const { channel, ...record } = deliveryRecord({
       id,
       kind: message === root ? 'order' : 'answer',
@@ -625,8 +624,8 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
 
   /** Whether `message` may be a message to deliver, from its own labels alone: a launch root is one until T3 started its thread. */
   const isCandidate = (message: MessageView) => !message.deleted && message.labels.by === 'user'
-    && message.labels.fwd === undefined && message.labels.rid !== undefined
-    && (message.re === null ? message.channel === channels.msg || (isLaunchRoot(message) && message.labels.thread === undefined) : message.labels.kind === 'answer')
+    && message.labels.local !== '1' && message.labels.fwd === undefined && message.labels.rid !== undefined
+    && (message.re === null ? message.channel === channels.msg || (isLaunchRoot(message) && !attachmentOf(message.labels)) : message.labels.kind === 'answer')
 
   /**
    * Whether T3 confirms the thread is gone: a read that answers `thread-missing`. Any other
@@ -654,7 +653,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const shown = message.re === null ? root : replies.find((reply) => reply.id === message.id)
     const asked = shown?.labels.re === undefined
       || replies.some((reply) => !reply.deleted && reply.labels.rid === shown.labels.re && reply.labels.kind === 'ask')
-    if (root.deleted || !shown || shown.deleted || shown.labels.fwd !== undefined || !asked) return null
+    if (root.deleted || !shown || !isCandidate(shown) || !asked) return null
     return { shown, root, replies }
   }
 
@@ -723,6 +722,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     return forward({
       port, state, id, record, env, target: null,
       call: async (key) => t3.launch({ title, projectId: project, model, message: `${root.text}\n\n${attemptLine(key)}`, clientRequestId: id, ...await onMachine(env) }),
+      // Legacy Send work created a root before its thread existed. Keep that completion write.
       mark: async ({ threadId }) => setLabelsUnlessDeleted(port, root.id, { set: { thread: threadId ?? '', title, fwd: threadId ?? '' } }),
       ...(mirrors(root) ? { watch: ({ threadId }: Taken) => ({ root: id, thread: threadId ?? '', env }) } : {}),
     })
@@ -733,7 +733,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * mirror set, a work root whose repo is on the allowlist. A thread devchat started itself is H4's.
    */
   const mirrors = (root: MessageView) => mirror !== undefined && root.channel === channels.work && root.labels.rid !== undefined
-    && root.labels.repo !== undefined && isAllowlisted(root.labels.repo, mirror.allowlist)
+    && canMirrorRepo(root.labels.repo, mirror.allowlist)
 
   /**
    * Sends a try of a delivery whose record is written and usable, or settles it from its earlier
@@ -1117,7 +1117,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
         await settle('ended')
         continue
       }
-      const { machine, harness } = root.labels
+      const { machine, harness } = attachmentOf(root.labels) ?? {}
       const written = await mirror.write({ root: watch.root, re: id, rid: mirrorRid(id), by: `${machine ?? 'devchat'}-${harness ?? 't3'}`, text })
       if (written === 'refused') console.error(`devchat: bridge: the board refused the answer to out:${id}; it is not mirrored`)
       await settle(written === 'refused' ? null : 'answered')

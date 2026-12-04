@@ -1,16 +1,17 @@
+import { attachmentFields } from '../shared/items.ts'
 import { channels } from '../shared/layout.ts'
 
 type Labels = Record<string, string>
 
 /** The root labels the fold owns: every other root label is set once, when the root is written. */
 export const isStateLabel = (key: string) => key === 'status' || key === 'ask' || key === 'turn' || key === 'dest'
-  || key === 'stage' || key.startsWith('pr.')
+  || key === 'stage' || key === 'att' || key.startsWith('att.') || key.startsWith('pr.')
 
 /**
  * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
  * writer then folds every thread again once, so existing roots get them too.
  */
-export const foldVersion = 3
+export const foldVersion = 4
 
 /**
  * A root's state labels from its own labels and its replies' labels, in board log order: the §2
@@ -36,6 +37,20 @@ export function foldState({ channel, root, replies }: { channel: string; root: L
     delete state.turn
   }
   for (const post of replies) {
+    // Starting changes metadata even while an answer is pending.
+    if (work && post.kind === 'start') {
+      state.stage = 'started'
+      if (state.status === 'done' || state.status === 'dropped') state.status = 'open'
+      if (post.mv === '1' && post.thread !== undefined && post.rid !== undefined) {
+        state.att = post.rid
+        for (const field of attachmentFields) {
+          const value = post[field]
+          if (value === undefined) delete state['att.' + field]
+          else state['att.' + field] = value
+        }
+      }
+      continue
+    }
     const fromUser = post.by === 'user'
     const answersTurn = post.re !== undefined && post.re === state.turn
     if (!fromUser && state.ask === 'answered' && !answersTurn) continue

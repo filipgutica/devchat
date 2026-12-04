@@ -568,6 +568,19 @@ const blockedByPending = (labels, post) => post.by !== 'user' && labels.ask === 
 /** Returns a root's labels after one more post in its thread, `post` being that post's labels (spec §2). */
 export const foldStep = (labels, post, channel) => {
   const state = { ...labels }
+  if (channel === workChannel && post.kind === 'start') {
+    state.stage = 'started'
+    if (isResolved(state)) state.status = 'open'
+    if (post.mv === '1' && post.thread !== undefined && post.rid !== undefined) {
+      state.att = post.rid
+      for (const field of ['machine', 'env', 'thread', 'harness', 'title']) {
+        const key = 'att.' + field
+        if (post[field] === undefined) delete state[key]
+        else state[key] = post[field]
+      }
+    }
+    return state
+  }
   if (blockedByPending(state, post)) return state
   if (Object.hasOwn(foldRows, post.kind)) foldRows[post.kind](state, post, channel)
   return state
@@ -701,7 +714,7 @@ const postLabelsOf = (intent) => definedLabels({
 })
 // The app writes a resolve and a queue with fixed text, because Board refuses a post with none.
 // The coordinator's `done` under a message root keeps its closing text.
-const replyTextOf = (intent) => ({ done: intent.text || 'Resolved.', drop: 'Dropped.', queue: 'Queued.' })[intent.kind] ?? intent.text
+const replyTextOf = (intent) => ({ start: 'Started.', done: intent.text || 'Resolved.', drop: 'Dropped.', queue: 'Queued.' })[intent.kind] ?? intent.text
 
 const saveLocalRoot = ({ kind, text, labels = {}, identity, config, env, rid = newRid(kind) }) => {
   writeJsonAtomic(join(localDir(env), `${rid}.json`), localRoot({ kind, text, labels, identity, config, rid }))
@@ -749,6 +762,7 @@ const intentShapes = {
   todo: { channel: todoChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: ['thread', 'harness'] },
   item: { channel: workChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by'], optional: ['repo', 'issue', 'machine', 'harness'] },
   work: { channel: workChannel, required: ['v', 'rid', 'kind', 'channel', 'text', 'by', 'repo', 'machine'], optional: ['thread', 'issue', 'harness'] },
+  start: { required: ['v', 'rid', 'kind', 'root', 'by'], optional: ['machine', 'thread', 'harness'] },
   note: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re', 'pr'] },
   ask: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re', 'block'] },
   done: { required: ['v', 'rid', 'kind', 'root', 'text', 'by'], optional: ['re'] },
@@ -787,7 +801,7 @@ const canonicalIntent = (intent) => {
   return Object.fromEntries([...required, ...optional].filter((key) => intent[key] !== undefined).map((key) => [key, intent[key]]))
 }
 const requestBodyOf = (intent) => JSON.stringify({ channel: 'inbox', id: intent.rid, text: JSON.stringify(intent) })
-const intentNouns = { item: 'item', todo: 'todo', work: 'goal', note: 'note', ask: 'question', done: 'closing reply', msg: 'message', ack: 'acknowledgement' }
+const intentNouns = { item: 'item', start: 'start', todo: 'todo', work: 'goal', note: 'note', ask: 'question', done: 'closing reply', msg: 'message', ack: 'acknowledgement' }
 
 // The board epoch an intent is queued for: the one in the configured board's snapshot, or null when
 // this machine has no readable snapshot of that board. Sync holds a file whose epoch has changed.
@@ -815,7 +829,7 @@ const intentSize = ({ fields, rid, profile }) => JSON.stringify(canonicalIntent(
  */
 const queueIntent = ({ fields, repo, lane = 'repo', config, env, epoch = intendedEpoch({ config, env }), rid = newRid(fields.kind), profile = profileOf(config.machine, sessionKeyOf(env).key?.harness), contract }) => {
   const harness = sessionKeyOf(env).key?.harness
-  const needsMcp = fields.kind === 'item' || (fields.kind !== 'todo' && (harness === 'codex' || harness === 't3'))
+  const needsMcp = fields.kind === 'item' || fields.kind === 'start' || (fields.kind !== 'todo' && (harness === 'codex' || harness === 't3'))
   const intent = canonicalIntent({ ...fields, v: 1, rid, by: profile })
   const size = intentSize({ fields, rid, profile })
   if (size > boardTextLimit) {
@@ -922,7 +936,7 @@ const intentProblem = ({ entry, body, intent, config }) => {
 // none otherwise, and a reply never the release 3 or 4 one.
 const contractFits = ({ entry, intent }) => {
   if (entry.contract === itemContract) return intent.kind !== 'todo'
-  if (intent.kind === 'item') return false
+  if (intent.kind === 'item' || intent.kind === 'start') return false
   if (intent.by === coordinator) return entry.contract === messageContract
   if (entry.lane === 'work') return entry.contract === guideContract
   if (isRootKind(intent.kind)) return entry.contract === (carriesOrigin(intent) ? originContract : undefined)
@@ -935,7 +949,7 @@ const numericFields = new Set(['v', 'block', 'summary', 'work'])
 // A resolve and a queue have no text: the app writes their fixed text. An ack has no text field. Only the coordinator closes
 // a message with its own text.
 const textFits = (intent) => {
-  if (intent.kind === 'ack') return intent.text === undefined
+  if (intent.kind === 'ack' || intent.kind === 'start') return intent.text === undefined
   if (intent.kind === 'queue' || intent.kind === 'drop') return intent.text === ''
   if (intent.kind === 'done' && (intent.text === '' || intent.by !== coordinator)) return intent.text === ''
   return isValidText(intent.text)
@@ -2341,11 +2355,11 @@ const workStart = async ({ args, env, cwd, out }) => {
 }
 
 const workNote = async ({ args, env, cwd, out, itemCommand = false }) => {
-  const command = itemCommand ? 'item comment <rid>' : 'work note [<rid>]'
+  const command = itemCommand ? 'item comment [<rid>]' : 'work note [<rid>]'
   const usage = `usage: devchat ${command} "<text>" [--pr <url>] [--ask|--blocked] [--re <id>]`
   const options = { pr: { type: 'string' }, ask: { type: 'boolean' }, blocked: { type: 'boolean' }, re: { type: 'string' } }
   const { values, positionals } = parseCommand({ args, options, usage })
-  if (positionals.length < (itemCommand ? 2 : 1) || positionals.length > 2 || (values.ask && values.blocked)) throw new UsageError(usage)
+  if (positionals.length < 1 || positionals.length > 2 || (values.ask && values.blocked)) throw new UsageError(usage)
   const question = values.ask || values.blocked
   if (question && values.pr !== undefined) throw new UsageError('--pr goes on a plain note, not on a question')
   const [prefix, text] = positionals.length === 2 ? positionals : [undefined, positionals[0]]
@@ -2367,15 +2381,18 @@ const workNote = async ({ args, env, cwd, out, itemCommand = false }) => {
   }
 }
 
-const workResolve = (kind) => async ({ args, env, cwd, out, itemCommand = false }) => {
-  const usage = itemCommand ? 'usage: devchat item update <rid> --done [--re <id>]' : `usage: devchat work ${kind} ${kind === 'done' ? '[<rid>]' : '<rid>'} [--re <id>]`
-  const { values, positionals } = parseCommand({ args, options: { re: { type: 'string' }, ...(itemCommand ? { done: { type: 'boolean' } } : {}) }, usage })
-  if (positionals.length > 1 || (kind === 'drop' && positionals.length !== 1) || (itemCommand && (positionals.length !== 1 || !values.done))) throw new UsageError(usage)
-  const re = values.re === undefined ? undefined : requireRid({ value: values.re, name: '--re' })
+const workResolve = (kind) => async ({ args, env, cwd, out }) => {
+  const usage = `usage: devchat work ${kind} ${kind === 'done' ? '[<rid>]' : '<rid>'} [--re <id>]`
+  const { values, positionals } = parseCommand({ args, options: { re: { type: 'string' } }, usage })
+  if (positionals.length > 1 || (kind === 'drop' && positionals.length !== 1)) throw new UsageError(usage)
   const config = readConfig(env)
   // A worker closes a message it picked up with `work done`; `work drop` names work items only.
-  const target = itemCommand ? await findItem({ id: positionals[0], config, env, cwd, out })
-    : findTarget({ prefix: positionals[0], channels: kind === 'done' ? workChannels : [workChannel], openOnly: true, config, env, cwd })
+  const target = findTarget({ prefix: positionals[0], channels: kind === 'done' ? workChannels : [workChannel], openOnly: true, config, env, cwd })
+  return resolveItem({ target, kind, values, config, env, cwd, out })
+}
+
+const resolveItem = async ({ target, kind, values, config, env, cwd, out, itemCommand = false }) => {
+  const re = values.re === undefined ? undefined : requireRid({ value: values.re, name: '--re' })
   if (itemCommand && !isOpen(target)) throw new UsageError(`${target.rid} is already resolved`)
   if (target.source !== 'local') boardWriteTo({ target, config, env, cwd })
   // While the view shows a pending reply, a resolve without `re` sends nothing: the app would
@@ -2574,8 +2591,18 @@ const itemList = async ({ args, env, cwd, out }) => {
 }
 
 const findItem = async ({ id, config, env, cwd, out }) => {
-  requireRid({ value: id, name: 'item id' })
   const context = itemContext({ config, env, cwd })
+  if (id === undefined) {
+    if (!context.board || !env.T3CODE_THREAD_ID) throw new UsageError('give the item rid: this session cannot look up a T3 thread on the board')
+    const thread = requireLabel({ value: env.T3CODE_THREAD_ID, name: 'T3CODE_THREAD_ID' })
+    const found = await itemRead({ name: 'item_list', args: { thread }, config, env, out, fallback: 'Could not look up this T3 thread' })
+    if (!found) throw new UsageError('give the item rid to use the saved view')
+    const matches = found.items.map(({ labels }) => labels.rid)
+    if (matches.length === 0) throw new UsageError('no open item belongs to this T3 thread: give its rid')
+    if (matches.length > 1) throw new UsageError(`${matches.length} open items belong to this T3 thread: give one rid of ${matches.join(', ')}`)
+    id = matches[0]
+  }
+  requireRid({ value: id, name: 'item id' })
   const local = context.local.find(({ rid }) => rid === id)
   if (local) return local
   if (context.board) {
@@ -2593,10 +2620,23 @@ const itemShow = async ({ args, env, cwd, out }) => {
   showConversation({ item, out, status: itemGroup(item), itemCommand: true })
 }
 
+const itemUpdate = async ({ args, env, cwd, out }) => {
+  const usage = 'usage: devchat item update [<rid>] --start | --done [--re <id>]'
+  const options = { start: { type: 'boolean' }, done: { type: 'boolean' }, re: { type: 'string' } }
+  const { values, positionals } = parseCommand({ args, options, usage })
+  if (positionals.length > 1 || Boolean(values.start) === Boolean(values.done) || (values.start && values.re !== undefined)) throw new UsageError(usage)
+  const config = readConfig(env)
+  const target = await findItem({ id: positionals[0], config, env, cwd, out })
+  if (values.done) return resolveItem({ target, kind: 'done', values, config, env, cwd, out, itemCommand: true })
+  const thread = env.T3CODE_THREAD_ID ? requireLabel({ value: env.T3CODE_THREAD_ID, name: 'T3CODE_THREAD_ID' }) : undefined
+  const fields = { kind: 'start', machine: config.machine, thread, harness: sessionKeyOf(env).key?.harness }
+  await writeReply({ target, fields, config, env, cwd, out })
+}
+
 const itemCommands = {
   add: itemAdd, list: itemList, show: itemShow,
   comment: (context) => workNote({ ...context, itemCommand: true }),
-  update: (context) => workResolve('done')({ ...context, itemCommand: true }),
+  update: itemUpdate,
 }
 
 const item = ({ args: [subcommand, ...args], ...context }) => {

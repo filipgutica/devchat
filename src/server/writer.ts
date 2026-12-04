@@ -6,7 +6,8 @@ import { z } from 'zod'
 import {
   appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, refusalReasons, type Intent, type LaunchWrite, type RefusalReason, type UserPostWrite,
 } from '../shared/layout.ts'
-import type { Settings } from '../host/settings.ts'
+import { machineKey, type Settings } from '../host/settings.ts'
+import { attachmentOf } from '../shared/items.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import { cancelInboxSchedules, createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, foldVersion, isStateLabel, stateChange } from './fold.ts'
@@ -104,16 +105,22 @@ export async function setLabelsUnlessDeleted(port: BoardPort, id: string, change
   }
 }
 
+const stateOf = (root: MessageView, replies: MessageView[]) =>
+  foldState({ channel: root.channel, root: root.labels, replies: replies.filter(({ deleted }) => !deleted).map(({ labels }) => labels) })
+
+/** Use the attachment from the committed posts, even if the root projection is stale. */
+const foldedAttachment = (root: MessageView, state: Labels) => attachmentOf(state.att === undefined ? { ...root.labels, att: undefined } : state)
+
 /**
  * Refolds a thread from its root and writes the labels that changed (§2, "State is a fold"): the
  * root's state labels, and `react` on each post the user reacted to, root included, which shows
  * the newest live reaction to it and goes when none is left. The user's own replies, answers and
  * reactions, take no reaction, so their `react` is the one they were written with.
  */
-async function foldThread(port: BoardPort, rootId: string) {
+export async function foldThread(port: BoardPort, rootId: string) {
   const { root, replies } = await readWholeThread(port, rootId)
   const live = replies.filter(({ deleted }) => !deleted)
-  const state = foldState({ channel: root.channel, root: root.labels, replies: live.map(({ labels }) => labels) })
+  const state = stateOf(root, replies)
   const change = stateChange(root.labels, state)
   if (change) await setLabelsUnlessDeleted(port, root.id, change)
   if (root.deleted) return state
@@ -134,6 +141,19 @@ export const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
   return owner !== undefined && allowlist.some((entry) => entry.toLowerCase() === owner)
 }
 
+/**
+ * The T3 environment of the machine a todo or work root came from: its `env` label, or, for a root
+ * written before the host had a machine map (release 1.4.0) or under a name the map spells in
+ * another case, the map's entry for its `machine`, matched ignoring case. Derived each time and
+ * never written to the root: the writer set `env` once, from the intent, and nothing rewrites it.
+ * Undefined when neither names one.
+ */
+export function originEnv(labels: Readonly<Record<string, string | undefined>>, machines: Readonly<Record<string, string>>) {
+  if (labels.env !== undefined) return labels.env
+  const key = labels.machine === undefined ? undefined : machineKey(machines, labels.machine)
+  return key === undefined ? undefined : machines[key]
+}
+
 /** The PR number of a pull request URL, for its `pr.<n>` label, or null. */
 const prNumber = (url: string) => /\/pull\/(\d{1,9})\/?$/.exec(new URL(url).pathname)?.[1] ?? null
 const issueRef = /^(?:https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d{1,9})\/?|([^/]+\/[^/]+)#(\d{1,9})|#?(\d{1,9}))$/iu
@@ -146,6 +166,9 @@ function normalizedIssue(value: string, repo: string | undefined) {
   const [, urlRepo, urlNumber, shortRepo, shortNumber, bareNumber] = match
   return `${(urlRepo ?? shortRepo ?? repo ?? '').toLowerCase()}#${Number(urlNumber ?? shortNumber ?? bareNumber)}`
 }
+
+/** Inbox items have no filing repo; project items still follow the allowlist. */
+export const canMirrorRepo = (repo: string | undefined, allowlist: readonly string[]) => repo === undefined || isAllowlisted(repo, allowlist)
 
 const hasGuardedField = (intent: Intent) => Object.values(intent).some((value) => typeof value === 'string' && guardReason(value) !== null)
 
@@ -299,6 +322,20 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (intent.kind === 'queue') {
       return withDigest({ text: 'Queued.', labels: definedLabels({ rid: intent.rid, by: intent.by, kind: intent.kind, dest: intent.dest }) })
     }
+    if (intent.kind === 'start') {
+      const { machine, thread, harness } = intent
+      const tuple = [intent.kind, intent.root, intent.by, machine, thread, harness, verified]
+      const req = `1:${createHash('sha256').update(JSON.stringify(tuple)).digest('hex')}`
+      const env = verified && machine !== undefined && Object.hasOwn(settings.machines, machine) ? settings.machines[machine] : undefined
+      return withDigest({
+        text: 'Started.',
+        labels: definedLabels({
+          rid: intent.rid, by: intent.by, kind: intent.kind, req,
+          machine: verified ? machine : undefined, env, thread: verified ? thread : undefined,
+          harness: verified ? harness : undefined, mv: verified ? '1' : undefined,
+        }),
+      })
+    }
     const labels = definedLabels({ rid: intent.rid, by: intent.by, kind: intent.kind, re: intent.re })
     if (intent.kind === 'note' && intent.pr !== undefined) {
       const number = prNumber(intent.pr)
@@ -315,6 +352,10 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   function isReplay(intent: PostIntent, written: MessageView, post: { text: string; labels: Labels }, target: MessageView | null) {
     if (intent.kind === 'item' && written.labels.req !== undefined) {
       return !written.deleted && written.channel === intent.channel && written.re === null && written.labels.req === post.labels.req
+    }
+    if (intent.kind === 'start') {
+      return !written.deleted && target !== null && written.channel === target.channel && written.re === target.id
+        && written.labels.req === post.labels.req
     }
     if (!('root' in intent)) {
       const labels = { ...post.labels }
@@ -361,6 +402,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
       if (target.channel !== channels.msg || target.labels.by !== 'user') return 'root'
       return intent.dest !== undefined && !isAllowlisted(intent.dest, settings.allowlist) ? 'repo' : null
     }
+    if (intent.kind === 'start' && target.channel !== channels.work) return 'root'
     if (intent.kind === 'done' && intent.text !== '' && target.channel !== channels.msg) return 'invalid'
     if (target.channel !== channels.msg || intent.by === 'coordinator') return null
     const { replies } = await readWholeThread(port, target.id)
@@ -381,6 +423,18 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
       // Pending guard, from a fresh fold: the root's labels may predate a crash.
       const state = await foldThread(port, target.id)
       if (state.ask === 'answered' && intent.re !== state.turn) return 'pending'
+    }
+    if (intent.kind === 'start') {
+      const { root, replies } = await readWholeThread(port, target.id)
+      const attachment = foldedAttachment(root, stateOf(root, replies))
+      if (attachment) {
+        return post.labels.thread === attachment.thread && post.labels.env === originEnv(attachment, settings.machines) ? null : 'attached'
+      }
+      // A legacy Send work root reserves its own start until the bridge stops it.
+      if (root.labels.by === 'user' && root.labels.mv === '1' && root.labels.project !== undefined && root.labels.model !== undefined) {
+        const record = await findOwn(port, `out:${intent.root}`)
+        if (record?.labels.undeliverable === undefined) return 'starting'
+      }
     }
     const reply = await writeCanonical(() => port.reply(target.id, { id: `app:${intent.rid}`, ...post }))
     if (typeof reply === 'string') return reply === 'taken' ? 'rid' : reply
@@ -510,7 +564,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   /** MCP saves and applies new writes in the writer's queue, with provenance on the receipt itself. */
   async function postIntent({ intent: submitted, machine }: { intent: Intent; machine: string | null }): Promise<PostDecision> {
     const port = createBoardPort(openBoard())
-    const receiptMachine = submitted.kind === 'work' || ((submitted.kind === 'todo' || submitted.kind === 'item') && submitted.work === undefined) ? machine : null
+    const receiptMachine = submitted.kind === 'start' || submitted.kind === 'work' || ((submitted.kind === 'todo' || submitted.kind === 'item') && submitted.work === undefined) ? machine : null
     const intent = receiptMachine === null ? submitted : { ...submitted, machine: receiptMachine }
     const { rid } = intent
     const id = mcpInboxId(rid)
@@ -548,6 +602,14 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const decision = await decisionOf(port, rid, await port.getPost(id))
     if (!decision) throw new Error('the pass did not decide the app\'s inbox post')
     return decision
+  }
+
+  async function answerLocalLabel({ port, root, state }: { port: BoardPort; root: MessageView; state: Labels }) {
+    const attachment = foldedAttachment(root, state)
+    // A bridge can see the answer as soon as it is written. Repair a previously interrupted
+    // attachment projection first, so the new answer cannot be routed as if it were unbound.
+    if (attachment?.rid !== undefined && attachment.rid !== root.labels.att) await foldThread(port, root.id)
+    return attachment === null ? '1' : undefined
   }
 
   /** The live root a UI write goes under, in one of `channels`, or null. */
@@ -592,11 +654,18 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const id = `app:${write.rid}`
     const written = await findOwn(port, id)
     if (written) {
+      if (write.kind === 'answer' && written.labels.local === '1') post.labels.local = '1'
       if (!isWrittenAs(written, post)) return { refused: 'conflict' }
       return { rid: write.rid, state: await foldThread(port, written.re ?? written.id), replayed: true }
     }
     const refused = await checkNewUserPost(port, write, post)
     if (refused) return { refused }
+    if (write.kind === 'answer' && post.channel === channels.work && post.parent !== null) {
+      const { root, replies } = await readWholeThread(port, post.parent)
+      if (root.deleted) return { refused: 'root' }
+      const local = await answerLocalLabel({ port, root, state: stateOf(root, replies) })
+      if (local !== undefined) post.labels.local = local
+    }
     const { channel, parent, ...content } = post
     const message = await writeCanonical(() => (parent ? port.reply(parent, { id, ...content }) : port.post(channel, { id, ...content })))
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
@@ -616,23 +685,26 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (!root) return { refused: 'root' }
     const target = write.re === write.root ? root : await findOwn(port, `app:${write.re}`)
     if (!target || target.deleted || (target !== root && (target.re !== root.id || target.labels.by === 'user'))) return { refused: 're' }
-    const planned = (kind: 'answer' | 'react') => withDigest({
+    const planned = (kind: 'answer' | 'react', local?: string) => withDigest({
       channel: root.channel,
       parent: root.id,
       text: reactionText(write.react, target.labels.kind === 'ask'),
-      labels: { rid: write.rid, by: 'user', kind, react: write.react, re: write.re },
+      labels: definedLabels({ rid: write.rid, by: 'user', kind, react: write.react, re: write.re, local }),
     })
     const id = `app:${write.rid}`
     const written = await findOwn(port, id)
     if (written) {
       const { kind } = written.labels
-      if ((kind !== 'answer' && kind !== 'react') || !isWrittenAs(written, planned(kind))) return { refused: 'conflict' }
+      if ((kind !== 'answer' && kind !== 'react') || !isWrittenAs(written, planned(kind, written.labels.local))) return { refused: 'conflict' }
       return { rid: write.rid, state: await foldThread(port, root.id), replayed: true }
     }
     // The thread as its posts fold now, not the root's labels: a crash can leave those behind.
-    const state = await foldThread(port, root.id)
+    const { root: current, replies } = await readWholeThread(port, root.id)
+    if (current.deleted) return { refused: 'root' }
+    const state = stateOf(current, replies)
     const accepted = target.labels.kind === 'ask' && state.ask === 'open' && state.turn === write.re
-    const { text, labels } = planned(accepted ? 'answer' : 'react')
+    const local = accepted && root.channel === channels.work ? await answerLocalLabel({ port, root: current, state }) : undefined
+    const { text, labels } = planned(accepted ? 'answer' : 'react', local)
     const message = await writeCanonical(() => port.reply(root.id, { id, text, labels }))
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
     return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
@@ -701,7 +773,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const port = createBoardPort(openBoard())
     if (by === 'user') return 'refused'
     const target = await userWriteRoot(port, rootRid, [channels.work])
-    if (!target || target.labels.repo === undefined || !isAllowlisted(target.labels.repo, settings.allowlist)) return 'refused'
+    if (!target || !canMirrorRepo(target.labels.repo, settings.allowlist)) return 'refused'
     const { replies } = await readWholeThread(port, target.id)
     if (replies.some(({ deleted, labels }) => !deleted && labels.re === re && labels.by !== 'user')) return 'answered'
     const id = `app:${rid}`

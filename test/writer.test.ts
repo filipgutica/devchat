@@ -123,6 +123,7 @@ function intentFor(channel: 'todos' | 'work' | 'msg', { text, labels }: { text: 
       return channel === 'work'
         ? { v: 1, rid, by, kind: item === '1' ? 'item' : 'work', channel, text, ...(repo ? { repo } : {}) }
         : { v: 1, rid, by, kind: 'todo', channel, text, ...(repo ? { repo } : {}) }
+    case 'start': return { v: 1, rid, by, root, kind }
     case 'queue': return { v: 1, rid, by, root, kind, text: '', ...(dest ? { dest } : {}) }
     case 'note': return { ...reply, kind, text, ...(pr ? { pr } : {}) }
     case 'ask': return { ...reply, kind, text, ...(block === '1' ? { block: 1 } : {}) }
@@ -893,7 +894,7 @@ test('A 👍 on an open ask writes one accepted reaction with the fixed text and
   const tap = { kind: 'react', rid: ui(1), root: 'work-1', re: 'ask-1', react: 'up' } as const
   const first = await host.writer().writeUser(tap)
   assert.deepEqual(first, { rid: ui(1), state: { status: 'open', stage: 'started', ask: 'answered', turn: ui(1) }, replayed: false })
-  const accepted = { text: approve, labels: { rid: ui(1), by: 'user', kind: 'answer', react: 'up', re: 'ask-1' } }
+  const accepted = { text: approve, labels: { rid: ui(1), by: 'user', kind: 'answer', react: 'up', re: 'ask-1', local: '1' } }
   assert.deepEqual(await host.canonical(ui(1)).then((post) => post && { text: post.text, labels: post.labels }), accepted)
   assert.equal((await host.canonical('ask-1'))?.labels.react, 'up')
 
@@ -1074,4 +1075,64 @@ test('No intent can carry via: the label is the app\'s own, for an answer it mir
   await host.writer().pass()
   assert.equal((await host.messages('inbox')).find(({ labels }) => labels.refused !== undefined)?.labels.refused, 'invalid')
   assert.equal(await host.canonical('note-1'), null)
+})
+
+test('start verifies the attachment on receipt recovery and refuses a competing thread despite stale root labels', async (t) => {
+  const host = await startHost(t, { machines: { laptop: 'env-laptop', desktop: 'env-desktop' } })
+  const item = { ...base, rid: 'item-start', kind: 'item', channel: 'work', text: 'Plan the export.', harness: 'claude' } as const
+  await host.writer().post({ intent: item, machine: 'desktop' })
+  const before = await host.rootLabels(item.rid)
+  const intent = { ...base, rid: 'start-1', kind: 'start', root: item.rid, machine: 'desktop', thread: 'thread-1', harness: 'codex' } as const
+  await assert.rejects(host.writer(({ id }) => id === 'mcp:start-1').post({ intent, machine: 'laptop' }), /crash/)
+  await assert.rejects(host.writer(({ method, id }) => method === 'reply' && id === 'app:start-1').pass(), /crash/)
+  assert.deepEqual(await host.rootLabels(item.rid), before)
+
+  const writer = host.writer()
+  assert.ok('applied' in await writer.post({ intent, machine: 'laptop' }))
+  const root = await host.owner.posted('app:item-start')
+  await host.owner.label(root.id, { set: { stage: 'planned' }, unset: ['att', 'att.thread', 'att.env', 'att.machine', 'att.harness'] })
+  const other = { ...intent, rid: 'start-2', thread: 'thread-2' }
+  assert.partialDeepStrictEqual(await writer.post({ intent: other, machine: 'laptop' }), { refused: 'attached' })
+  await writer.writeUser({ kind: 'answer', rid: ui(62), root: item.rid, text: 'From the committed attachment.' })
+  assert.equal((await host.canonical(ui(62)))?.labels.local, undefined)
+  assert.ok('applied' in await writer.post({ intent: { ...intent, rid: 'start-same' }, machine: 'laptop' }))
+  assert.equal(await host.canonical('start-same'), null)
+  assert.deepEqual(await host.rootLabels(item.rid), {
+    ...before, stage: 'started', ask: 'answered', turn: ui(62), att: 'start-1', 'att.thread': 'thread-1', 'att.machine': 'laptop', 'att.env': 'env-laptop', 'att.harness': 'codex',
+  })
+  for (const changes of [{ thread: 'thread-2' }, { harness: 't3' }]) {
+    const inbox = await host.submit({ ...intent, machine: 'laptop', ...changes }, 'retry-' + Object.keys(changes)[0])
+    await writer.pass()
+    assert.equal((await host.messages('inbox')).find(({ id }) => id === inbox)?.labels.refused, 'rid')
+  }
+})
+
+test('a direct start advances stage but a verified request cannot replay that unverified binding', async (t) => {
+  const host = await startHost(t, { machines: { laptop: 'env-laptop' } })
+  const writer = host.writer()
+  await host.submit({ ...base, rid: 'item-inbox', kind: 'item', channel: 'work', text: 'Plan the import.' })
+  const intent = { ...base, rid: 'start-direct', kind: 'start', root: 'item-inbox', machine: 'laptop', thread: 'thread-1', harness: 'codex' } as const
+  await host.submit(intent)
+  await writer.pass()
+  const labels = await host.rootLabels('item-inbox')
+  assert.equal(groupOf(labels), 'in-progress')
+  assert.equal(labels.att, undefined)
+  assert.equal((await host.canonical(intent.rid))?.labels.thread, undefined)
+  assert.deepEqual(await writer.post({ intent, machine: 'laptop' }), { rid: intent.rid, refused: 'rid' })
+  for (const changes of [{}, { thread: 'different' }, { harness: 't3' }]) {
+    const inbox = await host.submit({ ...intent, ...changes }, 'retry-' + (Object.keys(changes)[0] ?? 'same'))
+    await writer.pass()
+    assert.equal((await host.messages('inbox')).find(({ id }) => id === inbox)?.labels.refused, Object.keys(changes).length ? 'rid' : undefined)
+  }
+})
+
+test('a start is work-only and waits behind an unresolved Send work start', async (t) => {
+  const host = await startHost(t, { machines: { laptop: 'env-laptop' } })
+  const writer = host.writer()
+  await host.userRoot('msg', { rid: ui(60) }, 'A message.')
+  const launch = { kind: 'launch', rid: ui(61), machine: 'laptop', project: 'p1', model: 'codex', text: 'Send work.' } as const
+  await writer.launch(launch, async () => ({ env: 'env-laptop', repo: 'example/project' }))
+  const start = { ...base, rid: 'start-wrong-root', kind: 'start', root: ui(60), thread: 'thread-1' } as const
+  assert.partialDeepStrictEqual(await writer.post({ intent: start, machine: 'laptop' }), { refused: 'root' })
+  assert.partialDeepStrictEqual(await writer.post({ intent: { ...start, rid: 'start-reserved', root: launch.rid }, machine: 'laptop' }), { refused: 'starting' })
 })

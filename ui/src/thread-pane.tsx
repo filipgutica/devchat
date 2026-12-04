@@ -1,6 +1,7 @@
 import { Button } from '@ui-sdk/react/button'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { attachmentOf } from '../../src/shared/items.ts'
 import { newRid, type Message, type T3State, type Thread } from './api.ts'
 import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { Composer, type Question } from './composer.tsx'
@@ -90,14 +91,17 @@ function PaneResize({ width, onWidth }: { width: number; onWidth: (rem: number) 
  */
 function composerWording({ root, replies }: Thread, t3: T3State) {
   const { ask, status, turn } = root.labels
-  const lastAgent = [root, ...replies].reverse().find((post) => byOf(post) !== 'user')
-  const agentName = lastAgent && readableName(byOf(lastAgent), root.labels.machine)
+  const attachment = attachmentOf(root.labels)
+  const asked = ask === 'open' && turn ? replies.find((reply) => reply.labels.rid === turn) : undefined
+  const lastAgent = asked ?? [root, ...replies].reverse().find((post) => byOf(post) !== 'user')
+  const agentName = attachment?.rid && attachment.machine
+    ? readableName(`${attachment.machine}-${attachment.harness ?? 't3'}`, attachment.machine)
+    : lastAgent && readableName(byOf(lastAgent), attachment?.machine ?? root.labels.machine)
   const label = !agentName ? 'Reply in this thread' : ask === 'open' ? `Answer ${agentName}` : `Reply to ${agentName}`
   // In `msg` a reply goes to the coordinator too, so the hint says how it gets there.
   const hint = isResolved(status) ? 'A reply reopens the thread.' : ask === 'answered' ? 'Waiting for the agent.'
     : root.channel === 'msg' ? messageHint(t3) : undefined
   // While a question waits, a reply answers it: `re` names the post `turn` names (§2, DC-40).
-  const asked = ask === 'open' && turn ? replies.find((reply) => reply.labels.rid === turn) : undefined
   const question: Question | undefined = asked && turn ? { rid: turn, text: asked.text } : undefined
   return { label, hint, question }
 }
@@ -126,6 +130,7 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
 
   const root = thread?.root
   const labels = root?.labels ?? {}
+  const attachedThread = attachmentOf(labels)?.thread
   const resolved = isResolved(labels.status)
   const resolveError = resolveStatus.status === 'error' ? resolveStatus : null
   const resolving = resolveStatus.status === 'busy'
@@ -178,8 +183,8 @@ export function ThreadPane({ rid, thread, readAt, repos, t3, offline, onClose, o
           </Button>
         )}
         {/* The source thread's ID is for pasting into T3 Code, an occasional need, so it waits in the overflow menu. */}
-        {root?.labels.thread && (
-          <Menu onAction={async () => setCopied(await copyText(root.labels.thread ?? '') ? 'Copied the thread ID' : 'Copy failed: select the ID in T3 Code instead')}>
+        {attachedThread && (
+          <Menu onAction={async () => setCopied(await copyText(attachedThread) ? 'Copied the thread ID' : 'Copy failed: select the ID in T3 Code instead')}>
             <MenuTrigger aria-label="Thread actions"><Icon name="more" /></MenuTrigger>
             <MenuContent align="end">
               <MenuItem value="copy-thread">Copy thread ID</MenuItem>

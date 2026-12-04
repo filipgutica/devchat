@@ -20,7 +20,7 @@
         "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "open", "turn": "ask-2", "stage": "started" }
       },
       {
-        "post": { "text": "Use the latest draft.", "labels": { "rid": "answer-1", "by": "user", "kind": "answer", "re": "ask-2" } },
+        "post": { "text": "Use the latest draft.", "labels": { "rid": "answer-1", "by": "user", "kind": "answer", "re": "ask-2", "local": "1" } },
         "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-1", "stage": "started" }
       },
       {
@@ -32,7 +32,7 @@
         "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "done", "pr.1": "https://github.com/example/project/pull/1", "stage": "started" }
       },
       {
-        "post": { "text": "Please revisit the draft.", "labels": { "rid": "answer-2", "by": "user", "kind": "answer" } },
+        "post": { "text": "Please revisit the draft.", "labels": { "rid": "answer-2", "by": "user", "kind": "answer", "local": "1" } },
         "rootLabels": { "rid": "work-1", "by": "agent", "repo": "example/project", "status": "open", "pr.1": "https://github.com/example/project/pull/1", "ask": "answered", "turn": "answer-2", "stage": "started" }
       },
       {
@@ -68,7 +68,7 @@
         "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "open", "turn": "ask-3", "stage": "started" }
       },
       {
-        "post": { "text": "Use CSV.", "labels": { "rid": "answer-3", "by": "user", "kind": "answer", "re": "ask-3" } },
+        "post": { "text": "Use CSV.", "labels": { "rid": "answer-3", "by": "user", "kind": "answer", "re": "ask-3", "local": "1" } },
         "rootLabels": { "rid": "work-2", "by": "agent", "repo": "example/project", "status": "open", "ask": "answered", "turn": "answer-3", "stage": "started" }
       },
       {
@@ -158,7 +158,7 @@
         "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "open", "turn": "ask-6", "stage": "started" }
       },
       {
-        "post": { "text": "The user reacted 👍: yes, do your recommendation", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000005", "by": "user", "kind": "answer", "react": "up", "re": "ask-6" } },
+        "post": { "text": "The user reacted 👍: yes, do your recommendation", "labels": { "rid": "ui-00000000-0000-4000-8000-000000000005", "by": "user", "kind": "answer", "react": "up", "re": "ask-6", "local": "1" } },
         "rootLabels": { "rid": "work-3", "by": "agent", "repo": "example/project", "status": "blocked", "ask": "answered", "turn": "ui-00000000-0000-4000-8000-000000000005", "stage": "started" }
       },
       {
@@ -244,7 +244,7 @@
         "group": "blocked"
       },
       {
-        "post": {"text": "Proceed.", "labels": {"rid": "user-answer", "by": "user", "kind": "answer", "re": "blocked-ask"}},
+        "post": {"text": "Proceed.", "labels": {"rid": "user-answer", "by": "user", "kind": "answer", "re": "blocked-ask", "local": "1"}},
         "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "planned", "ask": "answered", "turn": "user-answer"},
         "group": "planned"
       },
@@ -310,7 +310,7 @@
         "group": "blocked"
       },
       {
-        "post": {"text": "Proceed.", "labels": {"rid": "user-answer", "by": "user", "kind": "answer", "re": "blocked-ask"}},
+        "post": {"text": "Proceed.", "labels": {"rid": "user-answer", "by": "user", "kind": "answer", "re": "blocked-ask", "local": "1"}},
         "rootLabels": {"rid": "legacy-work", "by": "agent", "repo": "example/project", "status": "blocked", "stage": "started", "ask": "answered", "turn": "user-answer"},
         "group": "in-progress"
       },
@@ -394,6 +394,53 @@
       {
         "post": {"text": "PR up.", "labels": {"rid": "pr-after-done", "by": "coordinator", "kind": "note", "pr.18": "https://github.com/example/project/pull/18"}},
         "rootLabels": {"rid": "previous-root", "by": "coordinator", "status": "open", "pr.18": "https://github.com/example/project/pull/18"}
+      }
+    ]
+  },
+  {
+    "name": "start on planned work leaves its pending answer in place",
+    "channel": "work",
+    "steps": [
+      {
+        "post": {"text": "Review the backup.", "labels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "open", "stage": "planned"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Can we proceed?", "labels": {"rid": "blocked-ask", "by": "agent", "kind": "ask", "block": "1"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "planned", "ask": "open", "turn": "blocked-ask"},
+        "group": "blocked"
+      },
+      {
+        "post": {"text": "Proceed.", "labels": {"rid": "user-answer", "by": "user", "kind": "answer", "re": "blocked-ask", "local": "1"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "planned", "ask": "answered", "turn": "user-answer"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Started.", "labels": {"rid": "start-pending", "by": "agent", "kind": "start", "req": "1:ca742e3e1853522bc13ff93882c6b2b9ff6cbcb733b6268f662296d395b66e26"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "blocked", "stage": "started", "ask": "answered", "turn": "user-answer"},
+        "group": "in-progress"
+      }
+    ]
+  },
+  {
+    "name": "start reopens a resolved planned item",
+    "channel": "work",
+    "steps": [
+      {
+        "post": {"text": "Review the backup.", "labels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "open", "stage": "planned"},
+        "group": "planned"
+      },
+      {
+        "post": {"text": "Resolved.", "labels": {"rid": "resolved-item", "by": "agent", "kind": "done"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "done", "stage": "planned"},
+        "group": "done"
+      },
+      {
+        "post": {"text": "Started.", "labels": {"rid": "start-after-done", "by": "agent", "kind": "start", "req": "1:ca742e3e1853522bc13ff93882c6b2b9ff6cbcb733b6268f662296d395b66e26"}},
+        "rootLabels": {"rid": "planned-item", "by": "agent", "repo": "example/project", "item": "1", "req": "1:cf4a6a5668faccecdb71e282f252bd8c66374705db8741333d62146ea81bcf5f", "status": "open", "stage": "started"},
+        "group": "in-progress"
       }
     ]
   }

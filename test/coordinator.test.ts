@@ -418,6 +418,8 @@ async function answerFor(host: Host, { ask = 'Ship it now?', user = 'Yes. Start 
   await firstEnable(host)
   if (!keep) host.fake.removeThread(worker)
   await host.write({ kind: 'answer', rid: ui(1), root: 'work-1', re: 'ask-1', text: user })
+  // This coordinator path only applies to replies written before the app marked board-local answers.
+  if (!thread) await host.owner.label((await host.owner.posted(`app:${ui(1)}`)).id, { unset: ['local'] })
   await host.bridge().run()
   const [coordinator] = host.coordinatorThreads()
   assert.ok(coordinator)

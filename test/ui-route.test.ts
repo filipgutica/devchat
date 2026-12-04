@@ -301,7 +301,7 @@ test('A UI reply sets ask=answered and turn; Resolve sets status=done, and a lat
   const answered = { rid: 'work-1', by: 'laptop-claude', repo: 'example/project', status: 'blocked', stage: 'started', ask: 'answered', turn: answerRid }
   assert.deepEqual(answer.json().state, { status: 'blocked', stage: 'started', ask: 'answered', turn: answerRid })
   assert.deepEqual((await host.posted('work-1')).labels, answered)
-  assert.deepEqual((await host.posted(answerRid)).labels, { rid: answerRid, by: 'user', kind: 'answer', re: 'ask-1' })
+  assert.deepEqual((await host.posted(answerRid)).labels, { rid: answerRid, by: 'user', kind: 'answer', re: 'ask-1', local: '1' })
   // Answering a blocking question moves the item from the first Needs you list to the second.
   const needsYou = (await host.call('/api/ui/needs-you')).json<{ open: Thread[]; answered: Thread[] }>()
   assert.deepEqual([needsYou.open.length, needsYou.answered.map(({ message }) => message.labels.rid)], [0, ['work-1']])
@@ -315,7 +315,7 @@ test('A UI reply sets ask=answered and turn; Resolve sets status=done, and a lat
 
   const reopen = await host.write({ kind: 'answer', root: 'work-1', text: 'One more thing.' })
   assert.deepEqual(reopen.json().state, { status: 'open', stage: 'started', ask: 'answered', turn: reopen.json().rid })
-  assert.deepEqual((await host.posted(reopen.json().rid)).labels, { rid: reopen.json().rid, by: 'user', kind: 'answer' })
+  assert.deepEqual((await host.posted(reopen.json().rid)).labels, { rid: reopen.json().rid, by: 'user', kind: 'answer', local: '1' })
 
   // A todo resolves from the UI; answers go to work items only, and never to a reply.
   const todo = (await host.write({ kind: 'todo', text: 'Review the handoff.' })).json().rid

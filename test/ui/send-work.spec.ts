@@ -128,16 +128,16 @@ test('Start uncertain warns that sending again may start a second thread; Send a
   await expect(rootLine(page)).toContainText('Start uncertain')
   await expect(root).toContainText('Sending again may start a second thread.')
   await expect(root.getByRole('button', { name: 'Stop trying' })).toBeVisible()
-  // A reply waits for the thread instead of going to the coordinator.
+  // An answer saved before the thread exists stays on the board.
   await page.getByRole('textbox', { name: 'Reply in this thread', exact: true }).fill('Run them twice.')
   await page.getByRole('textbox', { name: 'Reply in this thread', exact: true }).press('Enter')
   const reply = page.getByRole('list', { name: 'Replies' }).locator('.delivery')
-  await expect(reply).toHaveText('Sent once the thread starts')
+  await expect(reply).toHaveText('Saved to the board')
   await root.getByRole('button', { name: 'Send again' }).click()
   await host.pass()
   await page.reload()
   await expect(rootLine(page)).toContainText(/^Started/)
-  await expect(reply).toHaveText(/^Delivered to .* on desktop$/)
+  await expect(reply).toHaveText('Saved to the board')
   // T3 answers the second try with the thread the lost one started (one `clientRequestId`).
   const started = host.t3?.launched.filter(({ title }) => title === 'Bump Board to 0.57 and run the board tests.') ?? []
   expect(new Set(started.map(({ threadId }) => threadId)).size).toBe(1)
@@ -155,6 +155,11 @@ test('A launch T3 refuses for its model says so, offers Stop trying, and no seco
 
 test('A reply whose thread is gone offers Start a new thread with this, which opens Send work filled in', async ({ page, host }) => {
   await host.seed()
+  const previous = await host.owner.posted('app:seed-work-33')
+  const { thread } = previous.labels
+  if (!thread) throw new Error('the seeded legacy item has no thread')
+  await host.submitVerified({ v: 1, by: 'desktop-claude', rid: 'start-same-legacy', kind: 'start', root: 'seed-work-33', machine: 'desktop', thread })
+  expect((await host.owner.posted('app:seed-work-33')).labels).toEqual(previous.labels)
   await open(page, host, '#/repo/example/devchat?tab=work&thread=seed-work-33')
   const replies = page.getByRole('list', { name: 'Replies' })
   await expect(replies.locator('.delivery')).toContainText('Not delivered: thread is gone')
@@ -300,3 +305,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
     }
   })
 }
+
+test('A stopped Send work item displays a later agent attachment', async ({ page, host }) => {
+  await host.seed()
+  const rid = 'ui-00000000-0000-4000-8000-000000000034'
+  const hash = `#/repo/example/devchat?tab=work&thread=${rid}`
+  await open(page, host, hash)
+  const root = page.getByRole('list', { name: 'Thread root' })
+  await root.getByRole('button', { name: 'Stop trying' }).click()
+  await root.getByRole('button', { name: 'Stop trying' }).click()
+  await expect(rootLine(page)).toHaveText('Stopped: not started')
+  host.t3?.addThread({ threadId: 'after-stop', title: 'Inspect the export', providerInstanceId: 'codex', environmentId: 'env-desktop' })
+  await host.submitVerified({ v: 1, by: 'desktop-codex', rid: 'start-after-stop', kind: 'start', root: rid, machine: 'desktop', thread: 'after-stop', harness: 'codex' })
+  await host.pass()
+  expect((await host.owner.posted(`app:${rid}`)).labels['att.title']).toBe('Inspect the export')
+  await page.reload()
+  await expect(rootLine(page)).toHaveText('Started Inspect the export on desktop')
+  await expect(root.getByRole('button', { name: 'Stop trying' })).toHaveCount(0)
+})

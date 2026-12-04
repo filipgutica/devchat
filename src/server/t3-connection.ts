@@ -19,6 +19,7 @@ type T3ConnectionOptions = {
   openBoard?: () => Board
   /** The state writer's `mirror`, by which the bridge writes a thread's answer to the board (hub plan §3.3); without it, nothing is mirrored. */
   mirror?: StateWriter['mirror']
+  serialize?: StateWriter['serialize']
 }
 
 /**
@@ -35,7 +36,7 @@ type T3ConnectionOptions = {
  * delivered (`createBridge`, `coordinatorThread`). With `mirror`, the bridge watches each such
  * delivery under an allowlisted work root and mirrors its thread's answer.
  */
-export function createT3Connection({ settings: { allowlist, machines, t3, coordinator, launchModels }, stateDir, version, post, openBoard, mirror }: T3ConnectionOptions) {
+export function createT3Connection({ settings: { allowlist, machines, t3, coordinator, launchModels }, stateDir, version, post, openBoard, mirror, serialize }: T3ConnectionOptions) {
   if (!t3) return null
   const client = createT3Mcp({ origin: t3.origin, access: t3.access, tokenFile: join(stateDir, 't3.json'), version, ...(post ? { post } : {}) })
   const daily = coordinator
@@ -49,7 +50,7 @@ export function createT3Connection({ settings: { allowlist, machines, t3, coordi
     ...(mirror ? { mirror: { write: mirror, allowlist } } : {}),
     machines,
   })
-  const origins = createOriginFill({ t3: client, machines, ...(openBoard ? { openBoard } : {}) })
+  const origins = createOriginFill({ t3: client, machines, ...(serialize ? { serialize } : {}), ...(openBoard ? { openBoard } : {}) })
   // Send work (hub plan §3.4): what the UI can offer, and the check before a launch, read through the same client.
   const sendWork = createSendWork({ t3: client, settings: { allowlist, machines, ...(launchModels ? { launchModels } : {}) } })
   /** The bridge, then, while the token works, the origin fill. */
