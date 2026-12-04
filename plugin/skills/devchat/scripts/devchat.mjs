@@ -3041,8 +3041,8 @@ const localChecks = ({ config, env, cwd }) => {
   const newerShimAdvice = shimVersion && isNewerPluginVersion(shimVersion, pluginVersion(pluginRoot))
     ? `Install devchat ${shimVersion} or later if needed, then run its doctor.`
     : null
-  // Every release stamps its version into the shim, so compare the rest: an update that keeps the
-  // resolver leaves the timer correct and needs no activation.
+  // Every release stamps its version into the shim, so compare the rest: an update whose generated
+  // shim matches apart from the version line needs no activation.
   const withoutVersion = (script) => script?.replace(shimVersionLine, '')
   const shimIsCurrent = Boolean(shim) && !newerShimAdvice && withoutVersion(shim) === withoutVersion(refreshedShimScript(shim))
   const cached = shimIsCurrent ? resolveSyncPlugin() : null
