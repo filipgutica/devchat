@@ -1585,8 +1585,7 @@ const cachePlugin = ({ host = 'codex', version, missing, parent = join(home, `.$
   return root
 }
 
-const copyToCodexCache = (version) => {
-  const root = join(home, '.codex/plugins/cache/devchat/devchat', version)
+const stampedCopy = (root, version) => {
   cpSync(pluginRoot, root, { recursive: true })
   for (const host of ['codex', 'claude']) {
     const manifest = join(root, `.${host}-plugin/plugin.json`)
@@ -1594,6 +1593,9 @@ const copyToCodexCache = (version) => {
   }
   return root
 }
+const copyToCodexCache = (version) => stampedCopy(join(home, '.codex/plugins/cache/devchat/devchat', version), version)
+// An older release outside both caches, so the timer never selects it and the checkout's own version does not matter.
+const olderRelease = () => join(stampedCopy(join(home, 'older-release'), '1.28.1'), 'skills/devchat/scripts/devchat.sh')
 
 const setupTimer = async (script = launcher) => {
   joinBoard({ machineName: 'laptop' })
@@ -1804,7 +1806,7 @@ test('activation refreshes a stale timer shim and preserves its state path', sys
   assert.match(currentDoctor.stdout, /^ok {3}sync plugin: 1\.28\.0 /mu)
 
   recordPlugin(join(home, 'removed'), '1.28.1')
-  const stalePath = devchat({ args: ['doctor'] })
+  const stalePath = await devchatAsync({ args: ['doctor'], script: olderRelease() })
   assert.match(stalePath.stdout, /^FAIL plugin path file: stale: .*Install devchat 1\.28\.2 or later if needed, then run its doctor\.$/mu)
   assert.doesNotMatch(stalePath.stdout, /admin activate/u)
 })
@@ -1819,7 +1821,7 @@ test('older doctor fails when it cannot verify a newer timer shim', systemdTest,
   assert.equal(sync.status, 127, sync.stdout + sync.stderr)
   assert.match(sync.stderr, /no complete devchat plugin/u)
 
-  const doctor = devchat({ args: ['doctor'] })
+  const doctor = await devchatAsync({ args: ['doctor'], script: olderRelease() })
   assert.equal(doctor.status, 1, doctor.stdout + doctor.stderr)
   assert.match(doctor.stdout, /^FAIL sync plugin: .*cannot verify.*Install devchat 1\.28\.2 or later if needed, then run its doctor\.$/mu)
   assert.doesNotMatch(doctor.stdout, /admin activate/u)
@@ -1832,7 +1834,7 @@ test('an older release activates without downgrading a newer timer shim', system
   const newer = readFileSync(shim, 'utf8')
   assert.match(newer, /^# devchat shim version: "1\.28\.2"$/mu)
 
-  const activation = devchat({ args: ['admin', 'activate'] })
+  const activation = await devchatAsync({ args: ['admin', 'activate'], script: olderRelease() })
   assert.equal(activation.status, 0, activation.stderr)
   assert.equal(readFileSync(shim, 'utf8'), newer)
   assert.match(activation.stdout, /^plugin path file: .* -> 1\.28\.1 /mu)
