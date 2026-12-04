@@ -6,6 +6,7 @@ const digits = /^\d+$/u
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\dA-Za-z-]+(?:\.[\dA-Za-z-]+)*))?(?:\+[\dA-Za-z-]+(?:\.[\dA-Za-z-]+)*)?$/u
 
 const parseVersion = (name) => {
+  if (typeof name !== 'string') return null
   const match = semver.exec(name)
   if (match?.[0] !== name) return null
   const prerelease = match[4]?.split('.') ?? []
@@ -28,6 +29,12 @@ const compareVersions = (a, b) => {
     return (numeric ? BigInt(part) > BigInt(other) : part > other) ? 1 : -1
   }
   return a.prerelease.length - b.prerelease.length
+}
+
+export const isNewerPluginVersion = (candidate, current) => {
+  const candidateVersion = parseVersion(candidate)
+  const currentVersion = parseVersion(current)
+  return Boolean(candidateVersion && currentVersion && compareVersions(candidateVersion, currentVersion) > 0)
 }
 
 const completeFile = (path) => {

@@ -11,7 +11,7 @@ import { homedir, hostname } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
-import { resolveSyncPlugin } from '../../../scripts/resolve-sync-plugin.mjs'
+import { isNewerPluginVersion, resolveSyncPlugin } from '../../../scripts/resolve-sync-plugin.mjs'
 import {
   applyChange, captureRecord, captureTextRefusal, changeHeld, fitWholeRecords, globalChannel, guidanceSwitched, guideChannelFor, guideLifecycle,
   guideRepoRefusal, isGuideChannel, isGuideRecordLabels, isObservationLabels, isSubject, localRidOf, observationId, observationPost, observationSource,
@@ -3003,23 +3003,24 @@ const isWritable = (path) => {
 
 const activationCommand = () => `/bin/sh ${shellQuote(launcherIn(pluginRoot))} admin activate`
 
-const pluginPathCheck = ({ env, cached }) => {
+const pluginPathCheck = ({ env, cached, newerShimAdvice }) => {
   const path = pluginPathFile(env)
   if (!existsSync(path)) return { ok: true, line: cached
     ? `plugin path file: missing, the devchat shim uses ${cached.version}`
-    : `plugin path file: missing. Run devchat setup, or ${activationCommand()}` }
+    : `plugin path file: missing. ${newerShimAdvice ?? `Run devchat setup, or ${activationCommand()}`}` }
   const [root, version] = readFileSync(path, 'utf8').split('\n')
   if (isRunnableRoot(root)) return { ok: true, line: `plugin path file: version ${version}` }
   if (cached) return { ok: true, line: `plugin path file: stale, the devchat shim uses ${cached.version}` }
-  return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher. Run ${activationCommand()}` }
+  return { ok: false, line: `plugin path file: stale: ${root} has no devchat launcher. ${newerShimAdvice ?? `Run ${activationCommand()}`}` }
 }
 
-const syncPluginCheck = ({ shim, shimIsCurrent, cached, env }) => {
+const syncPluginCheck = ({ shim, shimIsCurrent, cached, env, newerShimAdvice }) => {
   if (!shim) {
     if (!readManagedFile(timerServicePath(env))) return null
     if (shim === undefined) return { ok: false, line: 'sync plugin: the devchat shim is missing. Run devchat setup.' }
     return { ok: false, line: `sync plugin: the timer needs a devchat-managed shim at ${shimPath()}. Move the current file or directory aside and run devchat setup.` }
   }
+  if (newerShimAdvice) return { ok: true, line: `sync plugin: the devchat shim comes from a newer release. ${newerShimAdvice}` }
   if (!shimIsCurrent) return { ok: false, line: `sync plugin: the devchat shim needs an update. Run ${activationCommand()}` }
   if (!cached) return { ok: false, line: `sync plugin: ${noSyncPlugin}` }
   return { ok: true, line: `sync plugin: ${cached.version} (${cached.launcher})` }
@@ -3036,15 +3037,19 @@ const localChecks = ({ config, env, cwd }) => {
   const { key, source } = sessionKeyOf(env)
   const decision = routeHere({ config, env, cwd })
   const shim = hasSyncTimer() ? readManagedFile(shimPath()) : null
-  const shimIsCurrent = Boolean(shim) && shim === refreshedShimScript(shim)
+  const shimVersion = parseJson(shim?.match(shimVersionLine)?.[1] ?? 'null')
+  const newerShimAdvice = shimVersion && isNewerPluginVersion(shimVersion, pluginVersion(pluginRoot))
+    ? `Run devchat doctor from release ${shimVersion} or later.`
+    : null
+  const shimIsCurrent = Boolean(shim) && !newerShimAdvice && shim === refreshedShimScript(shim)
   const cached = shimIsCurrent ? resolveSyncPlugin() : null
-  const syncPlugin = hasSyncTimer() ? syncPluginCheck({ shim, shimIsCurrent, cached, env }) : null
+  const syncPlugin = hasSyncTimer() ? syncPluginCheck({ shim, shimIsCurrent, cached, env, newerShimAdvice }) : null
   return [
     { ok: true, line: `config: ${config.exists ? config.path : `${config.path} not found, using defaults`}` },
     { ok: true, line: `mode: ${config.mode}` },
     { ok: config.mode === 'off' || config.allowlist.length > 0, line: `allowlist: ${config.allowlist.length} owner(s)` },
     { ok: isWritable(stateDir(env)), line: `state directory: ${stateDir(env)}` },
-    pluginPathCheck({ env, cached }),
+    pluginPathCheck({ env, cached, newerShimAdvice }),
     ...(syncPlugin ? [syncPlugin] : []),
     { ok: true, line: `session key: ${source ?? 'none'}` },
     { ok: true, line: `session record: ${key ? sessionStatus({ key, env }) : 'none'}` },
@@ -3241,6 +3246,7 @@ const xmlEscape = (value) => value.replace(/[<>&'"]/gu, (character) => `&#${char
 // that carries it.
 const managedMarker = 'devchat-managed: devchat setup wrote this file and replaces it when rerun'
 const shimPluginPathLine = /^plugin_root=\$\(sed -n 1p '(?:[^'\r\n]|'\\'')*' 2>\/dev\/null\)$/mu
+const shimVersionLine = /^# devchat shim version: (.+)$/mu
 const noSyncPlugin = 'no complete devchat plugin in the Codex or Claude Code cache. Install devchat@devchat in either host.'
 
 // Keep the resolver and Node lookup inside the stable shim so they survive deletion of the plugin
@@ -3250,6 +3256,7 @@ const cacheLauncherScript = () => {
   const resolver = readFileSync(join(pluginRoot, 'scripts/resolve-sync-plugin.mjs'), 'utf8')
   const findLauncher = shellQuote(`${resolver}\nprocess.stdout.write(resolveSyncPlugin()?.launcher ?? '')`)
   return `# devchat selects the sync plugin from the host caches
+# devchat shim version: ${JSON.stringify(pluginVersion(pluginRoot))}
 cached_launcher() {
 ${runner}
 }

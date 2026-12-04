@@ -1762,10 +1762,12 @@ test('activation preserves the shim selection when setup used a different state 
 })
 
 const releaseWithUpdatedResolver = () => {
-  const fallback = cachePlugin({ host: 'claude', version: '1.28.0' })
+  cachePlugin({ host: 'claude', version: '1.28.0' })
   const updated = copyToCodexCache('1.28.2')
-  const syncPlugin = { launcher: join(fallback, 'skills/devchat/scripts/devchat.sh'), version: '1.28.0' }
-  writeFileSync(join(updated, 'scripts/resolve-sync-plugin.mjs'), `export const resolveSyncPlugin = () => (${JSON.stringify(syncPlugin)})\n`)
+  const resolver = join(updated, 'scripts/resolve-sync-plugin.mjs')
+  const source = readFileSync(resolver, 'utf8')
+  // Give the newer resolver a different result so the timer exposes which resolver ran.
+  writeFileSync(resolver, source.replace("['codex', 'claude']", "['claude']"))
   return join(updated, 'skills/devchat/scripts/devchat.sh')
 }
 
@@ -1779,21 +1781,32 @@ test('doctor flags a stale timer shim from an earlier resolver', systemdTest, as
 })
 
 test('activation refreshes a stale timer shim and preserves its state path', systemdTest, async () => {
-  const selected = cachePlugin({ version: '1.28.1' })
+  const selected = copyToCodexCache('1.28.1')
   env.XDG_STATE_HOME = join(home, "state with 'quotes'")
   const command = await setupTimer()
   const first = devchat({ args: ['admin', 'activate'] })
   assert.equal(first.status, 0, first.stderr)
   recordPlugin(selected, '1.28.1')
-  assertTimerRuns(command, 'codex 1.28.1')
+  writeConfig({ mode: 'off', machine: 'laptop' })
+  assertTimerRuns(command, 'mode off: sync makes no network request')
 
   const script = releaseWithUpdatedResolver()
   const activation = await devchatAsync({ args: ['admin', 'activate'], script, sessionEnv: { XDG_STATE_HOME: '' } })
   assert.equal(activation.status, 0, activation.stderr)
-  writeConfig({ mode: 'off', machine: 'laptop' })
   assertTimerRuns(command, 'claude 1.28.0')
   const shim = join(home, '.local/bin/devchat')
-  assertTimerRuns(`/bin/sh "${shim}" doctor`, 'codex 1.28.1')
+  const doctor = runTimer(`/bin/sh "${shim}" doctor`)
+  assert.match(doctor.stdout, /^ok {3}plugin path file: version 1\.28\.1$/mu)
+  assert.match(doctor.stdout, /^ok {3}sync plugin: .*Run devchat doctor from release 1\.28\.2 or later\.$/mu)
+  assert.doesNotMatch(doctor.stdout, /admin activate/u)
+  assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr)
+  const currentDoctor = await devchatAsync({ args: ['doctor'], script })
+  assert.match(currentDoctor.stdout, /^ok {3}sync plugin: 1\.28\.0 /mu)
+
+  recordPlugin(join(home, 'removed'), '1.28.1')
+  const stalePath = devchat({ args: ['doctor'] })
+  assert.match(stalePath.stdout, /^FAIL plugin path file: stale: .*Run devchat doctor from release 1\.28\.2 or later\.$/mu)
+  assert.doesNotMatch(stalePath.stdout, /admin activate/u)
 })
 
 test('doctor reports a managed timer with a missing or unmanaged shim', systemdTest, async () => {
