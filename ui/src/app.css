@@ -328,3 +328,9 @@ main:focus { outline: none; }
   .item-dialog { width: 100%; max-width: none; margin: auto 0 max(0px, var(--keyboard-inset, 0px)); border-radius: var(--radius-base) var(--radius-base) 0 0; }
   .item-dialog form { padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom)); }
 }
+
+/* iOS Safari zooms the page in when a field with text under 16px takes focus, and stays zoomed.
+   `:root` outranks field rules such as `.item-dialog :is(textarea, select)` that set `font: inherit`. */
+@media (pointer: coarse) {
+  :root :is(input, textarea, select, [contenteditable="true"]) { font-size: max(16px, 1em); }
+}
