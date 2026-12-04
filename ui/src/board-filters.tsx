@@ -7,34 +7,42 @@ import { Icon } from './icons.tsx'
 import { emptyBoardFilters, type BoardFilters, type BoardRoute } from './route.ts'
 
 export type FilterOption = { value: string; name: string }
-type SearchResult = { q: string; threads?: ThreadSummary[] | undefined; error?: string }
+type SearchQuery = Pick<BoardFilters, 'q' | 'project'>
+type SearchResult = SearchQuery & { threads?: ThreadSummary[] | undefined; error?: string }
 type FilterFields = { projects: FilterOption[]; machines: FilterOption[] }
 
 export const filterCount = ({ project, machine, q }: BoardFilters) =>
   Number(project !== null) + Number(machine !== null) + Number(Boolean(q))
 
 /** The server searches reply bodies and old revisions, which the item summaries don't carry. */
-export function useBoardSearch(q: string, inventory: ThreadSummary[] | undefined): SearchResult | undefined {
+export function useBoardSearch({ q, project }: SearchQuery, inventory: ThreadSummary[] | undefined): SearchResult | undefined {
   const [result, setResult] = useState<SearchResult>()
   useEffect(() => {
     if (!q || !inventory) return
     let current = true
     // A pause coalesces typing in the filter sheet into one read.
     const timer = window.setTimeout(() => {
-      void readItems({ q }).then(
-        (threads) => { if (current) setResult({ q, threads }) },
+      void readItems(project === null ? { q } : { q, repo: project }).then(
+        (threads) => { if (current) setResult({ q, project, threads }) },
         (error: unknown) => {
           if (current) setResult((previous) => ({
-            q,
-            ...(previous?.q === q && previous.threads ? { threads: previous.threads } : {}),
+            q, project,
+            ...(previous?.q === q && previous.project === project && previous.threads ? { threads: previous.threads } : {}),
             error: error instanceof Error ? error.message : String(error),
           }))
         },
       )
     }, 180)
     return () => { current = false; window.clearTimeout(timer) }
-  }, [q, inventory])
-  return q ? result?.q === q ? result : undefined : { q, threads: inventory }
+  }, [q, project, inventory])
+  return q ? result?.q === q && result.project === project ? result : undefined : { q, project, threads: inventory }
+}
+
+// The item endpoint caps text search within the selected project before the client can filter by machine.
+const searchLimit = 50
+export function MachineSearchLimit({ filters, result }: { filters: BoardFilters; result: SearchResult | undefined }) {
+  if (filters.machine === null || !result?.q || result.threads?.length !== searchLimit) return null
+  return <p className="board-empty" role="status">Search checks up to {searchLimit} matches before filtering by machine.</p>
 }
 
 // An empty filter value matches Inbox or items without a thread. Machine options carry a prefix
@@ -99,23 +107,25 @@ export function DesktopBoardFilters({ view, fields, onChange }: {
   )
 }
 
-export function PhoneBoardFilters({ filters, fields, inventory, count, onApply }: {
+export function PhoneBoardFilters({ filters, fields, inventory, filterMatches, onApply }: {
   filters: BoardFilters
   fields: FilterFields
   inventory: ThreadSummary[] | undefined
-  count: (threads: ThreadSummary[], draft: BoardFilters) => number
-  onApply: (value: BoardFilters) => void
+  filterMatches: (threads: ThreadSummary[], draft: BoardFilters) => ThreadSummary[]
+  onApply: (value: BoardFilters, matches: ThreadSummary[]) => void
 }) {
   const [draft, setDraft] = useState<BoardFilters>()
   const [find, setFind] = useState(false)
   const searchTrigger = useRef<HTMLButtonElement>(null)
   const filterTrigger = useRef<HTMLButtonElement>(null)
   const active = filterCount(filters)
-  const preview = useBoardSearch(draft?.q.trim() ?? '', inventory)
-  const matches = draft && preview?.threads ? count(preview.threads, draft) : undefined
+  const { q, project } = draft ?? emptyBoardFilters
+  const preview = useBoardSearch({ q: q.trim(), project }, inventory)
+  const matches = draft && preview?.threads ? filterMatches(preview.threads, draft) : undefined
+  const count = matches?.length
   const apply = () => {
-    if (!draft || matches === undefined || preview?.error) return
-    onApply({ ...draft, q: draft.q.trim() })
+    if (!draft || !matches || preview?.error) return
+    onApply({ ...draft, q: draft.q.trim() }, matches)
     setDraft(undefined)
   }
 
@@ -143,11 +153,12 @@ export function PhoneBoardFilters({ filters, fields, inventory, count, onApply }
             </label>
             <FilterSelects filters={draft} {...fields} onChange={setDraft} showLabels />
             {preview?.error && <p className="board-filter-error" role="alert">{preview.error}</p>}
+            <MachineSearchLimit filters={draft} result={preview} />
           </form>
           <footer>
             <Button data-variant="secondary" onClick={() => setDraft(emptyBoardFilters)}>Clear</Button>
-            <Button type="submit" form="board-filter-form" disabled={matches === undefined || Boolean(preview?.error)}>
-              {matches === undefined ? 'Finding items…' : `Show ${matches} ${matches === 1 ? 'item' : 'items'}`}
+            <Button type="submit" form="board-filter-form" disabled={count === undefined || Boolean(preview?.error)}>
+              {count === undefined ? 'Finding items…' : `Show ${count} ${count === 1 ? 'item' : 'items'}`}
             </Button>
           </footer>
         </>}

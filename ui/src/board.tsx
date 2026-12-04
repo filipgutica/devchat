@@ -3,7 +3,7 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { attachmentOf, groupOf, itemGroups, type ItemGroup } from '../../src/shared/items.ts'
 import { readThread, type Message, type ThreadSummary } from './api.ts'
-import { DesktopBoardFilters, filterCount, PhoneBoardFilters, useBoardSearch } from './board-filters.tsx'
+import { DesktopBoardFilters, filterCount, MachineSearchLimit, PhoneBoardFilters, useBoardSearch } from './board-filters.tsx'
 import { activityAt, attachedName, byActivity, hasQuestion, itemName, repoName } from './format.ts'
 import { Icon } from './icons.tsx'
 import { threadRefs } from './refs.tsx'
@@ -19,7 +19,7 @@ const machineOf = (message: Message) => {
 }
 const isClosure = (post: Message | null) => post?.labels.kind === 'done' || post?.labels.kind === 'drop'
 
-function filterItems(items: ThreadSummary[], { project, machine }: BoardFilters) {
+function filterItems(items: ThreadSummary[], { project, machine }: Pick<BoardFilters, 'project' | 'machine'>) {
   return items.filter(({ message }) =>
     (project === null || projectOf(message) === project) &&
     (machine === null || (machine ? machineOf(message)?.toLowerCase() === machine : !attachmentOf(message.labels))),
@@ -35,37 +35,36 @@ function age(date: string, now: number) {
   return `${Math.floor(elapsed / (30 * dayMs))}mo`
 }
 
-type Closure = { lastId: string; date: string }
-
-/** A later comment, edit or PR can leave an item Done without changing when it finished. */
-function useClosures(inventory: ThreadSummary[] | undefined, cutoff: number) {
-  const [result, setResult] = useState<{ dates: Map<string, Closure>; failed: boolean }>(() => ({ dates: new Map(), failed: false }))
+/** Look up completion when the summary ends in a later comment, edit, or PR note. */
+function useClosures(items: ThreadSummary[] | undefined, cutoff: number | undefined) {
+  // Key by the latest reply so a new reply or completion invalidates the cached date.
+  const [dates, setDates] = useState(() => new Map<string, string | null>())
   useEffect(() => {
-    if (!inventory) return
-    const unknown = inventory.filter(({ message, last }) => {
+    const unknown = (items ?? []).flatMap(({ message, last }) => {
       const rid = message.labels.rid
-      return rid && groupOf(message.labels) === 'done' && last && !isClosure(last) &&
-        Date.parse(last.createdAt) >= cutoff && result.dates.get(rid)?.lastId !== last.id
+      if (!rid || !last || groupOf(message.labels) !== 'done' || isClosure(last) || dates.get(last.id)) return []
+      if (cutoff !== undefined && Date.parse(last.createdAt) < cutoff) return []
+      return [{ rid, id: last.id }]
     })
     if (!unknown.length) return
     let current = true
-    void Promise.allSettled(unknown.map(async ({ message, last }) => {
-      const rid = message.labels.rid!
+    void Promise.allSettled(unknown.map(async ({ rid }) => {
       const thread = await readThread(rid)
-      const closed = thread?.replies.filter((reply) => !reply.deleted && isClosure(reply)).at(-1)
-      return [rid, { lastId: last!.id, date: closed?.createdAt ?? message.createdAt }] as const
+      return thread?.replies.filter((reply) => !reply.deleted && isClosure(reply)).at(-1)?.createdAt ?? thread?.root.createdAt
     })).then((reads) => {
       if (!current) return
-      setResult((previous) => {
-        const dates = new Map(previous.dates)
-        for (const read of reads) if (read.status === 'fulfilled') dates.set(...read.value)
-        return { dates, failed: reads.some((read) => read.status === 'rejected') }
+      setDates((previous) => {
+        const next = new Map(previous)
+        for (const [index, read] of reads.entries()) {
+          next.set(unknown[index]!.id, read.status === 'fulfilled' ? read.value ?? null : null)
+        }
+        return next
       })
     })
     return () => { current = false }
-    // The cache is read when the next inventory arrives. A failed read retries on the next poll.
-  }, [inventory, cutoff])
-  return result
+    // A failed read (null) retries on the next refresh or if the results change.
+  }, [items, cutoff])
+  return dates
 }
 
 function BoardSwitch<T extends string>({ label, value, options, onChange, className = '', iconsOnly }: {
@@ -99,9 +98,14 @@ export function BoardView({ view, thread, threads, navigate }: {
   const { filters } = view
   const now = useMemo(() => Date.now(), [threads])
   const cutoff = now - 7 * dayMs
-  const closures = useClosures(view.page === 'board' && !view.allDone ? threads : undefined, cutoff)
-  const matching = useBoardSearch(filters.q, threads)
-  const items = matching?.threads && filterItems(matching.threads, filters).sort(byActivity)
+  const matching = useBoardSearch(filters, threads)
+  const matches = matching?.threads
+  const { project, machine } = filters
+  const items = useMemo(() => matches && filterItems(matches, { project, machine }).sort(byActivity), [matches, project, machine])
+  const recentDone = view.page === 'board' && !view.allDone
+  const closures = useClosures(items, recentDone ? cutoff : undefined)
+  const datesFailed = items?.some(({ last, message }) => last && groupOf(message.labels) === 'done' &&
+    (!recentDone || Date.parse(last.createdAt) >= cutoff) && closures.get(last.id) === null)
   const repos = [...new Set((threads ?? []).map(({ message }) => projectOf(message)).filter(Boolean))].sort()
   if (filters.project && !repos.includes(filters.project)) repos.push(filters.project)
   const projects = [{ value: '', name: 'Inbox' }, ...repos.map((repo) => ({ value: repo, name: repoName(repo, repos) }))]
@@ -125,9 +129,25 @@ export function BoardView({ view, thread, threads, navigate }: {
   const list = view.page === 'list'
 
   function doneAt({ message, last }: ThreadSummary) {
-    if (last && isClosure(last)) return last.createdAt
-    const known = closures.dates.get(message.labels.rid ?? '')
-    return known?.lastId === last?.id ? known?.date ?? message.createdAt : message.createdAt
+    if (!last) return message.createdAt
+    return isClosure(last) ? last.createdAt : closures.get(last.id) ?? undefined
+  }
+
+  function isRecentDone(item: ThreadSummary) {
+    // The completion follows creation, so a recent root stays visible while its date loads.
+    return Date.parse(doneAt(item) ?? item.message.createdAt) >= cutoff
+  }
+
+  function applyPhoneFilters(next: BoardFilters, matches: ThreadSummary[]) {
+    if (list) {
+      change({ ...view, filters: next })
+      return
+    }
+    const matchingGroups = new Set(matches.map(({ message }) => groupOf(message.labels)))
+    const column = matchingGroups.has(view.column) ? view.column : itemGroups.find((group) => matchingGroups.has(group)) ?? view.column
+    const allDone = view.allDone || (column === 'done' && matches.length > 0 &&
+      !matches.some((item) => groupOf(item.message.labels) === 'done' && isRecentDone(item)))
+    change({ ...view, filters: next, column, allDone })
   }
 
   function itemAnchor(message: Message) {
@@ -135,8 +155,10 @@ export function BoardView({ view, thread, threads, navigate }: {
   }
 
   function cards(group: ItemGroup, groupItems: ThreadSummary[]) {
-    if (group === 'done' && !view.allDone) groupItems = groupItems
-      .filter((item) => Date.parse(doneAt(item)) >= cutoff).sort((a, b) => doneAt(b).localeCompare(doneAt(a)))
+    const waitingForDates = group === 'done' && recentDone && groupItems.some(({ last, message }) =>
+      last && !isClosure(last) && message.labels.rid && Date.parse(last.createdAt) >= cutoff && !closures.has(last.id))
+    if (group === 'done') groupItems = (recentDone ? groupItems.filter(isRecentDone) : [...groupItems])
+      .sort((a, b) => (doneAt(b) ?? '').localeCompare(doneAt(a) ?? ''))
     return groupItems.length ? <ul className="board-cards">{groupItems.map((item) => {
       const { message } = item
       const date = group === 'done' ? doneAt(item) : activityAt(item)
@@ -148,12 +170,14 @@ export function BoardView({ view, thread, threads, navigate }: {
           <span className="board-card-meta">
             {hasQuestion(item) && <span className="board-question">Question</span>}
             {filters.project === null && <span className="board-card-project">{projectLabel(projectOf(message))}</span>}
-            {machine ?? <time dateTime={date}>{age(date, now)}</time>}
+            {machine ?? (date && <time dateTime={date}>{age(date, now)}</time>)}
             {prs.map(({ key, text }) => <span className="board-pr" key={key}><Icon name="pr" />{text.replace(/^PR /, '')}</span>)}
           </span>
         </a>
       </li>
-    })}</ul> : <p className="board-empty">{group === 'done' && !view.allDone ? 'Nothing done in the last 7 days.' : 'No items.'}</p>
+    })}</ul> : <p className="board-empty" role={waitingForDates ? 'status' : undefined}>
+      {waitingForDates ? 'Checking completion dates…' : group === 'done' && recentDone ? 'Nothing done in the last 7 days.' : 'No items.'}
+    </p>
   }
 
   function rows(groupItems: ThreadSummary[]) {
@@ -172,7 +196,7 @@ export function BoardView({ view, thread, threads, navigate }: {
         <span className="board-row-fact">
           {question ? <span className="board-question">Question</span>
             : name ? <>{name}{harness && <span className="board-harness"> · {harness}</span>}</>
-            : <time dateTime={date}>{age(date, now)}</time>}
+            : date && <time dateTime={date}>{age(date, now)}</time>}
         </span>
       </li>
     })}</ul>
@@ -194,11 +218,12 @@ export function BoardView({ view, thread, threads, navigate }: {
     return <>
       {groups.map(([repo, group], index) => {
         const asking = group.filter(hasQuestion)
-        const started = group.filter((item) => !hasQuestion(item) && groupOf(item.message.labels) === 'in-progress')
+        const started = group.filter(({ message }) => groupOf(message.labels) === 'in-progress')
+        const startedWithoutQuestion = started.filter((item) => !hasQuestion(item))
         const planned = group.filter((item) => !hasQuestion(item) && groupOf(item.message.labels) !== 'in-progress')
         return <ProjectRows key={repo} label={projectLabel(repo)} open={index < 3}
           tally={[asking.length ? `${asking.length} ${asking.length === 1 ? 'needs' : 'need'} you` : '', started.length ? `${started.length} in progress` : ''].filter(Boolean).join(' · ')}
-          mix={[asking.length, started.length, planned.length]} items={[...asking, ...started, ...planned]} rows={rows} />
+          mix={[asking.length, startedWithoutQuestion.length, planned.length]} items={[...asking, ...startedWithoutQuestion, ...planned]} rows={rows} />
       })}
       {done.length > 0 && <ProjectRows label="Done" items={done} rows={rows} />}
     </>
@@ -209,7 +234,7 @@ export function BoardView({ view, thread, threads, navigate }: {
       <header className="appbar board-appbar">
         <h1>Board</h1>
         <PhoneBoardFilters filters={filters} fields={fields} inventory={threads}
-          count={(candidates, draft) => filterItems(candidates, draft).length} onApply={(next) => change({ ...view, filters: next })} />
+          filterMatches={filterItems} onApply={applyPhoneFilters} />
       </header>
       <div className={list ? 'board-body board-list' : 'board-body'}>
         <header className="board-heading">
@@ -229,7 +254,8 @@ export function BoardView({ view, thread, threads, navigate }: {
           </div>
         </div>
         {matching?.error && <p role="alert" className="board-empty">{matching.error}</p>}
-        {!list && closures.failed && <p role="status" className="board-empty">Some completion dates couldn’t load. Open all Done items to see them.</p>}
+        <MachineSearchLimit filters={filters} result={matching} />
+        {datesFailed && <p role="status" className="board-empty">Some completion dates couldn’t load.</p>}
         {!items && !matching?.error && <p className="board-empty" role="status">Loading items…</p>}
         {items && (list
           ? items.length === 0 ? <p className="board-empty">No matching items.</p>

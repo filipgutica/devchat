@@ -25,6 +25,7 @@ test('A recent comment on an old Done item does not bring it into the last seven
   const rid = 'ui-10000000-0000-4000-8000-000000000003'
   const old = new Date(Date.now() - 8 * 86_400_000).toISOString()
   let closeDate = old
+  let waitForHistory: Promise<void> | undefined
   await page.route('**/api/ui/items', async (route) => {
     const response = await route.fetch()
     const body: { threads: ThreadSummary[] } = await response.json()
@@ -38,6 +39,7 @@ test('A recent comment on an old Done item does not bring it into the last seven
     thread.root.createdAt = old
     const close = thread.replies.find(({ labels }) => labels.kind === 'done')!
     close.createdAt = closeDate
+    await waitForHistory
     await route.fulfill({ response, json: thread })
   })
   await open(page, host, board)
@@ -53,6 +55,26 @@ test('A recent comment on an old Done item does not bring it into the last seven
   await page.reload()
   await expect(done.getByRole('link', { name: 'Last 7 days' })).toHaveCount(0)
   await expect(card).toBeVisible()
+
+  const recent = new Date(Date.now() - 2 * 86_400_000).toISOString()
+  closeDate = recent
+  let releaseHistory = () => {}
+  waitForHistory = new Promise<void>((resolve) => { releaseHistory = resolve })
+  await open(page, host, board + '?done=all')
+  await page.reload()
+  try {
+    await expect(card).toBeVisible()
+    await expect(card.locator('time')).toHaveCount(0)
+  } finally {
+    releaseHistory()
+  }
+  await expect(card.locator('time')).toHaveAttribute('datetime', recent, { timeout: 3_000 })
+
+  await open(page, host, list)
+  await page.reload()
+  const doneRow = page.getByRole('region', { name: 'Done', exact: true }).getByRole('listitem')
+    .filter({ hasText: 'Document the restore settings' })
+  await expect(doneRow.locator('time')).toHaveAttribute('datetime', recent)
 })
 
 test('Board filters survive reload and search finds text inside a reply', async ({ page, host }) => {
@@ -79,6 +101,36 @@ test('Board filters survive reload and search finds text inside a reply', async 
   await expect(main.getByRole('link', { name: 'Check the export format' })).toBeVisible()
 })
 
+test('Project search finds matches beyond the global search cap', async ({ page, host }) => {
+  // Simulate a full page of matches in another repo. The project's own search still uses the local server.
+  const query = 'backup schedule'
+  const globalSearch = host.url + 'api/ui/items?q=' + encodeURIComponent(query)
+  const response = await page.request.get(globalSearch)
+  const { threads }: { threads: ThreadSummary[] } = await response.json()
+  const first = threads[0]!
+  const archive = Array.from({ length: 50 }, (_, index) => {
+    const id = `archive-${index}`
+    return {
+      ...first,
+      last: null,
+      message: { ...first.message, id, text: `Check the archive backup schedule ${index}`,
+        labels: { ...first.message.labels, rid: id, repo: 'example/archive', name: `Check the archive backup schedule ${index}` } },
+    }
+  })
+  await page.route((url) => url.pathname === '/api/ui/items' && url.searchParams.get('q') === query &&
+    !url.searchParams.has('repo'), (route) => route.fulfill({ json: { threads: archive } }))
+
+  await open(page, host, board + '?q=' + encodeURIComponent(query) + '&machine=&project=example%2Fproject')
+  const main = page.getByRole('main')
+  const planned = main.getByRole('region', { name: 'Planned', exact: true })
+  await expect(planned.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible({ timeout: 3_000 })
+  await expect(main.getByText(/up to 50 matches before filtering by machine/i)).toHaveCount(0)
+
+  await main.getByRole('combobox', { name: 'Project' }).selectOption({ label: 'All projects' })
+  await expect(main.getByRole('link', { name: 'Check the archive backup schedule 49' })).toBeVisible()
+  await expect(main.getByText(/up to 50 matches before filtering by machine/i)).toBeVisible()
+})
+
 test('List groups by project and expands a project beyond five rows', async ({ page, host }) => {
   await host.submit({ v: 1, by: 'laptop-codex', kind: 'item', rid: 'board-sixth', channel: 'work', repo: projectName, text: 'Check the snapshot log' })
   await host.pass()
@@ -89,13 +141,26 @@ test('List groups by project and expands a project beyond five rows', async ({ p
   await expect(page).toHaveURL(/group=project/)
   const section = main.locator('details').filter({ has: page.locator('summary').getByText('project', { exact: true }) })
   await expect(section.getByRole('listitem')).toHaveCount(5)
-  await expect(section.getByText(/needs? you/)).toBeVisible()
+  await expect(section.getByText('2 need you · 3 in progress', { exact: true })).toBeVisible({ timeout: 3_000 })
   await section.getByRole('button', { name: 'Show 1 more' }).click()
   await expect(section.getByRole('listitem')).toHaveCount(6)
 })
 
 test.describe('Board on a touch phone', () => {
   test.use({ hasTouch: true, isMobile: true })
+
+  test('Applying a filter reveals the matching column on a phone @composer', async ({ page, host }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, host, board)
+    const main = page.getByRole('main')
+    await main.getByRole('button', { name: 'Filters', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Filters' })
+    await dialog.getByRole('searchbox', { name: 'Search' }).fill('Compare the new schedule')
+    await dialog.getByRole('button', { name: 'Show 1 item', exact: true }).click()
+    const column = main.getByRole('radiogroup', { name: 'Column', exact: true })
+    await expect(column.getByRole('radio', { name: 'Planned', exact: true })).toBeChecked({ timeout: 3_000 })
+    await expect(main.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible()
+  })
 
   for (const width of [320, 390]) {
     test(`One column fits at ${width}px, and filter sheet fields stay at 16px @composer`, async ({ page, host }) => {
