@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { maxDeliveries, read, readChannel, readDeliveries, readT3State, readThread, Unreachable, WrongHost, type DeliveryRead, type Message, type NeedsYou, type T3Info, type Thread, type ThreadSummary } from './api.ts'
+import { maxDeliveries, read, readChannel, readDeliveries, readItems, readT3State, readThread, Unreachable, WrongHost, type DeliveryRead, type Message, type NeedsYou, type T3Info, type Thread, type ThreadSummary } from './api.ts'
 import { DeliveriesInView, isUserMessage } from './delivery.tsx'
 import { authorName, byOf, clock } from './format.ts'
 import { AppNavigation } from './app-navigation.tsx'
+import { BoardView } from './board.tsx'
 import { Icon, IconSprite } from './icons.tsx'
 import { useKeyboardInset } from './keyboard-inset.ts'
 import { stamp } from './composer-store.ts'
@@ -20,12 +21,14 @@ import { ChannelView, NeedsYouView, NotFoundView, SearchView } from './views.tsx
 const pollMs = 15_000
 
 /** A view's list identity: a list read for one view never shows under another. */
-const viewKey = (view: View) => JSON.stringify(view)
+const viewKey = (view: View) => view.kind === 'tracker' && (view.page === 'board' || view.page === 'list')
+  ? 'work-board' : JSON.stringify(view)
 
 /** The list an item pane returns to, named as its Back button shows it. */
 function backLabelOf(view: TrackerView): string {
   if (view.page === 'project') return view.repo?.split('/')[1] ?? 'Inbox'
-  return { 'needs-you': 'Needs you', 'in-progress': 'In progress', projects: 'Projects' }[view.page]
+  if (view.page === 'board' || view.page === 'list') return 'Board'
+  return view.page === 'needs-you' ? 'Needs you' : 'Projects'
 }
 
 /**
@@ -69,13 +72,8 @@ async function readList(view: View): Promise<ThreadSummary[] | null> {
   if (view.kind === 'needs-you' || view.kind === 'not-found') return null
   if (view.kind === 'channel') return readChannel(view)
   if (view.kind === 'tracker') {
-    if (view.page !== 'project' && view.page !== 'in-progress') return null
-    const query = new URLSearchParams()
-    if (view.page === 'project') {
-      query.set('repo', view.repo ?? '')
-      if (view.q) query.set('q', view.q)
-    }
-    return (await read<{ threads: ThreadSummary[] }>(`items?${query}`)).threads
+    if (view.page === 'project') return readItems({ repo: view.repo ?? '', q: view.q })
+    return view.page === 'board' || view.page === 'list' ? readItems() : null
   }
   if (!view.q) return []
   return (await read<{ threads: ThreadSummary[] }>(`search?q=${encodeURIComponent(view.q)}`)).threads
@@ -190,9 +188,11 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  // Read now on every route change, then every 15 s, and again when the browser goes on or off line
+  const listKey = viewKey(route.view)
+  const threadRid = route.thread
+  // Read now when the list or thread changes, then every 15 s, and again when the browser goes on or off line
   // or the tab comes back into view.
-  useEffect(() => void refresh(), [route, refresh])
+  useEffect(() => void refresh(), [listKey, threadRid, refresh])
   useEffect(() => {
     const timer = setInterval(() => void refresh(), pollMs)
     const onVisible = () => document.visibilityState === 'visible' && void refresh()
@@ -208,8 +208,10 @@ export function App() {
     }
   }, [refresh])
 
-  const navigate = useCallback((next: Route) => {
-    location.hash = routeHref(next)
+  const navigate = useCallback((next: Route, { replace = false } = {}) => {
+    const href = routeHref(next)
+    if (replace) location.replace(href)
+    else location.hash = href
   }, [])
 
   const onSaved = useCallback(async (message: string) => {
@@ -250,7 +252,7 @@ export function App() {
   const { view } = route
   // A refusal outranks every other state: until a read succeeds, the page shows only why.
   const refused = readError instanceof WrongHost ? readError : null
-  const threads = list?.key === viewKey(view) ? list.threads ?? undefined : undefined
+  const threads = list?.key === listKey ? list.threads ?? undefined : undefined
   const shared = { route, repos, navigate, t3 }
   const waiting = needsYou?.open.length ?? 0
   const trackerRepos = useMemo(() => [...new Set(repos.map((repo) => repo.toLowerCase()))].sort(), [repos])
@@ -293,11 +295,13 @@ export function App() {
               <div className="alert danger" role="alert"><Icon name="alert" /><WrongHostText hosts={refused.hosts} /></div>
             </main>
           ) : view.kind === 'tracker' ? (
-            <TrackerNavigation view={view} repos={trackerRepos} offline={offline} capture={() => setCaptureOpen(true)}
+            <TrackerNavigation view={view} repos={trackerRepos} offline={offline} boardItems={'filters' in view ? threads : undefined} capture={() => setCaptureOpen(true)}
               waiting={needsYou?.open.filter(({ message }) => message.channel === 'work' && message.labels.ask === 'open').length ?? 0}>
               <main id="main" tabIndex={-1}>
-                <TrackerList view={view} route={route} threads={threads} questions={needsYou} repos={trackerRepos} offline={offline}
-                  capture={() => setCaptureOpen(true)} navigate={navigate} onSaved={onSaved} />
+                {'filters' in view
+                  ? <BoardView view={view} thread={route.thread} threads={threads} navigate={navigate} />
+                  : <TrackerList view={view} route={route} threads={threads} questions={needsYou} repos={trackerRepos} offline={offline}
+                    capture={() => setCaptureOpen(true)} navigate={navigate} onSaved={onSaved} />}
               </main>
               {pane && <ItemPane key={pane.rid} {...pane} backLabel={backLabelOf(view)} />}
             </TrackerNavigation>

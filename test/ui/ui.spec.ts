@@ -1984,14 +1984,15 @@ test('On a phone a long list scrolls behind the pinned composer, and its last ro
   await open(page, host, '#/global')
   const foot = page.locator('.view-foot')
   const bar = page.getByRole('navigation', { name: 'Switch view' })
+  const last = rows(page, 'Open todos in #global').last()
+  // The heading appears on the loading shell. Wait for the long list before reading its height.
+  await expect(last).toContainText('Todo 30.')
   await page.evaluate(() => window.scrollTo(0, 0))
   expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(phone.height)
   expectEdge(await bottomOf(foot), await topOf(bar))
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   expectEdge(await bottomOf(foot), await topOf(bar))
-  const last = rows(page, 'Open todos in #global').last()
-  await expect(last).toContainText('Todo 30.')
-  expect(await bottomOf(last)).toBeLessThanOrEqual(await topOf(foot))
+  await expect.poll(async () => (await bottomOf(last)) - (await topOf(foot))).toBeLessThanOrEqual(0)
 
   // Tabbing down the list from the top scrolls each focused row fully into view above the footer (WCAG
   // 2.4.11), and still does once a long draft has made the footer taller.

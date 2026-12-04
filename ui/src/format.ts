@@ -1,6 +1,6 @@
-import { attachmentOf } from '../../src/shared/items.ts'
+import { attachmentOf, itemParts } from '../../src/shared/items.ts'
 import type { Harness } from '../../src/shared/layout.ts'
-import type { Message } from './api.ts'
+import type { Message, ThreadSummary } from './api.ts'
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
 const yesterday = () => new Date(Date.now() - 86_400_000)
@@ -41,15 +41,19 @@ export function initials(name: string, inView: readonly string[]) {
   return clash ? (nameParts(name).at(-1) ?? name).slice(0, 2).toUpperCase() : letters
 }
 
-/**
- * A channel's name: `#global`, or `#<repo>` for a project channel, with its owner when another
- * owner has a repo of the same name.
- */
-export function channelName(repo: string | undefined | null, repos: readonly string[]) {
-  if (!repo) return '#global'
+/** Prefer the short name unless two projects have the same name. */
+export function repoName(repo: string, repos: readonly string[]) {
   const name = repo.split('/')[1] ?? repo
-  return repos.some((other) => other !== repo && other.split('/')[1] === name) ? `#${repo}` : `#${name}`
+  return repos.some((other) => other !== repo && other.split('/')[1] === name) ? repo : name
 }
+
+export const channelName = (repo: string | undefined | null, repos: readonly string[]) =>
+  repo ? `#${repoName(repo, repos)}` : '#global'
+
+export const itemName = ({ labels, text }: Message) => labels.name ?? itemParts(text).name
+export const activityAt = ({ message, last }: Pick<ThreadSummary, 'message' | 'last'>) => last?.createdAt ?? message.createdAt
+export const byActivity = (a: ThreadSummary, b: ThreadSummary) => activityAt(b).localeCompare(activityAt(a))
+export const hasQuestion = ({ message }: Pick<ThreadSummary, 'message'>) => message.labels.ask === 'open'
 
 /** A thread's first line, cut to a link's length. */
 export function title(text: string) {

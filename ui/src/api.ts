@@ -89,6 +89,15 @@ async function errorBody(response: Response): Promise<{ error?: string; hosts?: 
 
 const errorText = async (response: Response) => (await errorBody(response)).error ?? (response.statusText || 'no reason given')
 
+/** Tracker items across projects, or in one project (an empty repo is Inbox). */
+export async function readItems({ repo, q }: { repo?: string; q?: string } = {}) {
+  const query = new URLSearchParams()
+  if (repo !== undefined) query.set('repo', repo)
+  if (q) query.set('q', q)
+  const search = query.toString()
+  return (await read<{ threads: ThreadSummary[] }>(search ? `items?${search}` : 'items')).threads
+}
+
 /** One thread, or null when the board has no thread with this rid. */
 export async function readThread(rid: string): Promise<Thread | null> {
   try {

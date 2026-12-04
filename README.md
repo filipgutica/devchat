@@ -8,7 +8,9 @@ Status: under construction. The client CLI ships as the `devchat` plugin in [`pl
 
 ## Web UI
 
-The board opens on **Needs you**, where you can answer open item questions. **In progress** lists started and blocked items. Open a project or **Inbox** to search, capture a Planned item, or see Done items. An item shows its details, links, and conversation. Use More actions to edit, mark a Planned item in progress without attaching a thread, copy its ID, or reopen a Done item. Notes on Done items stay on the board and keep the item Done.
+The board opens on **Needs you**, where you can answer open item questions. **Board** shows Planned, In progress, Blocked, and Done across projects. Search or filter by project and machine, or switch to **List**. List starts grouped by Project, with Status available as another grouping. On a phone, pick one column at a time and open **Filters** to narrow the board. If no items match, use **Clear filters** to start over. The Board and the Status list start with the last seven days of Done items. **All done** opens the rest.
+
+Open a project or **Inbox** to search, capture a Planned item, or see Done items. An item shows its details, links, and conversation. Use More actions to edit, mark a Planned item in progress without attaching a thread, copy its ID, or reopen a Done item. Notes on Done items stay on the board and keep the item Done.
 
 The earlier channel URLs still open their Messages, Todos, and Work views. The Vite UI ships in `dist/ui`. It polls every 15 seconds, refreshes after writes, and shows when the host is unreachable.
 
