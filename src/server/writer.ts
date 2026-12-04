@@ -341,6 +341,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
       const match = issueRef.exec(intent.issue)
       if (!match) return 'invalid'
       const repo = match[1] ?? match[3]
+      if (intent.kind === 'item' && repo === undefined && intent.repo === undefined) return 'invalid'
       if (repo !== undefined && !isAllowlisted(repo, settings.allowlist)) return 'repo'
     }
     const root = await writeCanonical(() => port.post(intent.channel, { id: `app:${intent.rid}`, ...post }))

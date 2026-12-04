@@ -502,7 +502,7 @@ test('mode off runs every skill and admin command on this machine', () => {
   const second = devchat({ args: ['todo', 'add', 'Drop the old fixture.'], sessionEnv })
   assert.equal(second.status, 0, second.stderr)
   const [first, other] = localTodos().sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  assert.deepEqual(Object.keys(first.labels).sort(), ['host', 'rid', 'stage', 'status'])
+  assert.deepEqual(Object.keys(first.labels).sort(), ['host', 'repo', 'rid', 'stage', 'status'])
   assert.match(devchat({ args: ['item', 'list'] }).stdout, /Rotate the staging deploy key\.[\s\S]*Drop the old fixture\./u)
   assert.equal(devchat({ args: ['item', 'update', first.rid, '--done'] }).status, 0)
   assert.equal(devchat({ args: ['work', 'drop', other.rid] }).status, 0)
@@ -4969,14 +4969,18 @@ test('item commands file under a chosen repo, read via MCP, and use explicit ids
   const calls = playMcp()
   const post = proxy.mcp
   let readItem = null
+  let readEpoch = '1'
+  let holdPosts = false
   const reads = []
   proxy.mcp = (request, body) => {
     const { id, params } = JSON.parse(body)
-    if (!params.name.startsWith('item_')) return post(request, body)
+    if (!params.name.startsWith('item_')) return holdPosts
+      ? { status: 503, body: { error: 'test outage' } }
+      : post(request, body)
     reads.push(params)
     const structuredContent = params.name === 'item_list'
-      ? { epoch: '1', items: readItem ? [readItem] : [] }
-      : { epoch: '1', item: readItem?.labels.rid === params.arguments.rid ? readItem : null }
+      ? { epoch: readEpoch, items: readItem && (!params.arguments.status || readItem.group === params.arguments.status) ? [readItem] : [] }
+      : { epoch: readEpoch, item: readItem?.labels.rid === params.arguments.rid ? readItem : null }
     return { status: 200, body: { jsonrpc: '2.0', id, result: { structuredContent } } }
   }
   const repo = `${allowed}/notes`
@@ -4993,7 +4997,7 @@ test('item commands file under a chosen repo, read via MCP, and use explicit ids
   const list = await devchatAsync({ args: ['item', 'list', '--repo', repo, '--status', 'planned'] })
   assert.equal(list.status, 0, list.stderr)
   assert.match(list.stdout, /planned .* Review backups/u)
-  assert.deepEqual(reads.at(-1), { name: 'item_list', arguments: { repo, status: 'planned' } })
+  assert.deepEqual(reads.at(-1), { name: 'item_list', arguments: { repo } })
   const shown = await devchatAsync({ args: ['item', 'show', rid] })
   assert.match(shown.stdout, /Review backups\n\nReview the retention settings\./u)
 
@@ -5008,8 +5012,18 @@ test('item commands file under a chosen repo, read via MCP, and use explicit ids
 
   const comment = await devchatAsync({ args: ['item', 'comment', rid, 'Review is complete.', '--pr', '42'] })
   assert.equal(comment.status, 0, comment.stderr)
+  holdPosts = true
   const done = await devchatAsync({ args: ['item', 'update', rid, '--done'] })
   assert.equal(done.status, 0, done.stderr)
+  assert.match(done.stdout, /not sent yet/u)
+  assert.match((await devchatAsync({ args: ['item', 'show', rid] })).stdout, /board {2}done/u)
+  assert.match((await devchatAsync({ args: ['item', 'list', '--repo', repo, '--status', 'done'] })).stdout, /done .* Review backups/u)
+  assert.equal(filesIn('outbox').length, 1)
+  readEpoch = '2'
+  assert.match((await devchatAsync({ args: ['item', 'show', rid] })).stdout, /board {2}planned/u, 'the queued change belongs to epoch 1')
+  readEpoch = '1'
+  holdPosts = false
+  await syncOk()
   assert.deepEqual(calls.slice(1).map(({ params: { arguments: { kind, root, pr } } }) => [kind, root, pr]),
     [['note', rid, `https://github.com/${repo}/pull/42`], ['done', rid, undefined]])
   assert.deepEqual(boardPosts(), [])
@@ -5024,4 +5038,46 @@ test('the legacy todo importer stops on contract 5 before creating an outbox fil
   assert.equal(result.status, 1, result.stdout)
   assert.match(result.stderr, /legacy todo import requires a host below contract 5/u)
   assert.deepEqual(filesIn('outbox'), [])
+})
+
+test('a queued item never leaves for a destination removed from the client allowlist', async () => {
+  joinBoard()
+  const configPath = join(env.XDG_CONFIG_HOME, 'devchat', 'config.json')
+  const config = readJson(configPath)
+  writeConfig({ ...config, allowlist: [allowed, 'example-destination'] })
+  proxy.app = { ...mcpFixture.app, contract: 4 }
+  const calls = playMcp()
+  const captured = await devchatAsync({ args: ['item', 'add', 'Check the backup.', '--repo', 'example-destination/project'] })
+  assert.equal(captured.status, 0, captured.stderr)
+  assert.equal(filesIn('outbox').length, 1)
+  writeConfig({ ...config, allowlist: [allowed] })
+  proxy.app = mcpFixture.app
+  const synced = await syncOk()
+  assert.match(synced.stdout, /the filing repo is not on the allowlist/u)
+  assert.deepEqual(calls, [], 'the host never sees the removed repo')
+  assert.equal(filesIn('outbox', 'rejected').length, 1)
+})
+
+test('plain local captures keep their checkout project and Inbox needs a qualified issue', () => {
+  writeConfig({ mode: 'off', githubLogin: allowed })
+  const added = devchat({ args: ['item', 'add', 'Check the backup.'] })
+  assert.equal(added.status, 0, added.stderr)
+  const rid = localRid(added, 'item')
+  assert.equal(localTodos()[0].labels.repo, `${allowed}/tools`)
+  assert.ok(!devchat({ args: ['item', 'list', '--inbox'] }).stdout.includes(rid))
+  assert.ok(devchat({ args: ['item', 'list', '--repo', `${allowed}/tools`] }).stdout.includes(rid))
+  const refused = devchat({ args: ['item', 'add', 'Check issue.', '--inbox', '--issue', '#42'] })
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /Inbox items need a qualified issue reference/u)
+  assert.equal(localTodos().length, 1)
+})
+
+test('item add refuses an unqualified issue for Inbox before touching the board', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const calls = playMcp()
+  const refused = await devchatAsync({ args: ['item', 'add', 'Inbox capture.', '--inbox', '--issue', '#42'] })
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /Inbox items need a qualified issue reference/u)
+  assert.deepEqual(calls, [])
 })

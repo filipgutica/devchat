@@ -1163,6 +1163,19 @@
         "by": "agent"
       },
       "refused": "update"
+    },
+    {
+      "name": "item in Inbox needs a qualified issue reference",
+      "intent": {
+        "v": 1,
+        "rid": "item-bare-inbox",
+        "kind": "item",
+        "channel": "work",
+        "text": "Check this issue.",
+        "by": "agent",
+        "issue": "#42"
+      },
+      "refused": "invalid"
     }
   ]
 }

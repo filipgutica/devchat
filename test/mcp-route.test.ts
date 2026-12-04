@@ -552,3 +552,13 @@ test('new todo intents are refused update and applied todos can still replay', a
   assert.equal(await host.own('app:new-todo'), null)
   assert.equal((await host.post({ ...todo, rid: 'new-mcp-todo' }))?.refused, 'update')
 })
+
+test('items in Inbox need qualified issues on either ingress', async (t) => {
+  const host = await startHost(t)
+  const item = { v: 1, rid: 'inbox-bare', kind: 'item', channel: 'work', issue: '#42', text: 'Check this.', by: 'agent' }
+  const direct = await host.submit(item)
+  await host.writer.pass()
+  assert.equal((await host.inbox()).find(({ id }) => id === direct.id)?.labels.refused, 'invalid')
+  assert.equal((await host.post({ ...item, rid: 'inbox-bare-mcp' }))?.refused, 'invalid')
+  assert.equal((await host.post({ ...item, issue: 'example/project#42', rid: 'inbox-qualified' }))?.applied, true)
+})

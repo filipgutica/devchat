@@ -906,6 +906,7 @@ const intentProblem = ({ entry, body, intent, config }) => {
     [() => !coordinatorKinds.has(intent.kind) || intent.by === coordinator, 'only the coordinator sends this kind'],
     [() => contractFits({ entry, intent }), 'the contract does not match the write'],
     [() => entry.lane === 'work' || allowlistedRepo({ identity: `github.com/${entry.repo}`, allowlist: config.allowlist }) === entry.repo, 'the source repo is not on the allowlist'],
+    [() => intent.kind !== 'item' || intent.repo === undefined || isAllowlisted({ repo: intent.repo, allowlist: config.allowlist }), 'the filing repo is not on the allowlist'],
     [() => textFits(intent), 'the text is empty or too long'],
     [() => labels.every(isLabelValue), 'a provenance field is not a board label value'],
     [() => intent.pr === undefined || prRepoOf(intent.pr) !== null, 'the pr is not a pull request URL'],
@@ -1946,14 +1947,15 @@ const outstandingIntents = ({ config, snapshot, env }) => {
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/** The configured board's items: the snapshot's open and resolved roots, with this machine's outstanding intents folded in. */
-const boardView = ({ config, env }) => {
-  const snapshot = currentSnapshot({ config, env })
+/** A board read with this machine's outstanding intents folded in. */
+const boardView = ({ config, env, live = false, snapshot = currentSnapshot({ config, env }) }) => {
   const roots = [...(snapshot?.items ?? []), ...(snapshot?.resolved ?? [])]
   // Each board item carries the epoch it belongs to: the snapshot's, or its outbox entry's, which
   // is null while the epoch was unknown when it was queued.
   const items = new Map(roots.map((item) => [item.rid, { ...item, source: 'board', epoch: snapshot.epoch }]))
   for (const { intent, entry, queuedAt, source } of outstandingIntents({ config, snapshot, env })) {
+    // MCP decides each receipt synchronously. A live read already includes sent writes.
+    if (live && source === 'sent') continue
     if (isRootKind(intent.kind)) {
       if (items.has(intent.rid)) continue
       const stage = intent.kind === 'item' ? 'planned' : intent.kind === 'work' ? 'started' : undefined
@@ -1962,7 +1964,9 @@ const boardView = ({ config, env }) => {
       continue
     }
     const root = items.get(intent.root)
-    if (root) items.set(root.rid, foldReply(root, { labels: postLabelsOf(intent), text: replyTextOf(intent), createdAt: queuedAt }))
+    if (!root || (live && root.replies?.some(({ labels }) => labels.rid === intent.rid))) continue
+    const { group: _projectedGroup, ...item } = root
+    items.set(item.rid, foldReply(item, { labels: postLabelsOf(intent), text: replyTextOf(intent), createdAt: queuedAt }))
   }
   return [...items.values()]
 }
@@ -2451,8 +2455,11 @@ const itemAdd = async ({ args, env, cwd, out, todoAlias = false }) => {
   if (!title.trim()) throw new UsageError('item title is required')
   const config = readConfig(env)
   const decision = routeHere({ config, env, cwd })
-  const repo = values.repo === undefined ? (values.inbox ? undefined : decision.repo) : itemRepo({ value: values.repo, config })
+  const identity = decision.repo ? `github.com/${decision.repo}` : scopeIdentityOf({ cwd, env })
+  const here = allowlistedRepo({ identity, allowlist: config.allowlist })
+  const repo = values.repo === undefined ? (values.inbox ? undefined : here ?? undefined) : itemRepo({ value: values.repo, config })
   const issue = values.issue === undefined ? undefined : requireIssue({ value: values.issue, board: decision.target === 'board', config })
+  if (repo === undefined && issue !== undefined && issueRepoOf(issue) === '') throw new UsageError('Inbox items need a qualified issue reference. Nothing was saved.')
   const fields = { kind: 'item', channel: workChannel, text }
   if (decision.target === 'board') {
     const origin = { machine: config.machine, harness: sessionKeyOf(env).key?.harness }
@@ -2460,7 +2467,6 @@ const itemAdd = async ({ args, env, cwd, out, todoAlias = false }) => {
     await reportQueued({ queued, repo: decision.repo, filedUnder: repo ?? 'Inbox', config, env, out })
     return
   }
-  const identity = scopeIdentityOf({ cwd, env })
   const rid = newRid('item')
   const laneFields = { ...fields, work: 1 }
   // A lane cannot carry a caller's project or issue. An explicit Inbox capture and the alias can use it.
@@ -2510,12 +2516,16 @@ const itemContext = ({ config, env, cwd }) => {
   const board = config.mode !== 'off' && (identity === '' || Boolean(repo))
   const local = readLocalItems(env).filter((item) => item.channel === workChannel && sameRepo(item.identity, identity))
     .map((item) => ({ ...item, source: 'local' }))
-  return { repo, board, local }
+  return { repo: repo ?? undefined, board, local }
 }
 
-const cachedItems = ({ config, env }) => {
-  const epoch = currentSnapshot({ config, env })?.epoch ?? null
-  return boardView({ config, env }).filter((item) => item.channel === workChannel && inCurrentEpoch({ item, epoch }))
+const itemView = ({ config, env, epoch, posts }) => {
+  const live = posts !== undefined
+  const snapshot = live
+    ? { epoch, items: posts.map((post) => ({ ...post, rid: post.labels.rid, channel: workChannel })) }
+    : currentSnapshot({ config, env })
+  return boardView({ config, env, live, snapshot })
+    .filter((item) => item.channel === workChannel && inCurrentEpoch({ item, epoch: snapshot?.epoch ?? null }))
 }
 
 const itemList = async ({ args, env, cwd, out }) => {
@@ -2532,13 +2542,8 @@ const itemList = async ({ args, env, cwd, out }) => {
   const local = values.inbox || values.repo !== undefined ? context.local.filter(matchesRepo) : context.local
   let items = []
   if (context.board) {
-    const answer = await itemRead({ name: 'item_list', args: { repo, status: values.status }, config, env, out })
-    const cached = cachedItems({ config, env })
-    if (answer) {
-      const live = answer.items.map((entry) => ({ ...entry, rid: entry.labels.rid, source: 'board' }))
-      items = [...live, ...cached.filter((entry) => entry.source === 'queued' && (entry.epoch == null || entry.epoch === answer.epoch) && !live.some(({ rid }) => rid === entry.rid))]
-    } else items = cached
-    items = items.filter(matchesRepo)
+    const answer = await itemRead({ name: 'item_list', args: { repo }, config, env, out })
+    items = itemView({ config, env, epoch: answer?.epoch, posts: answer?.items }).filter(matchesRepo)
   }
   items = [...items, ...local].filter((entry) => values.status === undefined || itemGroup(entry) === values.status)
   if (items.length === 0) out('No items.')
@@ -2555,9 +2560,9 @@ const findItem = async ({ id, config, env, cwd, out }) => {
   if (local) return local
   if (context.board) {
     const answer = await itemRead({ name: 'item_show', args: { rid: id }, config, env, out })
-    if (answer?.item) return { ...answer.item, rid: id, channel: workChannel, source: 'board', epoch: answer.epoch }
-    const cached = cachedItems({ config, env }).find((entry) => entry.rid === id)
-    if (cached && (!answer || (cached.source === 'queued' && (cached.epoch == null || cached.epoch === answer.epoch)))) return cached
+    const posts = answer ? (answer.item ? [answer.item] : []) : undefined
+    const item = itemView({ config, env, epoch: answer?.epoch, posts }).find(({ rid }) => rid === id)
+    if (item) return item
   }
   throw new UsageError('no item has that id in this view: find it with devchat item list')
 }
@@ -2973,8 +2978,9 @@ const pluginPathCheck = (env) => {
 
 const sessionStatus = ({ key, env }) => {
   const record = readSessionRecord({ key, env })
-  if (!record) return 'no record (writes stay on this machine)'
-  return record.conflicting ? 'conflicting (writes stay on this machine)' : 'recorded'
+  const consequence = key.harness === 'claude' ? ' (writes stay on this machine)' : ''
+  if (!record) return `no record${consequence}`
+  return record.conflicting ? `conflicting${consequence}` : 'recorded'
 }
 
 const localChecks = ({ config, env, cwd }) => {

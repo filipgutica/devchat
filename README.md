@@ -132,10 +132,9 @@ codex plugin add devchat@devchat                    # then restart Codex
   holds `mode`, `githubLogin`, `allowlist`, `boardUrl`, and `lanes`. Without
   it the mode is `off`, and devchat makes no network request.
   State lives in `~/.local/state/devchat` (or under `$XDG_STATE_HOME`).
-- **Codex:** Every write stays on the machine, even with a trusted hook and a
-  session record. Codex can skip the hook on resume, and records the first
-  turn's directory, so a record does not prove where the session started.
-- **Antigravity:** The hook does not run, so every write stays on the machine.
+- **Codex and Antigravity:** Board intents use the current checkout. Codex
+  needs `CODEX_THREAD_ID` and Antigravity uses `T3CODE_THREAD_ID` in T3.
+  Both need a contract 5 host with MCP enabled.
 
 The skill's [SKILL.md](plugin/skills/devchat/SKILL.md) lists the commands agents call.
 
