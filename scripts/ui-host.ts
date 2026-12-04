@@ -625,6 +625,11 @@ export async function startUiHost({
         await writer.pass()
         await writer.writeUser({ kind: 'answer', rid: item.replace(/00([45])$/, '02$1'), root: item, re: `seed-ask-${target}`, text: 'Yes, start with the previous run.' })
       }
+      // In progress with an open question that does not block (truth-table row 5).
+      const asking = 'ui-10000000-0000-4000-8000-000000000007'
+      await writer.writeUser({ kind: 'item', rid: asking, repo, text: 'Check the export format' })
+      await submitVerified({ ...demo, kind: 'start', rid: 'seed-start-seed-export-thread', root: asking, machine: 'laptop', harness: 'codex', thread: 'seed-export-thread' })
+      await submit({ ...demo, kind: 'ask', rid: 'seed-ask-export', root: asking, text: 'Keep CSV as the default format?' })
       await pass()
     },
     /** Lets the next UI write reach the app, and drops its answer. */

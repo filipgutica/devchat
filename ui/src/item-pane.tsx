@@ -21,11 +21,13 @@ type ItemPaneProps = {
   thread: Thread | null | undefined
   readAt: number
   offline: boolean
+  /** Names the list Back returns to, such as "In progress". */
+  backLabel: string
   onClose: () => void
   onSaved: (announcement: string) => Promise<void>
 }
 
-export function ItemPane({ rid, thread, readAt, offline, onClose, onSaved }: ItemPaneProps) {
+export function ItemPane({ rid, thread, readAt, offline, backLabel, onClose, onSaved }: ItemPaneProps) {
   const id = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const composer = useRef<HTMLDivElement>(null)
@@ -82,7 +84,7 @@ export function ItemPane({ rid, thread, readAt, offline, onClose, onSaved }: Ite
     <aside className="item-pane" aria-labelledby={id}>
       <div className="item-pane-scroll">
         <header className="item-pane-nav">
-          <Button data-variant="ghost" onClick={onClose}>‹ {labels.repo?.split('/')[1] ?? 'Inbox'}</Button>
+          <Button data-variant="ghost" onClick={onClose}>‹ {backLabel}</Button>
           <Menu onAction={(action) => {
             if (action === 'edit') setEditing(true)
             if (action === 'start' || action === 'reopen') void act(action)
@@ -99,10 +101,10 @@ export function ItemPane({ rid, thread, readAt, offline, onClose, onSaved }: Ite
         </header>
         <div className="item-pane-content">
           <h2 id={id} ref={heading} tabIndex={-1}>{name}</h2>
-          {launching ? <DeliveryLine message={root} /> : <p className="item-sentence" data-group={group}>{sentence}</p>}
+          {launching ? <DeliveryLine message={root} /> : <p className="item-sentence" data-group={group} data-question={questionFrom ? '' : undefined}>{sentence}</p>}
           {question && !done ? <Button onClick={() => composer.current?.querySelector<HTMLElement>('[role="textbox"]')?.focus()}>Reply</Button>
-            : group === 'planned' && !launching ? <Button disabled title="Starting a thread is unavailable">Start work</Button>
-            : !done && !launching && <Button onClick={() => void act('done')} disabled={locked}>Done</Button>}
+            // Start work arrives with the Start work PR; until then a Planned item has no primary button.
+            : !done && !launching && group !== 'planned' && <Button onClick={() => void act('done')} disabled={locked}>Done</Button>}
           <p className={notice ? 'item-meta' : 'sr-only'} role="status">{notice}</p>
           {status.status === 'error' && <div role="alert">
             <p>{status.message}</p>

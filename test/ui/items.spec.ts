@@ -111,7 +111,7 @@ test.describe('Item delivery and capture destination', () => {
     await open(page, host, '#/items/inbox?thread=' + seeded('2'))
     await expect(page.getByText('In progress, no thread attached.', { exact: true })).toBeVisible()
     await open(page, host, '#/items')
-    await page.getByRole('link', { name: 'Reply', exact: true }).click()
+    await page.getByRole('link', { name: 'Reply: Use the oldest backup for the first check?' }).click()
     await page.getByRole('button', { name: 'Reply', exact: true }).click()
     const reply = page.getByRole('textbox', { name: 'Reply to laptop · Codex' })
     await expect(reply).toBeFocused()
@@ -177,4 +177,42 @@ test('Capture keeps an explicitly entered project visible after a failed retry',
   await dialog.getByRole('button', { name: 'Save item' }).click()
   await expect(page).toHaveURL(/#\/items\/repo\/example\/project$/)
   await expect(page.getByRole('link', { name: 'File the restore plan' })).toBeVisible()
+})
+
+test('Back names the list the item was opened from and returns there', async ({ page, host }) => {
+  await host.seedItems()
+  for (const [list, label] of [['#/items/in-progress', '‹ In progress'], ['#/items', '‹ Needs you']] as const) {
+    await open(page, host, list)
+    await page.getByRole('link', { name: list === '#/items' ? 'Verify the next restore' : 'Verify the backup checksum' }).click()
+    await page.getByRole('button', { name: label, exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`${list.replace(/[/#]/g, '\\$&')}$`))
+  }
+})
+
+test('Phone targets on Needs you and in the item dialog are at least 44px tall', async ({ page, host }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await host.seedItems()
+  await open(page, host, '#/items')
+  const heights = await page.locator('.item-question > a').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().height))
+  expect(heights.length).toBeGreaterThan(0)
+  for (const height of heights) expect(height).toBeGreaterThanOrEqual(44)
+  await page.getByRole('button', { name: 'New item', exact: true }).click()
+  const close = await page.getByRole('dialog', { name: 'New item' }).getByRole('button', { name: 'Close' }).boundingBox()
+  expect(close?.height).toBeGreaterThanOrEqual(44)
+  expect(close?.width).toBeGreaterThanOrEqual(44)
+})
+
+test('A Planned item shows no Start work button until starting a thread ships', async ({ page, host }) => {
+  await host.seedItems()
+  await open(page, host, item('1'))
+  await expect(page.getByText('Planned.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Start work' })).toHaveCount(0)
+})
+
+test('A question on an In progress item takes the question dot', async ({ page, host }) => {
+  await host.seedItems()
+  await open(page, host, item('7'))
+  const sentence = page.locator('.item-sentence')
+  await expect(sentence).toHaveText('laptop · Codex asked you a question.')
+  await expect(sentence).toHaveAttribute('data-question', '')
 })

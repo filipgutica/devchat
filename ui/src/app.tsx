@@ -22,6 +22,15 @@ const pollMs = 15_000
 /** A view's list identity: a list read for one view never shows under another. */
 const viewKey = (view: View) => JSON.stringify(view)
 
+/** The list an item pane returns to, named as its Back button shows it. */
+function backLabelOf(view: View): string {
+  if (view.kind === 'tracker' && view.page === 'needs-you') return 'Needs you'
+  if (view.kind === 'tracker' && view.page === 'in-progress') return 'In progress'
+  if (view.kind === 'tracker' && view.page === 'projects') return 'Projects'
+  if (view.kind === 'tracker' && view.page === 'project') return view.repo?.split('/')[1] ?? 'Inbox'
+  return view.kind === 'channel' && view.repo ? view.repo.split('/')[1] ?? view.repo : 'Back'
+}
+
 /**
  * The rids of the shown messages the bridge may still be delivering, the user's messages and answers
  * without `fwd`, in deliveries reads of up to `maxDeliveries` each: every one the open thread shows,
@@ -254,6 +263,7 @@ export function App() {
     thread: thread?.rid === route.thread ? thread.value : undefined,
     readAt: thread?.rid === route.thread ? thread.readAt : 0,
     offline,
+    backLabel: backLabelOf(view),
     onClose: closeThread,
     onSaved,
   } : null

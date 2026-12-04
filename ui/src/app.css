@@ -243,6 +243,8 @@ main:focus { outline: none; }
   color: var(--color-text); font-size: var(--text-lg); font-weight: var(--weight-medium);
   overflow-wrap: anywhere; text-decoration: none;
 }
+.item-question > a { display: inline-block; min-height: var(--control-touch); align-content: center; }
+.item-dialog > header > .quiet-action { min-width: var(--control-touch); min-height: var(--control-touch); }
 .item-rows > li > a { display: block; padding: var(--space-2); min-height: var(--control-touch); align-content: center; }
 .item-rows > li > a::after { content: ''; position: absolute; inset: 0; }
 .item-rows > li > a:focus-visible { outline: none; }
@@ -280,6 +282,8 @@ main:focus { outline: none; }
 .item-sentence[data-group="planned"]::before { background: none; border: 1px solid var(--color-muted); }
 .item-sentence[data-group="blocked"]::before { background: var(--color-warning); }
 .item-sentence[data-group="done"]::before { background: var(--color-success); }
+/* A question takes the warning dot in every group, as the mockup's question state does. */
+.item-sentence[data-question]::before { background: var(--color-warning); border: 0; }
 .item-prose, .item-conversation .msg-body { font-size: var(--text-reading); }
 .item-conversation { border-block-start: 1px solid var(--color-border-subtle); margin-block-start: var(--space-5); padding-block-start: var(--space-3); }
 .item-conversation > ol, .item-history > ol { display: grid; gap: var(--space-3); }
