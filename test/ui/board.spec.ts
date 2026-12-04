@@ -224,11 +224,14 @@ test.describe('Board on a touch phone', () => {
     await expect(main.getByRole('link', { name: 'Last 7 days' })).toBeVisible()
   })
 
-  for (const scenario of ['fresh search', 'repeat search', 'unchanged filters', 'change column'] as const) {
+  for (const scenario of ['fresh search', 'repeat search', 'unchanged filters', 'change column', 'failed date read'] as const) {
     test(`A pending completion date after ${scenario} @composer`, async ({ page, host }) => {
       const old = new Date(Date.now() - 15 * 86_400_000).toISOString()
       const completed = new Date(Date.now() - 9 * 86_400_000).toISOString()
       const title = 'Document the restore settings'
+      const refreshedTitle = 'Document the amended restore settings'
+      let didRefresh = false
+      let dateReads = 0
       let showPlanned = scenario === 'repeat search'
       await page.route((url) => url.pathname === '/api/ui/items', async (route) => {
         const response = await route.fetch()
@@ -236,6 +239,7 @@ test.describe('Board on a touch phone', () => {
         const item = body.threads.find(({ message }) => message.labels.rid === seededDone)
         if (item) {
           item.message.createdAt = old
+          if (didRefresh) item.message.labels.name = refreshedTitle
           if (showPlanned && new URL(route.request().url()).searchParams.has('q')) {
             item.message.labels.status = 'open'
             item.message.labels.stage = 'planned'
@@ -246,6 +250,12 @@ test.describe('Board on a touch phone', () => {
       let releaseHistory = () => {}
       const history = new Promise<void>((resolve) => { releaseHistory = resolve })
       await page.route('**/api/ui/thread?rid=' + seededDone, async (route) => {
+        dateReads += 1
+        if (scenario === 'failed date read' && dateReads === 1) {
+          await history
+          await route.fulfill({ status: 503 })
+          return
+        }
         const response = await route.fetch()
         const thread: Thread = await response.json()
         thread.root.createdAt = old
@@ -255,6 +265,7 @@ test.describe('Board on a touch phone', () => {
         await route.fulfill({ response, json: thread })
       })
       await page.setViewportSize({ width: 390, height: 844 })
+      if (scenario === 'failed date read') await page.clock.setFixedTime(new Date())
       const main = page.getByRole('main')
       let beforeApply: string
       try {
@@ -280,13 +291,19 @@ test.describe('Board on a touch phone', () => {
         releaseHistory()
       }
 
+      if (scenario === 'failed date read') {
+        await expect(main.getByText('Some completion dates couldn’t load.')).toBeVisible()
+        didRefresh = true
+        await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      }
+
       if (scenario === 'change column') {
         // Returning to Done after the read settles must still show the seven-day preview.
         await main.getByRole('radio', { name: 'Done', exact: true }).click()
         await expect(main.getByText('Nothing done in the last 7 days.')).toBeVisible()
         await expect(main.getByRole('link', { name: 'All 1 done' })).toBeVisible()
       } else {
-        await expect(main.getByRole('link', { name: title })).toBeVisible({ timeout: 3_000 })
+        await expect(main.getByRole('link', { name: didRefresh ? refreshedTitle : title })).toBeVisible({ timeout: 3_000 })
         await expect(main.getByRole('link', { name: 'Last 7 days' })).toBeVisible()
         await page.goBack()
         await expect(page).toHaveURL(beforeApply)

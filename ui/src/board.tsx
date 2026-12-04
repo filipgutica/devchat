@@ -90,6 +90,7 @@ const listGroups = [{ value: 'status', label: 'Status' }, { value: 'project', la
 type PendingHistory = {
   href: string
   matches: ThreadSummary[]
+  matchesBeforeApply: ThreadSummary[] | undefined
   replace: boolean
 }
 
@@ -106,7 +107,9 @@ export function BoardView({ view, thread, threads, navigate }: {
   const matches = matching?.threads
   const { project, machine } = filters
   const filtered = useMemo(() => matches && filterItems(matches, { project, machine }).sort(byActivity), [matches, project, machine])
-  const items = pendingHistory?.href === href ? pendingHistory.matches : filtered
+  // Show the sheet's matches while the Board is still reading the applied route.
+  const items = pendingHistory?.href === href && (!matches || matches === pendingHistory.matchesBeforeApply)
+    ? pendingHistory.matches : filtered
   const recentDone = view.page === 'board' && !view.allDone
   const closures = useClosures(items, recentDone ? cutoff : undefined)
   const datesFailed = items?.some(({ last, message }) => last && groupOf(message.labels) === 'done' &&
@@ -130,7 +133,9 @@ export function BoardView({ view, thread, threads, navigate }: {
   const change = (next: BoardRoute, { historyMatches }: { historyMatches?: ThreadSummary[] | undefined } = {}) => {
     const route = { view: next, thread: null }
     const target = routeHref(route)
-    setPendingHistory(historyMatches ? { href: target, matches: historyMatches, replace: location.hash !== target } : null)
+    setPendingHistory(historyMatches ? {
+      href: target, matches: historyMatches, matchesBeforeApply: matches, replace: location.hash !== target,
+    } : null)
     navigate(route)
   }
   const itemLink = (message: Message) => routeHref({ view, thread: message.labels.rid ?? null })
@@ -153,19 +158,19 @@ export function BoardView({ view, thread, threads, navigate }: {
     return Date.parse(doneAt(item) ?? activityAt(item)) < cutoff
   }
 
-  // The sheet's matches belong to this application. The list may still be reading the new query.
+  // Finish the filter application once its current matches are confirmed historical.
   useEffect(() => {
     if (!pendingHistory) return
     if (location.hash !== pendingHistory.href) {
       setPendingHistory(null)
       return
     }
-    if (href !== pendingHistory.href) return
-    if (pendingHistory.matches.some(isRecentDone)) {
+    if (href !== pendingHistory.href || !items) return
+    if (!items.length || items.some((item) => groupOf(item.message.labels) !== 'done' || isRecentDone(item))) {
       setPendingHistory(null)
       return
     }
-    if (pendingHistory.matches.every(isHistoricalDone)) {
+    if (items.every(isHistoricalDone)) {
       setPendingHistory(null)
       navigate({ view: { ...view, allDone: true }, thread: null }, { replace: pendingHistory.replace })
     }
