@@ -205,11 +205,12 @@ test('Phone targets on Needs you and in the item dialog are at least 44px tall',
   expect(close?.width).toBeGreaterThanOrEqual(44)
 })
 
-test('A Planned item shows no Start work button until starting a thread ships', async ({ page, host }) => {
+test('A Planned item offers Start work as its primary action', async ({ page, host }) => {
   await host.seedItems()
   await open(page, host, item('1'))
   await expect(page.getByText('Planned.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Start work' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Start work' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0)
 })
 
 test('A question on an In progress item takes the question dot', async ({ page, host }) => {

@@ -152,7 +152,14 @@ for (const { name, channel, steps } of foldFixture) {
     const rootRid = steps[0]?.post.labels.rid
     assert.ok(rootRid)
     for (const [index, { post, rootLabels, group, refused }] of steps.entries()) {
-      if (post.labels.by === 'user') {
+      if (post.labels.kind === 'launch') {
+        const { rid, machine, project, model, env, repo, fwd, title } = post.labels
+        assert.ok(rid && machine && project && model && env && repo && fwd && title)
+        const result = await writer.launch({ kind: 'launch', rid, item: rootRid, machine, project, model }, async () => ({ env, repo }))
+        assert.ok(!('refused' in result))
+        const request = await host.owner.posted('app:' + rid)
+        await host.owner.label(request.id, { set: { fwd, title } })
+      } else if (post.labels.by === 'user') {
         const result = await writer.writeUser(userWriteFor(channel, post, rootRid))
         if (refused) {
           assert.deepEqual(result, { refused })

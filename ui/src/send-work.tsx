@@ -1,13 +1,13 @@
 import { Button } from '@ui-sdk/react/button'
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog'
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
-import type { Harness, UserWrite } from '../../src/shared/layout.ts'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from 'react'
+import type { Harness, LaunchWrite } from '../../src/shared/layout.ts'
 import { newRid, readLaunchProjects, readSendWork, type LaunchMachine, type LaunchModel, type LaunchProject, type LaunchRead } from './api.ts'
-import { attemptWrite, readComposer, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
+import { attemptWrite, readComposer, stamp, updateComposer, useComposerState, type PendingWrite } from './composer-store.ts'
 import { Icon } from './icons.tsx'
 
 /** What opens the sheet filled in: a machine, a repo, and the text, as Start a new thread with this gives them. */
-export type SendWorkPrefill = { machine?: string | undefined; repo?: string | undefined; text?: string | undefined }
+export type SendWorkPrefill = { machine?: string | undefined; repo?: string | undefined; text?: string | undefined; item?: string; anchor?: HTMLElement }
 
 /** The sheet's open state, page-wide, so any view or delivery line can open it: `opened` counts the opens. */
 let sheet: { open: boolean; prefill: SendWorkPrefill; opened: number } = { open: false, prefill: {}, opened: 0 }
@@ -25,7 +25,20 @@ const subscribe = (listener: () => void) => {
 export const openSendWork = (prefill: SendWorkPrefill = {}) => setSheet({ open: true, prefill, opened: sheet.opened + 1 })
 
 /** Where the sheet's draft and unconfirmed write live, so closing it keeps both (D4). */
-const storeKey = 'send-work'
+export const launchStoreKey = (item?: string) => item === undefined ? 'send-work' : 'start-work:' + item
+
+/** An uncertain write keeps its rid. A confirmed refusal can retry with a new ID. */
+export async function submitItemStart(body: LaunchWrite) {
+  const key = launchStoreKey(body.item)
+  const current = readComposer(key)
+  if (current.status.status === 'busy') return false
+  const write = current.pending ?? { body, text: body.text ?? '', revision: current.revision }
+  updateComposer(key, () => ({ pending: write, lastLaunch: body }))
+  return attemptWrite(key, write, (state) => ({
+    ...(state.revision === write.revision ? { text: '' } : {}),
+    status: { status: 'saved', stamp: stamp() },
+  }))
+}
 
 const harnessNames: Record<Harness, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3 Code' }
 /** The model part of `<provider instance>/<model>`, as the card's second line shows it. */
@@ -46,7 +59,7 @@ function readProblem(refused: string | undefined, machine?: string) {
 type SendWorkSheetProps = {
   offline: boolean
   /** Runs once the board confirmed the new work item: opens its thread and announces it. */
-  onStarted: (started: { rid: string; repo: string; machine: string }) => Promise<void>
+  onStarted: (started: { rid: string; repo: string; machine: string; item?: string }) => Promise<void>
 }
 
 /**
@@ -58,14 +71,23 @@ type SendWorkSheetProps = {
  */
 export function SendWorkSheet({ offline, onStarted }: SendWorkSheetProps) {
   const state = useSyncExternalStore(subscribe, () => sheet)
+  const item = state.prefill.item !== undefined
+  const anchor = state.prefill.anchor?.getBoundingClientRect()
+  const position = anchor ? {
+    '--start-top': anchor.bottom + 'px', '--start-right': (window.innerWidth - anchor.right) + 'px',
+  } as CSSProperties : undefined
+  const close = () => {
+    if (sheet.opened === state.opened) setSheet({ ...sheet, open: false })
+  }
   return (
-    <Dialog open={state.open} onOpenChange={(open) => { if (!open) setSheet({ ...sheet, open: false }) }}>
-      <DialogBackdrop />
-      <DialogContent className="send-work">
+    <Dialog open={state.open} onOpenChange={(open) => { if (!open) close() }}>
+      <DialogBackdrop {...(item ? { className: 'start-work-backdrop' } : {})} />
+      <DialogContent className={item ? 'send-work start-work' : 'send-work'}
+        {...(item ? { initialFocus: 'textarea', finalFocus: () => state.prefill.anchor } : {})} {...(position ? { style: position } : {})}>
         {/* Keyed by the open, so each open starts from its own prefill. */}
-        {state.open && <SendWorkForm key={state.opened} prefill={state.prefill} offline={offline}
+        {state.open && <SendWorkForm key={state.opened} prefill={state.prefill} offline={offline} onRefused={close}
           onStarted={async (started) => {
-            setSheet({ ...sheet, open: false })
+            close()
             await onStarted(started)
           }} />}
       </DialogContent>
@@ -73,15 +95,18 @@ export function SendWorkSheet({ offline, onStarted }: SendWorkSheetProps) {
   )
 }
 
-function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefill } & SendWorkSheetProps) {
+function SendWorkForm({ prefill, offline, onStarted, onRefused }: { prefill: SendWorkPrefill; onRefused: () => void } & SendWorkSheetProps) {
   const id = useId()
-  const { text, status, pending } = useComposerState(storeKey)
+  const item = prefill.item
+  const storeKey = launchStoreKey(item)
+  const { text, status, pending, lastLaunch } = useComposerState(storeKey)
   const pendingBody = pending?.body.kind === 'launch' ? pending.body : null
   const [offer, setOffer] = useState<LaunchRead<{ machines: LaunchMachine[]; models: LaunchModel[] }>>()
-  const [machine, setMachine] = useState<string | null>(pendingBody?.machine ?? null)
+  const [machine, setMachine] = useState<string | null>(pendingBody?.machine ?? lastLaunch?.machine ?? null)
   const [projects, setProjects] = useState<{ machine: string; read: LaunchRead<LaunchProject[]> }>()
-  const [projectId, setProjectId] = useState<string | null>(pendingBody?.project ?? null)
-  const [model, setModel] = useState<string | null>(pendingBody?.model ?? null)
+  const [projectId, setProjectId] = useState<string | null>(pendingBody?.project ?? lastLaunch?.project ?? null)
+  const [model, setModel] = useState<string | null>(pendingBody?.model ?? lastLaunch?.model ?? null)
+  const [changing, setChanging] = useState(false)
   /** The fields the last Start found missing; shown until they are filled. */
   const [missing, setMissing] = useState<{ machine?: boolean; text?: boolean }>({})
   /**
@@ -108,11 +133,11 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
     const read = await readSendWork()
     setOffer(read)
     if (!read.ok) return
-    setModel((current) => current ?? read.value.models[0]?.model ?? null)
+    setModel((current) => read.value.models.find(({ model }) => model === current)?.model ?? read.value.models[0]?.model ?? null)
     const wanted = machine ?? prefill.machine
     const usable = read.value.machines.find(({ name, state }) => name === wanted && state === 'reachable')
     if (usable) void pickMachine(usable.name)
-    else if (!wanted && prefill.repo) void pickMachineWithRepo(read.value.machines, prefill.repo)
+    else if (item !== undefined || (!wanted && prefill.repo)) void pickMachineWithRepo(read.value.machines, prefill.repo ?? '')
   }
 
   /**
@@ -125,13 +150,13 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
     const request = projectsRequest.current
     const wanted = repo.toLowerCase()
     let failed = false
-    setSearch({ repo, state: 'looking' })
+    if (repo) setSearch({ repo, state: 'looking' })
     for (const { name, state } of machines) {
       if (state !== 'reachable') continue
       const read = await readLaunchProjects(name)
       if (request !== projectsRequest.current) return setSearch(null)
       if (!read.ok) failed = true
-      const project = read.ok ? read.value.find((one) => one.repo.toLowerCase() === wanted) : undefined
+      const project = read.ok ? read.value.find((one) => !wanted || one.repo.toLowerCase() === wanted) : undefined
       if (read.ok && project) {
         projectsRequest.current += 1
         setSearch(null)
@@ -141,7 +166,7 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
         return
       }
     }
-    setSearch({ repo, state: failed ? 'failed' : 'none' })
+    if (repo) setSearch({ repo, state: failed ? 'failed' : 'none' })
   }
   useEffect(() => void loadOffer(), [])
 
@@ -149,12 +174,13 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
   // picked machine, or the first online one, unless the user already moved it.
   const offerShown = offer?.ok === true
   useEffect(() => {
+    if (item !== undefined && !changing) return
     const group = machineGroup.current
-    if (!offerShown || !group || !document.activeElement?.matches('.send-work, .send-work header button')) return
+    if (!offerShown || !group || (item === undefined && !document.activeElement?.matches('.send-work, .send-work header button'))) return
     const enabled = Array.from(group.querySelectorAll<HTMLInputElement>('input:not(:disabled)'))
     const target = enabled.find((input) => input.checked) ?? enabled[0]
     target?.focus()
-  }, [offerShown])
+  }, [offerShown, item, changing])
 
   async function pickMachine(name: string) {
     const request = ++projectsRequest.current
@@ -177,6 +203,11 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
   const project = listed?.ok ? listed.value.find(({ projectId: one }) => one === projectId) : undefined
 
   async function attempt(write: PendingWrite, started: { rid: string; repo: string; machine: string }) {
+    if (item !== undefined && write.body.kind === 'launch') {
+      if (await submitItemStart(write.body)) await onStarted({ ...started, item })
+      else if (!readComposer(storeKey).pending) onRefused()
+      return
+    }
     const confirmed = await attemptWrite(storeKey, write, (current) => (current.revision === write.revision ? { text: '' } : {}))
     if (confirmed) await onStarted(started)
   }
@@ -185,14 +216,17 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
     event.preventDefault()
     const current = readComposer(storeKey)
     if (busy || offline || current.pending) return
-    const lacks = { machine: !machine || !project, text: current.text.trim() === '' }
+    const lacks = { machine: !machine || !project, text: item === undefined && current.text.trim() === '' }
     setMissing(lacks)
     if (lacks.machine) return machineGroup.current?.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus()
     if (lacks.text) return textField.current?.focus()
     if (!machine || !project || !model) return
-    const body: UserWrite = { kind: 'launch', rid: newRid(), machine, project: project.projectId, model, text: current.text }
+    const instructions = item === undefined ? current.text : current.text.trim()
+    const body: LaunchWrite = { kind: 'launch', rid: newRid(), machine, project: project.projectId, model,
+      ...(instructions ? { text: instructions } : {}), ...(item === undefined ? {} : { item }),
+    }
     const write: PendingWrite = Object.freeze({ text: current.text, revision: current.revision, body: Object.freeze(body) })
-    updateComposer(storeKey, () => ({ pending: write }))
+    if (item === undefined) updateComposer(storeKey, () => ({ pending: write }))
     void attempt(write, { rid: body.rid, repo: project.repo, machine })
   }
 
@@ -216,16 +250,80 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
     : null
   const locked = busy || pending !== null
 
+  const destinationFields = (
+    <>
+      <fieldset ref={machineGroup} className="radio-cards" aria-describedby={missing.machine ? `${id}-machine-error` : undefined} aria-invalid={missing.machine ? 'true' : undefined}>
+        <legend data-slot="field-label">Machine</legend>
+        {machines.length === 0 && <p className="field-note">The host's machine map is empty. Add machines with devchat-host install --machine.</p>}
+        {machines.map(({ name, state }) => (
+          <label key={name} className="radio-card">
+            <input type="radio" name={`${id}-machine`} value={name} checked={machine === name} disabled={state !== 'reachable' || locked}
+              onChange={() => { if (item !== undefined) setChanging(true); void pickMachine(name) }} />
+            <strong>{name}</strong>
+            <span>{machineState[state]}</span>
+          </label>
+        ))}
+        {missing.machine && <p className="field-error" id={`${id}-machine-error`}>Pick an online machine with a repo.</p>}
+      </fieldset>
+
+      <div data-slot="field">
+        <label data-slot="field-label" htmlFor={`${id}-repo`}>{item === undefined ? 'Repo' : 'Project'}</label>
+        <span className="select">
+          <select id={`${id}-repo`} data-slot="select-trigger" value={project ? project.projectId : ''} disabled={locked || !project}
+            aria-describedby={repoNote ? `${id}-repo-note` : undefined} onChange={(event) => setProjectId(event.target.value)}>
+            {listed?.ok && listed.value.length > 0
+              ? listed.value.map((one) => <option key={one.projectId} value={one.projectId}>{repoLabel(one)}</option>)
+              : <option value="">None</option>}
+          </select>
+        </span>
+        {repoNote && (
+          <p id={`${id}-repo-note`} data-slot={repoNote.error ? 'field-error' : 'field-description'} role={repoNote.error ? 'alert' : undefined}>
+            {repoNote.text}
+            {repoNote.retry && (machine || search) && (
+              <> <Button data-variant="text" data-size="sm"
+                onClick={() => void (machine ? pickMachine(machine) : search && pickMachineWithRepo(machines, search.repo))}>Try again</Button></>
+            )}
+          </p>
+        )}
+      </div>
+
+      <fieldset className="radio-cards">
+        <legend data-slot="field-label">Model</legend>
+        {models.map(({ model: one, harness }) => (
+          <label key={one} className="radio-card">
+            <input type="radio" name={`${id}-model`} value={one} checked={model === one} disabled={locked} onChange={() => setModel(one)} />
+            <strong>{harnessNames[harness]}</strong>
+            <span>{modelName(one)}</span>
+          </label>
+        ))}
+      </fieldset>
+
+    </>
+  )
+  const instructionsField = (
+    <div data-slot="field">
+      <label data-slot="field-label" htmlFor={`${id}-text`}>{item === undefined ? 'Task' : <>Instructions <span className="quiet">(optional)</span></>}</label>
+      <textarea ref={textField} id={`${id}-text`} data-slot="textarea" rows={item === undefined ? 5 : 4} placeholder={item === undefined ? undefined : 'Sent after the item’s text'} value={text} readOnly={locked}
+        aria-invalid={textMissing ? 'true' : undefined}
+        aria-describedby={textMissing ? `${id}-text-error` : item === undefined ? `${id}-text-note` : undefined}
+        onChange={(event) => updateComposer(storeKey, (current) => ({ text: event.target.value, revision: current.revision + 1 }))} />
+      {textMissing
+        ? <p data-slot="field-error" id={`${id}-text-error`}>Write what the thread should do.</p>
+        : item === undefined && <p data-slot="field-description" id={`${id}-text-note`}>The thread's first message. Its first line names the thread.</p>}
+    </div>
+  )
+
   return (
     <>
       <header>
         <div>
-          <DialogTitle>Send work</DialogTitle>
-          <DialogDescription>Start a T3 thread on one of your machines. Its answer comes back here.</DialogDescription>
+          <DialogTitle>{item === undefined ? 'Send work' : 'Start work'}</DialogTitle>
+          {item === undefined && <DialogDescription>Start a T3 thread on one of your machines. Its answer comes back here.</DialogDescription>}
         </div>
         <DialogClose aria-label="Close"><Icon name="close" /></DialogClose>
       </header>
       <form id={`${id}-form`} className="send-work-body" onSubmit={start} noValidate>
+        {item !== undefined && instructionsField}
         {!offer && <p className="quiet" role="status">Loading your machines…</p>}
         {offer && !offer.ok && (
           <div className="alert danger" role="alert">
@@ -238,62 +336,16 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
         )}
         {offer?.ok && (
           <>
-            <fieldset ref={machineGroup} className="radio-cards" aria-describedby={missing.machine ? `${id}-machine-error` : undefined} aria-invalid={missing.machine ? 'true' : undefined}>
-              <legend data-slot="field-label">Machine</legend>
-              {machines.length === 0 && <p className="field-note">The host's machine map is empty. Add machines with devchat-host install --machine.</p>}
-              {machines.map(({ name, state }) => (
-                <label key={name} className="radio-card">
-                  <input type="radio" name={`${id}-machine`} value={name} checked={machine === name} disabled={state !== 'reachable' || locked}
-                    onChange={() => void pickMachine(name)} />
-                  <strong>{name}</strong>
-                  <span>{machineState[state]}</span>
-                </label>
-              ))}
-              {missing.machine && <p className="field-error" id={`${id}-machine-error`}>Pick an online machine with a repo.</p>}
-            </fieldset>
-
-            <div data-slot="field">
-              <label data-slot="field-label" htmlFor={`${id}-repo`}>Repo</label>
-              <span className="select">
-                <select id={`${id}-repo`} data-slot="select-trigger" value={project ? project.projectId : ''} disabled={locked || !project}
-                  aria-describedby={repoNote ? `${id}-repo-note` : undefined} onChange={(event) => setProjectId(event.target.value)}>
-                  {listed?.ok && listed.value.length > 0
-                    ? listed.value.map((one) => <option key={one.projectId} value={one.projectId}>{repoLabel(one)}</option>)
-                    : <option value="">None</option>}
-                </select>
-              </span>
-              {repoNote && (
-                <p id={`${id}-repo-note`} data-slot={repoNote.error ? 'field-error' : 'field-description'} role={repoNote.error ? 'alert' : undefined}>
-                  {repoNote.text}
-                  {repoNote.retry && (machine || search) && (
-                    <> <Button data-variant="text" data-size="sm"
-                      onClick={() => void (machine ? pickMachine(machine) : search && pickMachineWithRepo(machines, search.repo))}>Try again</Button></>
-                  )}
-                </p>
-              )}
-            </div>
-
-            <fieldset className="radio-cards">
-              <legend data-slot="field-label">Model</legend>
-              {models.map(({ model: one, harness }) => (
-                <label key={one} className="radio-card">
-                  <input type="radio" name={`${id}-model`} value={one} checked={model === one} disabled={locked} onChange={() => setModel(one)} />
-                  <strong>{harnessNames[harness]}</strong>
-                  <span>{modelName(one)}</span>
-                </label>
-              ))}
-            </fieldset>
-
-            <div data-slot="field">
-              <label data-slot="field-label" htmlFor={`${id}-text`}>Task</label>
-              <textarea ref={textField} id={`${id}-text`} data-slot="textarea" rows={5} value={text} readOnly={locked}
-                aria-invalid={textMissing ? 'true' : undefined}
-                aria-describedby={textMissing ? `${id}-text-error` : `${id}-text-note`}
-                onChange={(event) => updateComposer(storeKey, (current) => ({ text: event.target.value, revision: current.revision + 1 }))} />
-              {textMissing
-                ? <p data-slot="field-error" id={`${id}-text-error`}>Write what the thread should do.</p>
-                : <p data-slot="field-description" id={`${id}-text-note`}>The thread's first message. Its first line names the thread.</p>}
-            </div>
+            {item !== undefined && project && machine && (
+              <div className="start-destination">
+                <span className="quiet">On</span>
+                <strong>{machine} · {project.title} · {harnessNames[models.find((one) => one.model === model)?.harness ?? 't3']}</strong>
+                <button type="button" className="item-text-button" disabled={locked}
+                  aria-expanded={changing} onClick={() => setChanging(!changing)}>{changing ? 'Keep' : 'Change'}</button>
+              </div>
+            )}
+            {(item === undefined || changing || (!project && search?.state !== 'looking')) && destinationFields}
+            {item === undefined && instructionsField}
           </>
         )}
         {error && (
@@ -313,8 +365,8 @@ function SendWorkForm({ prefill, offline, onStarted }: { prefill: SendWorkPrefil
         {offline && <p className="field-note" role="status">Offline: devchat can't be reached. Starting comes back when it can.</p>}
       </form>
       <footer>
-        <DialogClose render={<Button data-variant="secondary" />}>Cancel</DialogClose>
-        <Button type="submit" form={`${id}-form`} aria-busy={busy ? 'true' : undefined} disabled={!offer?.ok || offline || locked}>Start thread</Button>
+        {item === undefined && <DialogClose render={<Button data-variant="secondary" />}>Cancel</DialogClose>}
+        <Button type="submit" form={`${id}-form`} aria-busy={busy ? 'true' : undefined} disabled={!offer?.ok || offline || locked || (item !== undefined && (!project || !model))}>{item === undefined ? 'Start thread' : 'Start'}</Button>
       </footer>
     </>
   )

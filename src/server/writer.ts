@@ -4,7 +4,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  appMarker, boardMarker, channels, intentSchema, isUiNamespace, reactionText, refusalReasons, type Intent, type LaunchWrite, type RefusalReason, type UserPostWrite,
+  appMarker, boardMarker, boardTextLimit, channels, intentSchema, isItemLaunch, isUiNamespace, reactionText, refusalReasons, type Intent, type LaunchWrite, type RefusalReason, type UserPostWrite,
 } from '../shared/layout.ts'
 import { machineKey, type Settings } from '../host/settings.ts'
 import { attachmentOf, currentText, groupOf, itemParts } from '../shared/items.ts'
@@ -432,11 +432,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
       if (attachment) {
         return post.labels.thread === attachment.thread && post.labels.env === originEnv(attachment, settings.machines) ? null : 'attached'
       }
-      // A legacy Send work root reserves its own start until the bridge stops it.
-      if (root.labels.by === 'user' && root.labels.mv === '1' && root.labels.project !== undefined && root.labels.model !== undefined) {
-        const record = await findOwn(port, `out:${intent.root}`)
-        if (record?.labels.undeliverable === undefined) return 'starting'
-      }
+      if (await launchInFlight(port, root, replies)) return 'starting'
     }
     const reply = await writeCanonical(() => port.reply(target.id, { id: `app:${intent.rid}`, ...post }))
     if (typeof reply === 'string') return reply === 'taken' ? 'rid' : reply
@@ -487,6 +483,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const ownReceipt = (passedGuard || namesVerifiedMachine) && (await findOwn(port, mcpInboxId(intent.rid)))?.id === message.id
     const guardAlreadyPassed = ownReceipt && passedGuard
     if (intent.kind === 'ack') {
+      if (isUiNamespace(intent.rid)) return 'rid'
       if (!guardAlreadyPassed && hasGuardedField(intent)) return 'guard'
       return applyAck(port, intent)
     }
@@ -742,11 +739,56 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return { rid: write.rid, state: await foldThread(port, root.id), replayed: false }
   }
 
+  /** A persisted launch reserves the item until it binds or its delivery reaches a terminal state. */
+  async function launchInFlight(port: BoardPort, root: MessageView, replies: readonly MessageView[]) {
+    for (const post of [root, ...replies]) {
+      if (post.deleted || post.labels.fwd !== undefined) continue
+      const { rid, by, mv, project, model } = post.labels
+      const legacy = post === root && by === 'user' && mv === '1' && project !== undefined && model !== undefined
+      if (rid === undefined || !(legacy || (post !== root && isItemLaunch(post.labels)))) continue
+      const record = await findOwn(port, `out:${rid}`)
+      if (record?.labels.undeliverable === undefined) return true
+    }
+    return false
+  }
+
+  const launchRequest = (write: LaunchWrite) =>
+    fingerprint(['launch', write.item, write.machine, write.project, write.model, createHash('sha256').update(write.text ?? '').digest('hex')])
+
+  async function writeItemLaunch(port: BoardPort, write: LaunchWrite, item: string, checked: LaunchChecked): Promise<UserWriteResult> {
+    const target = await userWriteRoot(port, item, [channels.work])
+    if (!target) return { refused: 'root' }
+    const thread = await readWholeThread(port, target.id)
+    const { root, replies } = thread
+    if (root.deleted) return { refused: 'root' }
+    const { repo } = root.labels
+    if (repo !== undefined && !isAllowlisted(repo, settings.allowlist)) return { refused: 'repo' }
+    const state = stateOf(root, replies)
+    if (groupOf(state) === 'done') return { refused: 'resolved' }
+    if (foldedAttachment(root, state)) return { refused: 'attached' }
+    if (await launchInFlight(port, root, replies)) return { refused: 'starting' }
+
+    const current = currentText(thread).text.trim()
+    const instructions = write.text?.trim()
+    const reference = `This thread works on devchat item \`${item}\` (${repo ?? 'Inbox'}). Read it with \`devchat item show ${item}\`. Do not repeat the devchat attempt line or its key in your replies.`
+    const text = [current, instructions, reference].filter(Boolean).join('\n\n')
+    if (guardReason(text)) return { refused: 'guard' }
+    if (text.length > boardTextLimit) return { refused: 'invalid' }
+
+    const labels = {
+      rid: write.rid, kind: 'launch', by: 'user', machine: write.machine, env: checked.env,
+      project: write.project, model: write.model, harness: modelHarness(write.model), repo: checked.repo, req: launchRequest(write),
+    }
+    const reply = await writeCanonical(() => port.reply(root.id, { id: `app:${write.rid}`, ...withDigest({ text, labels }) }))
+    if (typeof reply === 'string') return { refused: reply === 'taken' ? 'conflict' : reply }
+    return { rid: write.rid, state, replayed: false }
+  }
+
   /** The work root Send work posts (hub plan §2.1, §3.4): the user's, on the picked machine, with what the bridge launches. */
   const launchPost = (write: LaunchWrite, { env, repo }: LaunchChecked): PlannedPost => withDigest({
     channel: channels.work,
     parent: null,
-    text: write.text,
+    text: write.text ?? '',
     labels: {
       rid: write.rid, by: 'user', repo, machine: write.machine, env, harness: modelHarness(write.model),
       // `mv`: the machine is the one devchat itself starts the thread on, not a client's claim.
@@ -759,15 +801,20 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
    * the one this write stands for, with the `repo` and `env` it was written with (`checked` null),
    * since the T3 check that gave them is not made again for a replay.
    */
-  async function writeLaunch(write: LaunchWrite, checked: LaunchChecked | null): Promise<UserWriteResult> {
+  async function writeLaunch(write: LaunchWrite, checked: LaunchChecked | { refused: LaunchRefusal } | null): Promise<UserWriteResult | { refused: LaunchRefusal }> {
     const port = createBoardPort(openBoard())
     const id = `app:${write.rid}`
     const written = await findOwn(port, id)
     if (written) {
-      if (!isWrittenAs(written, launchPost(write, { env: written.labels.env ?? '', repo: written.labels.repo ?? '' }))) return { refused: 'conflict' }
-      return { rid: write.rid, state: await foldThread(port, written.id), replayed: true }
+      const matches = write.item === undefined
+        ? isWrittenAs(written, launchPost(write, { env: written.labels.env ?? '', repo: written.labels.repo ?? '' }))
+        : !written.deleted && written.re !== null && written.channel === channels.work && written.labels.req === launchRequest(write)
+      if (!matches) return { refused: 'conflict' }
+      return { rid: write.rid, state: await foldThread(port, written.re ?? written.id), replayed: true }
     }
     if (!checked) return { refused: 'conflict' }
+    if ('refused' in checked) return checked
+    if (write.item !== undefined) return writeItemLaunch(port, write, write.item, checked)
     const { channel, parent: _parent, ...content } = launchPost(write, checked)
     const message = await writeCanonical(() => port.post(channel, { id, ...content }))
     if (typeof message === 'string') return { refused: message === 'taken' ? 'conflict' : message }
@@ -784,7 +831,6 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   async function launch(write: LaunchWrite, check: () => Promise<LaunchChecked | { refused: LaunchRefusal }>): Promise<UserWriteResult | { refused: LaunchRefusal }> {
     if (await findOwn(createBoardPort(openBoard()), `app:${write.rid}`)) return exclusive(() => writeLaunch(write, null))
     const checked = await check()
-    if ('refused' in checked) return checked
     // A post at the rid since the read above is compared as a replay.
     return exclusive(() => writeLaunch(write, checked))
   }

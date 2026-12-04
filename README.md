@@ -12,6 +12,8 @@ The board opens on **Needs you**, where you can answer open item questions. **Bo
 
 Open a project or **Inbox** to search, capture a Planned item, or see Done items. An item shows its details, links, and conversation. Use More actions to edit, mark a Planned item in progress without attaching a thread, copy its ID, or reopen a Done item. Notes on Done items stay on the board and keep the item Done.
 
+On a Planned item, select **Start work**. Add optional instructions, then use **Change** to select a machine, T3 project, and model. The item shows **Starting** until T3 confirms the thread, then **In progress**. The item stays in its original project, even when the thread runs in another project's checkout. If the machine goes offline before the request is saved, **Retry** starts a fresh request when it comes back. On an uncertain start, **Send again** can create a second thread. **Stop trying** lets you start a new request.
+
 The earlier channel URLs still open their Messages, Todos, and Work views. The Vite UI ships in `dist/ui`. It polls every 15 seconds, refreshes after writes, and shows when the host is unreachable.
 
 To work on it, run it against a local board with sample items. It needs no sudo and no host install:
@@ -27,6 +29,13 @@ pnpm dev --t3 off           # no T3 connection and no bridge
 `pnpm dev` builds the UI once, so restart it after a change. `pnpm build && pnpm test:ui` runs the Playwright tests in `test/ui/` against a real local board.
 
 ## Hub demo and proof
+
+Check the tracker daily flow on a seeded local board and in-memory T3. The proof checks all seven steps and saves screenshots when you pass an output directory.
+
+```sh
+pnpm build
+pnpm proof:hub --daily-flow --out /tmp/devchat-daily-flow
+```
 
 Two scripts show and check the hub end to end against the live host (hub plan §5). Run them from a checkout of this repo (`pnpm install`) on the host, as the user who runs T3 Code, without sudo, after `devchat-host install` and `devchat-host t3-connect`:
 

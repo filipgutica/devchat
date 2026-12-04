@@ -1789,3 +1789,90 @@ test('Tracker answers refuse a newer question or Done state, and an already save
   assert.equal((await host.write({ ...newAnswer, rid: uiRid(), item: undefined })).status, 201)
   assert.equal((await host.posted(root)).labels.status, 'open')
 })
+
+test('Start work replays after an edit without calling T3, and rejects a changed model or project at the same rid', async (t) => {
+  const host = await startSendWorkHost(t)
+  const item = uiRid()
+  await host.write({ kind: 'item', rid: item, repo: 'example/other', text: 'Original title' })
+  const write = host.launch({ item })
+  const accepted = await host.write(write)
+  assert.equal(accepted.status, 201)
+  await host.write({ kind: 'edit', root: item, base: item, text: 'Edited title' })
+  host.fake.setLinks([])
+  const links = host.fake.calls.links
+  assert.equal((await host.write(write)).status, 200)
+  for (const change of [{ model: 'claudeAgent/sonnet' }, { project: 'p-2' }]) {
+    const refused = await host.write({ ...write, ...change })
+    assert.equal(refused.status, 409)
+    assert.equal(refused.json<{ refused: string }>().refused, 'conflict')
+  }
+  assert.equal(host.fake.calls.links, links)
+  const posted = await host.posted(String(write.rid))
+  assert.equal(posted.re, (await host.posted(item)).id)
+  assert.match(posted.text, /^Original title\n/u)
+})
+
+test('Start work offline at the route writes nothing; a new rid works when the machine returns', async (t) => {
+  const host = await startSendWorkHost(t)
+  const item = uiRid()
+  await host.write({ kind: 'item', rid: item, text: 'Item' })
+  host.fake.setLinks([])
+  const request = host.launch({ item })
+  const offline = await host.write(request)
+  assert.equal(offline.json<{ refused: string }>().refused, 'offline')
+  assert.equal((await host.messages('work')).length, 1)
+  assert.equal((await host.messages('out')).length, 0)
+  host.fake.setLinks([{ environmentId: 'env-1', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: '2099-01-01T00:00:00.000Z' }])
+  const retry = host.launch({ item })
+  assert.notEqual(retry.rid, request.rid)
+  assert.equal((await host.write(retry)).status, 201)
+})
+
+test('Start work checks its live item, repo, composed text guard and length before writing', async (t) => {
+  const host = await startSendWorkHost(t)
+  for (const [item, labels, text, refused] of [
+    ['missing', null, '', 'root'],
+    ['outside', { repo: 'other/project' }, 'Item', 'repo'],
+    ['guarded', {}, 'Use api_key=<secret>', 'guard'],
+    ['too-long', {}, 'a'.repeat(10_000), 'invalid'],
+  ] as const) {
+    if (labels) await host.owner.post('work', { id: 'app:' + item, text, labels: { rid: item, by: 'agent', item: '1', ...labels } })
+    const result = await host.write(host.launch({ item, text: undefined }))
+    assert.equal(result.json<{ refused: string }>().refused, refused)
+  }
+  assert.equal((await host.messages('work')).length, 3)
+})
+
+test('Start work refuses agent launch intents and reserves UI request ids even for acknowledgements', async (t) => {
+  const host = await startSendWorkHost(t)
+  const item = uiRid()
+  await host.write({ kind: 'item', rid: item, text: 'Private to the board' })
+  await host.submit({ ...host.launch({ item }), v: 1, by: 'laptop-claude' } as unknown as Intent)
+  await host.submit({ v: 1, kind: 'start', rid: uiRid(), by: 'laptop-claude', root: item })
+  await host.submit({ v: 1, kind: 'ack', rid: uiRid(), by: 'coordinator', delivery: 'delivery', thread: 'thread', nonce: '0123456789abcdef0123456789abcdef' })
+  await host.writer.pass()
+  assert.deepEqual((await host.messages('inbox')).flatMap(({ labels }) => labels.refused ?? []), ['invalid', 'rid', 'rid'])
+  assert.equal((await host.messages('work')).length, 1)
+})
+
+test('Start work replays a request accepted while a parallel route check was pending', async (t) => {
+  const host = await startSendWorkHost(t)
+  const item = uiRid()
+  await host.write({ kind: 'item', rid: item, text: 'Check the archive' })
+  const body = { kind: 'launch' as const, rid: uiRid(), item, machine: 'laptop', project: 'p-1', model: 'codex/gpt-6.2-sol' }
+  const checked = deferred()
+  const resume = deferred()
+  const slow = host.writer.launch(body, async () => {
+    checked.resolve()
+    await resume.promise
+    return { refused: 'offline' }
+  })
+  await checked.promise
+  try {
+    assert.equal((await host.write(body)).status, 201)
+  } finally {
+    resume.resolve()
+  }
+  const result = await slow
+  assert.equal('replayed' in result && result.replayed, true)
+})

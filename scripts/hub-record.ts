@@ -1,11 +1,13 @@
+import assert from 'node:assert/strict'
 // The recording of `pnpm demo:hub` (hub plan §5.2, with the reply on Send work's item): the real devchat
 // UI through `tailscale serve`, in a phone-size page (390×844, touch, a phone's user agent) with video:
 // Todos, Send work, then a reply on its item. Chromium by default: WebKit needs system libraries that
 // only sudo installs on this host, so `--browser webkit` is for a host that has them.
 import { renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { chromium, devices, webkit, type Locator, type Page, type Response } from '@playwright/test'
+import { chromium, devices, expect, webkit, type Locator, type Page, type Response } from '@playwright/test'
 import type { Log } from './hub-run.ts'
+import type { UiHost } from './ui-host.ts'
 
 export type RecordPlan = {
   /** The devchat origin through `tailscale serve`. */
@@ -166,3 +168,156 @@ export async function recordDemo({ url, out, browser, log, todos, launch, waits 
 }
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** Play the tracker daily flow against a seeded local host and its in-memory T3. */
+export async function recordDailyFlow({ page, host, out, log }: {
+  page: Page
+  host: UiHost
+  out?: string
+  log: (step: string) => void
+}) {
+  const fake = host.t3
+  assert.ok(fake)
+  const online = [{ environmentId: 'env-laptop', label: 'laptop', status: 'reachable', access: 'full-access', expiresAt: '2099-01-01T00:00:00.000Z' }] as const
+  host.setLinks([...online])
+  const launched = fake.calls.launch
+  const sent = fake.calls.send
+  const project = '#/items/repo/example/archive'
+  const captured = 'Review the daily archive'
+  const note = 'Keep the seed data for comparison.'
+  const question = 'Compare the archive against the previous run?'
+  const response = 'The archive matches the previous run.'
+  const pane = page.locator('.item-pane')
+  const sentence = pane.locator('.item-sentence')
+  const dialog = page.getByRole('dialog', { name: 'Start work' })
+  const starts = () => host.writes.map((body) => JSON.parse(body)).filter(({ kind }) => kind === 'launch')
+  const save = async (step: string, evidence: string) => {
+    if (out) await page.screenshot({ path: join(out, 'round-1-daily-' + step + '.png') })
+    log(step + ' ' + evidence)
+  }
+  const refresh = async () => {
+    await host.pass()
+    await page.evaluate("window.dispatchEvent(new Event('online'))")
+  }
+  async function capture(title: string, body?: string) {
+    await page.goto(host.url + project)
+    await page.getByRole('button', { name: 'Capture', exact: true }).click()
+    const entry = page.getByRole('dialog', { name: 'New item' })
+    const field = entry.getByRole('textbox', { name: 'Title' })
+    await field.fill(title)
+    if (body) {
+      await entry.getByRole('button', { name: 'Add details' }).click()
+      await entry.getByRole('textbox', { name: /Details/ }).fill(body)
+    }
+    await field.press('Enter')
+    await page.getByRole('link', { name: title }).click()
+    await expect(sentence).toHaveText('Planned.')
+    const rid = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('thread')
+    assert.ok(rid)
+    return rid
+  }
+  async function comment(text: string) {
+    const composer = pane.getByRole('textbox', { name: 'Add a note' })
+    await composer.fill(text)
+    await composer.press('Enter')
+    await expect(pane.getByText(text, { exact: true })).toBeVisible()
+    await expect(pane.getByText('Saved.', { exact: true }).last()).toBeVisible()
+  }
+  async function openStart() {
+    await pane.getByRole('button', { name: 'Start work' }).click()
+    await expect(dialog.getByRole('textbox', { name: /Instructions/ })).toBeFocused()
+    // The filing project has no eligible T3 checkout. Pick the laptop's project instead.
+    await dialog.getByRole('radio', { name: /laptop/ }).check()
+    await dialog.getByRole('combobox', { name: 'Project' }).selectOption('seed-project')
+    await dialog.getByRole('radio', { name: /Codex/ }).check()
+  }
+
+  const item = await capture(captured, 'Compare both copies of the archive.')
+  await expect(pane.getByText('Compare both copies of the archive.')).toBeVisible()
+  assert.equal((await host.owner.posted('app:' + item)).labels.repo, 'example/archive')
+  await save('1-planned', 'Captured a title and body in the empty project example/archive.')
+
+  await comment(note)
+  const commentWrite = JSON.parse(host.writes.at(-1) ?? '{}')
+  await host.pass()
+  const outAfterNote = await host.owner.channel('out').messages()
+  assert.ok(!outAfterNote.messages.some(({ labels }) => labels.src === commentWrite.rid))
+  assert.equal(fake.calls.send, sent)
+  await save('2-note', 'Saved the note with no delivery record or T3 send.')
+
+  await openStart()
+  await dialog.getByRole('textbox', { name: /Instructions/ }).fill('Keep the current branch.')
+  await dialog.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(sentence).toHaveText('Starting on laptop · project …')
+  assert.equal(fake.calls.launch, launched)
+  await save('3-starting', 'The original item shows Starting on laptop · project.')
+  await refresh()
+  await expect(sentence).toHaveText('In progress on laptop · Codex.')
+  assert.equal(fake.calls.launch, launched + 1)
+  const thread = fake.launched.at(-1)
+  assert.ok(thread)
+  assert.equal(thread.projectId, 'seed-project')
+  assert.match(thread.message, /Compare both copies of the archive\.\n\nKeep the current branch\./u)
+  const root = await host.owner.posted('app:' + item)
+  assert.equal(root.labels.repo, 'example/archive')
+  assert.equal(root.labels['att.thread'], thread.threadId)
+  const launchRun = fake.runs(thread.threadId)[0]
+  assert.ok(launchRun)
+  fake.setRun(launchRun.runId, 'completed')
+  await save('3-attached', 'One T3 launch in example/project; the item keeps example/archive.')
+
+  await host.submit({ v: 1, kind: 'ask', rid: 'daily-archive-question', by: 'laptop-codex', root: item, text: question })
+  await refresh()
+  await page.goto(host.url + '#/items')
+  const questionLink = page.getByRole('link', { name: 'Reply: ' + question })
+  await expect(questionLink).toBeVisible()
+  await save('4-question', 'Needs you lists the agent’s question.')
+  await questionLink.click()
+
+  const reply = pane.getByRole('textbox', { name: 'Reply to laptop · Codex' })
+  await reply.fill('Yes, compare both copies.')
+  await reply.press('Enter')
+  await expect(pane.getByText('Yes, compare both copies.', { exact: true })).toBeVisible()
+  await refresh()
+  await expect(pane.getByText(/^Sent to .* on laptop$/u)).toBeVisible()
+  await expect(sentence).toHaveText('Waiting for laptop · Codex.')
+  await save('5-sent', 'The reply reached the attached thread and the item shows Waiting for laptop · Codex.')
+  const replyRun = fake.runs(thread.threadId).at(-1)
+  assert.ok(replyRun && replyRun.runId !== launchRun.runId)
+  fake.post(thread.threadId, 'assistant', response, { runId: replyRun.runId })
+  fake.setRun(replyRun.runId, 'completed')
+  await host.pass()
+  await refresh()
+  await expect(pane.getByText(response, { exact: true })).toBeVisible()
+  await save('5-mirrored', 'The agent’s answer was mirrored onto the item.')
+
+  const retryItem = await capture('Check the export schedule')
+  await openStart()
+  host.setLinks([])
+  await dialog.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(sentence).toHaveText('Could not start: laptop is offline.')
+  const failure = starts().at(-1)
+  const retryRoot = await host.owner.posted('app:' + retryItem)
+  assert.equal((await host.owner.thread(retryRoot.id)).replies.length, 0)
+  assert.equal(fake.calls.launch, launched + 1)
+  await save('6-offline', 'The route refused offline before storing a request.')
+  host.setLinks([...online])
+  await pane.getByRole('button', { name: 'Retry' }).click()
+  await expect(sentence).toHaveText(/^Starting on laptop/u)
+  assert.notEqual(starts().at(-1)?.rid, failure?.rid)
+  await refresh()
+  await expect(sentence).toHaveText('In progress on laptop · Codex.')
+  assert.equal(fake.calls.launch, launched + 2)
+  await save('6-retried', 'Retry wrote a new rid and started one thread once the machine returned.')
+
+  await page.goto(host.url + project + '?thread=' + item)
+  await pane.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(sentence).toHaveText(/^Done /u)
+  await comment('The archive can stay closed.')
+  await expect(sentence).toHaveText(/^Done /u)
+  await save('7-done-note', 'The item stayed Done after a note.')
+  await pane.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('menuitem', { name: 'Reopen' }).click()
+  await expect(sentence).toHaveText('In progress on laptop · Codex.')
+  await save('7-reopened', 'Reopen returned the item to In progress with its attachment.')
+}

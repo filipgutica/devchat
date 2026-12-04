@@ -16,6 +16,9 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
+import { chromium, devices } from '@playwright/test'
+import { recordDailyFlow } from './hub-record.ts'
+import { startUiHost } from './ui-host.ts'
 import { T3Error } from '../src/server/t3-port.ts'
 import { attemptKey, attemptLine, envelopeLine } from '../src/shared/delivery.ts'
 import type { DemoRecord } from './hub-demo.ts'
@@ -457,6 +460,7 @@ async function demoRows({ t3, serve, demo, add, failed, hostName, throughMcp }: 
 
 async function main() {
   const { values } = parseArgs({ options: {
+    'daily-flow': { type: 'boolean' },
     demo: { type: 'string' },
     out: { type: 'string' },
     version: { type: 'string' },
@@ -467,6 +471,25 @@ async function main() {
     'thread-timeout': { type: 'string', default: '300' },
     'full-access': { type: 'string', multiple: true, default: [] },
   } })
+  if (values['daily-flow']) {
+    const out = values.out ? resolve(values.out) : undefined
+    if (out) mkdirSync(out, { recursive: true })
+    const host = await startUiHost({ t3: 'connected', coordinator: false })
+    try {
+      await host.seedItems()
+      const browser = await chromium.launch()
+      try {
+        const { defaultBrowserType: _browser, ...phone } = devices['iPhone 15']!
+        const page = await browser.newPage(phone)
+        await recordDailyFlow({ page, host, ...(out ? { out } : {}), log: console.log })
+      } finally {
+        await browser.close()
+      }
+    } finally {
+      await host.stop()
+    }
+    return
+  }
   const demoDir = values.demo === undefined ? null : resolve(values.demo)
   const demo = demoDir === null ? null : JSON.parse(readFileSync(join(demoDir, 'hub-demo.json'), 'utf8')) as DemoRecord
   const out = resolve(values.out ?? demoDir ?? `hub-proof-${new Date().toISOString().replace(/[:.]/g, '-')}`)
