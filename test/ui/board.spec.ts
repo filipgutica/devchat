@@ -77,6 +77,45 @@ test('A recent comment on an old Done item does not bring it into the last seven
   await expect(doneRow.locator('time')).toHaveAttribute('datetime', recent)
 })
 
+test('A slow completion read does not hide another recently finished item', async ({ page, host }) => {
+  const rid = 'ui-10000000-0000-4000-8000-000000000003'
+  const old = new Date(Date.now() - 8 * 86_400_000).toISOString()
+  const recent = new Date(Date.now() - 2 * 86_400_000).toISOString()
+  await page.route('**/api/ui/items', async (route) => {
+    const response = await route.fetch()
+    const body: { threads: ThreadSummary[] } = await response.json()
+    const item = body.threads.find(({ message }) => message.labels.rid === rid)!
+    item.message.createdAt = old
+    body.threads.push({
+      ...item,
+      message: { ...item.message, id: 'slow-item', labels: { ...item.message.labels, rid: 'slow-item', name: 'Another older item' } },
+      last: { ...item.last!, id: 'slow-comment' },
+    })
+    await route.fulfill({ response, json: body })
+  })
+  await page.route('**/api/ui/thread?rid=' + rid, async (route) => {
+    const response = await route.fetch()
+    const thread: Thread = await response.json()
+    const close = thread.replies.find(({ labels }) => labels.kind === 'done')!
+    close.createdAt = recent
+    await route.fulfill({ response, json: thread })
+  })
+  let releaseSlow = () => {}
+  const slow = new Promise<void>((resolve) => { releaseSlow = resolve })
+  await page.route('**/api/ui/thread?rid=slow-item', async (route) => {
+    await slow
+    await route.fulfill({ status: 404 })
+  })
+  try {
+    await open(page, host, board)
+    const done = page.getByRole('region', { name: 'Done', exact: true })
+    const card = done.getByRole('link', { name: 'Document the restore settings' })
+    await expect(card.locator('time')).toHaveAttribute('datetime', recent, { timeout: 3_000 })
+  } finally {
+    releaseSlow()
+  }
+})
+
 test('Board filters survive reload and search finds text inside a reply', async ({ page, host }) => {
   await open(page, host, board)
   const main = page.getByRole('main')
@@ -160,6 +199,28 @@ test.describe('Board on a touch phone', () => {
     const column = main.getByRole('radiogroup', { name: 'Column', exact: true })
     await expect(column.getByRole('radio', { name: 'Planned', exact: true })).toBeChecked({ timeout: 3_000 })
     await expect(main.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible()
+  })
+
+  test('Phone filters prefer a visible match before opening Done history @composer', async ({ page, host }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.clock.setFixedTime(new Date(Date.now() + 8 * 86_400_000))
+    await open(page, host, board + '?column=done')
+    const main = page.getByRole('main')
+    await expect(main.getByText('Nothing done in the last 7 days.')).toBeVisible()
+    const dialog = page.getByRole('dialog', { name: 'Filters' })
+    await main.getByRole('button', { name: 'Filters', exact: true }).click()
+    await dialog.getByRole('combobox', { name: 'Project' }).selectOption(projectName)
+    await dialog.getByRole('combobox', { name: 'Machine' }).selectOption({ label: 'No thread' })
+    await dialog.getByRole('button', { name: 'Show 3 items', exact: true }).click()
+    await expect(main.getByRole('radio', { name: 'Planned', exact: true })).toBeChecked({ timeout: 3_000 })
+    await expect(main.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible()
+
+    await main.getByRole('button', { name: 'Filters (2 active)' }).click()
+    await dialog.getByRole('searchbox', { name: 'Search' }).fill('Document the restore settings')
+    await dialog.getByRole('button', { name: 'Show 1 item', exact: true }).click()
+    await expect(main.getByRole('radio', { name: 'Done', exact: true })).toBeChecked()
+    await expect(main.getByRole('link', { name: 'Document the restore settings' })).toBeVisible()
+    await expect(main.getByRole('link', { name: 'Last 7 days' })).toBeVisible()
   })
 
   for (const width of [320, 390]) {

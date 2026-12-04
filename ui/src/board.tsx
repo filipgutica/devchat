@@ -1,6 +1,6 @@
 import { Button } from '@ui-sdk/react/button'
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from '@ui-sdk/react/segmented-control'
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { attachmentOf, groupOf, itemGroups, type ItemGroup } from '../../src/shared/items.ts'
 import { readThread, type Message, type ThreadSummary } from './api.ts'
 import { DesktopBoardFilters, filterCount, MachineSearchLimit, PhoneBoardFilters, useBoardSearch } from './board-filters.tsx'
@@ -39,29 +39,24 @@ function age(date: string, now: number) {
 function useClosures(items: ThreadSummary[] | undefined, cutoff: number | undefined) {
   // Key by the latest reply so a new reply or completion invalidates the cached date.
   const [dates, setDates] = useState(() => new Map<string, string | null>())
+  const inFlight = useRef(new Set<string>())
   useEffect(() => {
-    const unknown = (items ?? []).flatMap(({ message, last }) => {
+    function record(id: string, date: string | null) {
+      inFlight.current.delete(id)
+      setDates((previous) => new Map(previous).set(id, date))
+    }
+
+    for (const { message, last } of items ?? []) {
       const rid = message.labels.rid
-      if (!rid || !last || groupOf(message.labels) !== 'done' || isClosure(last) || dates.get(last.id)) return []
-      if (cutoff !== undefined && Date.parse(last.createdAt) < cutoff) return []
-      return [{ rid, id: last.id }]
-    })
-    if (!unknown.length) return
-    let current = true
-    void Promise.allSettled(unknown.map(async ({ rid }) => {
-      const thread = await readThread(rid)
-      return thread?.replies.filter((reply) => !reply.deleted && isClosure(reply)).at(-1)?.createdAt ?? thread?.root.createdAt
-    })).then((reads) => {
-      if (!current) return
-      setDates((previous) => {
-        const next = new Map(previous)
-        for (const [index, read] of reads.entries()) {
-          next.set(unknown[index]!.id, read.status === 'fulfilled' ? read.value ?? null : null)
-        }
-        return next
-      })
-    })
-    return () => { current = false }
+      if (!rid || !last || groupOf(message.labels) !== 'done' || isClosure(last) ||
+        dates.get(last.id) || inFlight.current.has(last.id)) continue
+      if (cutoff !== undefined && Date.parse(last.createdAt) < cutoff) continue
+      inFlight.current.add(last.id)
+      void readThread(rid).then((thread) => {
+        const closed = thread?.replies.filter((reply) => !reply.deleted && isClosure(reply)).at(-1)
+        record(last.id, closed?.createdAt ?? thread?.root.createdAt ?? null)
+      }, () => record(last.id, null))
+    }
     // A failed read (null) retries on the next refresh or if the results change.
   }, [items, cutoff])
   return dates
@@ -143,11 +138,17 @@ export function BoardView({ view, thread, threads, navigate }: {
       change({ ...view, filters: next })
       return
     }
-    const matchingGroups = new Set(matches.map(({ message }) => groupOf(message.labels)))
-    const column = matchingGroups.has(view.column) ? view.column : itemGroups.find((group) => matchingGroups.has(group)) ?? view.column
-    const allDone = view.allDone || (column === 'done' && matches.length > 0 &&
-      !matches.some((item) => groupOf(item.message.labels) === 'done' && isRecentDone(item)))
-    change({ ...view, filters: next, column, allDone })
+    const visibleGroups = new Set(matches
+      .filter((item) => view.allDone || groupOf(item.message.labels) !== 'done' || isRecentDone(item))
+      .map(({ message }) => groupOf(message.labels)))
+    if (matches.length > 0 && visibleGroups.size === 0) {
+      // The latest activity bounds the completion date while the closing reply is unknown.
+      const historical = matches.every((item) => Date.parse(doneAt(item) ?? activityAt(item)) < cutoff)
+      change({ ...view, filters: next, column: 'done', allDone: historical })
+      return
+    }
+    const column = visibleGroups.has(view.column) ? view.column : itemGroups.find((group) => visibleGroups.has(group)) ?? view.column
+    change({ ...view, filters: next, column })
   }
 
   function itemAnchor(message: Message) {
