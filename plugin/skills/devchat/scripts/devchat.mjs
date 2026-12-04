@@ -3016,8 +3016,12 @@ const pluginPathCheck = ({ env, cached }) => {
 
 const syncPluginCheck = ({ shim, cached, env }) => {
   if (!shim) {
-    if (existsSync(shimPath()) || !readManagedFile(timerServicePath(env))) return null
-    return { ok: false, line: 'sync plugin: the devchat shim is missing. Run devchat setup.' }
+    if (!readManagedFile(timerServicePath(env))) return null
+    const path = shimPath()
+    const stats = lstatSync(path, { throwIfNoEntry: false })
+    if (!stats) return { ok: false, line: 'sync plugin: the devchat shim is missing. Run devchat setup.' }
+    if (stats.isFile() && stats.size > 0) return null
+    return { ok: false, line: `sync plugin: the shim path ${path} is unusable. Move it aside and run devchat setup.` }
   }
   if (!shim.includes(syncResolverMarker)) return { ok: false, line: `sync plugin: the devchat shim needs a one-time update. Run ${activationCommand()}` }
   if (!cached) return { ok: false, line: `sync plugin: ${noSyncPlugin}` }

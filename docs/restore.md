@@ -151,7 +151,15 @@ Use the same state path the client timer used. This archives queued writes even 
 
 List the archived files for each machine. Compare the pre-restore JSON export with the backup's JSON export to find new or changed records since the backup. Check T3 for starts or replies already sent, then get the user's decision on what to re-enter. Resume writers and start the same client scheduler again after recovery.
 
-On Linux or macOS, check the `sync plugin` line in `devchat doctor` before restarting the scheduler. It shows the release the timer selects from the Codex and Claude Code caches. If doctor reports that the shim needs a one-time update, run the command it prints from the installed release.
+On Linux or macOS, check the `sync plugin` line in `devchat doctor` before restarting the scheduler. It shows the release the timer selects from the Codex and Claude Code caches.
+
+If that line is absent, set `plugin_root` to the cache directory of an installed release with cache selection. Run doctor from that release.
+
+```sh
+/bin/sh "$plugin_root/skills/devchat/scripts/devchat.sh" doctor
+```
+
+If doctor reports that the shim needs a one-time update, run the command it prints.
 
 - Linux: `systemctl --user start devchat-sync.timer`
 - macOS: `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/devchat.sync.plist"`

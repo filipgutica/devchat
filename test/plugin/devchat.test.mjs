@@ -1569,12 +1569,12 @@ const cachePlugin = ({ host = 'codex', version, missing, parent = join(home, `.$
   const root = join(parent, version)
   const files = {
     [`.${host}-plugin/plugin.json`]: JSON.stringify({ name: 'devchat', version }),
-    'scripts/run-node.sh': '',
-    'skills/devchat/scripts/devchat-authority.mjs': '',
-    'skills/devchat/scripts/devchat-guide.mjs': '',
-    'skills/devchat/scripts/devchat-lanes.mjs': '',
-    'skills/devchat/scripts/devchat-migrate.mjs': '',
-    'skills/devchat/scripts/devchat.mjs': '',
+    'scripts/run-node.sh': '# test runner\n',
+    'skills/devchat/scripts/devchat-authority.mjs': '// test module\n',
+    'skills/devchat/scripts/devchat-guide.mjs': '// test module\n',
+    'skills/devchat/scripts/devchat-lanes.mjs': '// test module\n',
+    'skills/devchat/scripts/devchat-migrate.mjs': '// test module\n',
+    'skills/devchat/scripts/devchat.mjs': '// test module\n',
     'skills/devchat/scripts/devchat.sh': `printf '%s\\n' '${host} ${version}'`,
   }
   for (const [path, content] of Object.entries(files)) {
@@ -1667,13 +1667,16 @@ test('the timer refuses plugin paths and cache links outside the two cache roots
   assert.match(doctor.stdout, /^FAIL sync plugin: no complete devchat plugin.*Install devchat@devchat/mu)
 })
 
-test('the timer skips a plugin copy missing an imported module', systemdTest, async () => {
+test('the timer skips a plugin copy with a missing or empty imported module', systemdTest, async () => {
   cachePlugin({ host: 'claude', version: '1.28.0' })
   const partial = copyToCodexCache('1.28.1')
-  rmSync(join(partial, 'skills/devchat/scripts/devchat-guide.mjs'))
+  const module = join(partial, 'skills/devchat/scripts/devchat-guide.mjs')
+  rmSync(module)
   const command = await setupTimer()
 
   writeConfig({ mode: 'off', machine: 'laptop' })
+  assertTimerRuns(command, 'claude 1.28.0')
+  writeFileSync(module, '')
   assertTimerRuns(command, 'claude 1.28.0')
 })
 
@@ -1738,15 +1741,21 @@ test('activation preserves the shim selection when setup used a different state 
   assert.equal(statSync(shim).ino, upgraded, 'a second activation keeps the upgraded shim')
 })
 
-test('doctor reports a managed timer with a missing shim', systemdTest, async () => {
+test('doctor reports a managed timer with a missing shim or a directory in its place', systemdTest, async () => {
   cachePlugin({ version: '1.28.1' })
   await setupTimer()
-  rmSync(join(home, '.local/bin/devchat'))
+  const shim = join(home, '.local/bin/devchat')
+  rmSync(shim)
 
-  const doctor = await devchatAsync({ args: ['doctor'] })
-  assert.equal(doctor.status, 1)
-  assert.match(doctor.stdout, /^FAIL sync plugin: .*shim is missing.*Run devchat setup/mu)
-  assert.match(doctor.stdout, /^ok {3}sync timer: .* active/mu)
+  const missing = await devchatAsync({ args: ['doctor'] })
+  assert.equal(missing.status, 1)
+  assert.match(missing.stdout, /^FAIL sync plugin: .*shim is missing.*Run devchat setup/mu)
+  assert.match(missing.stdout, /^ok {3}sync timer: .* active/mu)
+
+  mkdirSync(shim)
+  const directory = await devchatAsync({ args: ['doctor'] })
+  assert.equal(directory.status, 1)
+  assert.match(directory.stdout, /^FAIL sync plugin: .*Move it aside and run devchat setup/mu)
 })
 
 test('setup stops before enabling the timer when an earlier step fails', { skip: process.platform !== 'linux' && 'the fake timer is systemd' }, async () => {
