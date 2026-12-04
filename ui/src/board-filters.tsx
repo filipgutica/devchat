@@ -1,7 +1,7 @@
 import { Button } from '@ui-sdk/react/button'
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle, DialogTrigger } from '@ui-sdk/react/dialog'
 import { Input } from '@ui-sdk/react/input'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { readItems, type ThreadSummary } from './api.ts'
 import { Icon } from './icons.tsx'
 import { emptyBoardFilters, type BoardFilters, type BoardRoute } from './route.ts'
@@ -10,19 +10,19 @@ export type FilterOption = { value: string; name: string }
 type SearchQuery = Pick<BoardFilters, 'q' | 'project'>
 type SearchResult = SearchQuery & { threads?: ThreadSummary[] | undefined; error?: string }
 type FilterFields = { projects: FilterOption[]; machines: FilterOption[] }
+const searchPauseMs = 180
 
 export const filterCount = ({ project, machine, q }: BoardFilters) =>
   Number(project !== null) + Number(machine !== null) + Number(Boolean(q))
 
 /** The server searches reply bodies and old revisions, which the item summaries don't carry. */
-export function useBoardSearch({ q, project }: SearchQuery, inventory: ThreadSummary[] | undefined): SearchResult | undefined {
+export function useBoardSearch({ q, project }: SearchQuery, inventory: ThreadSummary[] | undefined, delay = 0): SearchResult | undefined {
   const [result, setResult] = useState<SearchResult>({ q, project })
   // Leaving a query invalidates its results, including when the same search is started again.
   if (result.q !== q || result.project !== project) setResult({ q, project })
   useEffect(() => {
     if (!q || !inventory) return
     let current = true
-    // A pause coalesces typing in the filter sheet into one read.
     const timer = window.setTimeout(() => {
       void readItems(project === null ? { q } : { q, repo: project }).then(
         (threads) => { if (current) setResult({ q, project, threads }) },
@@ -34,9 +34,9 @@ export function useBoardSearch({ q, project }: SearchQuery, inventory: ThreadSum
           }))
         },
       )
-    }, 180)
+    }, delay)
     return () => { current = false; window.clearTimeout(timer) }
-  }, [q, project, inventory])
+  }, [q, project, inventory, delay])
   return q ? result.q === q && result.project === project ? result : undefined : { q, project, threads: inventory }
 }
 
@@ -83,22 +83,36 @@ export function DesktopBoardFilters({ view, fields, onChange }: {
   view: BoardRoute; fields: FilterFields; onChange: (view: BoardRoute) => void
 }) {
   const { filters } = view
-  const search = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (search.current) search.current.value = filters.q
-  }, [filters.q])
+  const [appliedQuery, setAppliedQuery] = useState(filters.q)
+  const [draft, setDraft] = useState(filters.q)
+  if (appliedQuery !== filters.q) {
+    setAppliedQuery(filters.q)
+    setDraft(filters.q)
+  }
   const setFilters = (next: BoardFilters) => onChange({ ...view, filters: next })
+  const query = draft.trim()
+  const applyQuery = (q: string) => {
+    if (q !== filters.q) setFilters({ ...filters, q })
+  }
+  const applyPausedQuery = useEffectEvent(applyQuery)
+  useEffect(() => {
+    if (query === filters.q) return
+    const timer = window.setTimeout(() => applyPausedQuery(query), searchPauseMs)
+    return () => window.clearTimeout(timer)
+  }, [query, filters.q])
 
   return (
     <form role="search" className="board-filters" onSubmit={(event) => {
       event.preventDefault()
-      setFilters({ ...filters, q: search.current?.value.trim() ?? '' })
+      applyQuery(query)
     }}>
       <div className="search">
         <Icon name="search" />
-        <Input type="search" ref={search} aria-label="Search items" placeholder="Search titles, notes, and replies"
-          defaultValue={filters.q} maxLength={200} onChange={(event) => {
-            if (!event.currentTarget.value && filters.q) setFilters({ ...filters, q: '' })
+        <Input type="search" aria-label="Search items" placeholder="Search titles, notes, and replies"
+          value={draft} maxLength={200} onChange={(event) => {
+            const value = event.currentTarget.value
+            setDraft(value)
+            if (!value) applyQuery('')
           }} />
       </div>
       <FilterSelects filters={filters} {...fields} onChange={setFilters} />
@@ -122,11 +136,11 @@ export function PhoneBoardFilters({ filters, fields, inventory, filterMatches, o
   const filterTrigger = useRef<HTMLButtonElement>(null)
   const active = filterCount(filters)
   const { q, project } = draft ?? emptyBoardFilters
-  const preview = useBoardSearch({ q: q.trim(), project }, inventory)
+  const preview = useBoardSearch({ q: q.trim(), project }, inventory, searchPauseMs)
   const matches = draft && preview?.threads ? filterMatches(preview.threads, draft) : undefined
   const count = matches?.length
   const apply = () => {
-    if (!draft || !matches || preview?.error) return
+    if (!draft || !matches?.length || preview?.error) return
     onApply({ ...draft, q: draft.q.trim() }, matches)
     setDraft(undefined)
   }
@@ -137,7 +151,7 @@ export function PhoneBoardFilters({ filters, fields, inventory, filterMatches, o
         setFind(true)
         setDraft(filters)
       }}><Icon name="search" /></DialogTrigger>
-      <DialogTrigger ref={filterTrigger} className="quiet-action board-filter-trigger" aria-label={active ? `Filters (${active} active)` : 'Filters'}
+      <DialogTrigger ref={filterTrigger} className="quiet-action board-filter-trigger" aria-label={active ? `Filters, ${active} active` : 'Filters'}
         onClick={() => { setFind(false); setDraft(filters) }}>
         <Icon name="filter" />
         {active > 0 && <span className="board-filter-badge" aria-hidden="true">{active}</span>}
@@ -159,8 +173,8 @@ export function PhoneBoardFilters({ filters, fields, inventory, filterMatches, o
           </form>
           <footer>
             <Button data-variant="secondary" onClick={() => setDraft(emptyBoardFilters)}>Clear</Button>
-            <Button type="submit" form="board-filter-form" disabled={count === undefined || Boolean(preview?.error)}>
-              {count === undefined ? 'Finding items…' : `Show ${count} ${count === 1 ? 'item' : 'items'}`}
+            <Button type="submit" form="board-filter-form" disabled={!count || Boolean(preview?.error)}>
+              {count === undefined ? 'Finding items…' : count === 0 ? 'No matches' : `Show ${count} ${count === 1 ? 'item' : 'items'}`}
             </Button>
           </footer>
         </>}

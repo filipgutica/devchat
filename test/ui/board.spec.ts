@@ -3,6 +3,7 @@ import { expect, open, test } from './fixtures.ts'
 
 const board = '#/items/board'
 const list = '#/items/list'
+const statusList = list + '?group=status'
 const projectName = 'example/project'
 const seededDone = 'ui-10000000-0000-4000-8000-000000000003'
 
@@ -71,7 +72,7 @@ test('A recent comment on an old Done item does not bring it into the last seven
   }
   await expect(card.locator('time')).toHaveAttribute('datetime', recent, { timeout: 3_000 })
 
-  await open(page, host, list)
+  await open(page, host, statusList)
   await page.reload()
   const doneRow = page.getByRole('region', { name: 'Done', exact: true }).getByRole('listitem')
     .filter({ hasText: 'Document the restore settings' })
@@ -141,6 +142,39 @@ test('Board filters survive reload and search finds text inside a reply', async 
   await expect(main.getByRole('link', { name: 'Check the export format' })).toBeVisible()
 })
 
+test('Desktop search applies after a pause without Enter', async ({ page, host }) => {
+  await open(page, host, board)
+  const main = page.getByRole('main')
+  await main.getByRole('searchbox', { name: 'Search items' }).fill('Compare the new schedule')
+  await expect(page).toHaveURL(/q=Compare\+the\+new\+schedule/)
+  await expect(main.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible()
+  await expect(main.getByRole('link', { name: 'Check the export format' })).toHaveCount(0)
+})
+
+test('An empty Board search shows the query and can be cleared', async ({ page, host }) => {
+  await open(page, host, board + '?q=missing+export+fixture')
+  const main = page.getByRole('main')
+  const search = main.getByRole('searchbox', { name: 'Search items' })
+  await expect(main.getByText('No items match "missing export fixture"', { exact: true })).toBeVisible()
+  await expect(main.getByRole('region', { name: 'Planned', exact: true })).toHaveCount(0)
+  await expect(main.getByText(/Showing.*missing export fixture/)).toBeVisible()
+  const clear = main.getByRole('button', { name: 'Clear filters' })
+  expect((await clear.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await clear.click()
+  await expect(search).toHaveValue('')
+  await expect(main.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible()
+})
+
+test('List shows a single recovery state for filters without a search query', async ({ page, host }) => {
+  await open(page, host, list + '?project=&machine=laptop')
+  const main = page.getByRole('main')
+  await expect(main.getByText('No items match these filters', { exact: true })).toBeVisible()
+  await expect(main.getByRole('list')).toHaveCount(0)
+  await main.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page).toHaveURL(/#\/items\/list$/)
+  await expect(main.locator('summary').getByText('project', { exact: true })).toBeVisible()
+})
+
 test('Project search finds matches beyond the global search cap', async ({ page, host }) => {
   // Simulate a full page of matches in another repo. The project's own search still uses the local server.
   const query = 'backup schedule'
@@ -171,23 +205,102 @@ test('Project search finds matches beyond the global search cap', async ({ page,
   await expect(main.getByText(/up to 50 matches before filtering by machine/i)).toBeVisible()
 })
 
-test('List groups by project and expands a project beyond five rows', async ({ page, host }) => {
+test('List defaults to project and expands a project beyond five rows', async ({ page, host }) => {
   await host.submit({ v: 1, by: 'laptop-codex', kind: 'item', rid: 'board-sixth', channel: 'work', repo: projectName, text: 'Check the snapshot log' })
   await host.pass()
   await open(page, host, list)
   const main = page.getByRole('main')
-  await expect(main.getByRole('combobox', { name: 'Group by' })).toBeVisible({ timeout: 3_000 })
-  await main.getByRole('combobox', { name: 'Group by' }).selectOption('project')
-  await expect(page).toHaveURL(/group=project/)
+  const grouping = main.getByRole('combobox', { name: 'Group by' })
+  await expect(grouping).toHaveValue('project')
   const section = main.locator('details').filter({ has: page.locator('summary').getByText('project', { exact: true }) })
   await expect(section.getByRole('listitem')).toHaveCount(5)
   await expect(section.getByText('2 need you · 3 in progress', { exact: true })).toBeVisible({ timeout: 3_000 })
   await section.getByRole('button', { name: 'Show 1 more' }).click()
   await expect(section.getByRole('listitem')).toHaveCount(6)
+  await grouping.selectOption('status')
+  await expect(page).toHaveURL(/group=status/)
+  await page.reload()
+  await expect(grouping).toHaveValue('status')
+})
+
+test('Status List shows five rows per group and offers older Done items', async ({ page, host }) => {
+  for (let index = 0; index < 5; index++) {
+    await host.submit({ v: 1, by: 'laptop-codex', kind: 'item', rid: `status-planned-${index}`, channel: 'work',
+      repo: projectName, text: `Check snapshot ${index}` })
+  }
+  await host.pass()
+  await page.clock.setFixedTime(new Date(Date.now() + 8 * 86_400_000))
+  await open(page, host, statusList)
+  const main = page.getByRole('main')
+  const planned = main.getByRole('region', { name: 'Planned', exact: true })
+  await expect(planned.getByRole('listitem')).toHaveCount(5)
+  await expect(main.getByRole('heading', { level: 2 })).toHaveText([/^Planned/, /^In progress/, /^Blocked/, /^Done/])
+  await expect(planned.getByRole('link').first()).toHaveCSS('font-weight', '400')
+  const more = planned.getByRole('button', { name: 'Show 1 more' })
+  await expect(more).toHaveCSS('text-decoration-line', 'underline')
+  await more.click()
+  await expect(planned.getByRole('listitem')).toHaveCount(6)
+  await planned.getByRole('button', { name: 'Show fewer' }).click()
+  await expect(planned.getByRole('listitem')).toHaveCount(5)
+
+  const done = main.getByRole('region', { name: 'Done', exact: true })
+  const oldItem = done.getByRole('link', { name: 'Document the restore settings', exact: true })
+  await expect(oldItem).toHaveCount(0)
+  const all = done.getByRole('link', { name: 'All 1 done' })
+  await expect(all).toHaveCSS('text-decoration-line', 'underline')
+  await all.click()
+  await expect(oldItem).toBeVisible()
+  await done.getByRole('link', { name: 'Last 7 days' }).click()
+  await expect(oldItem).toHaveCount(0)
 })
 
 test.describe('Board on a touch phone', () => {
   test.use({ hasTouch: true, isMobile: true })
+
+  test('Board folds the active filters into the phone summary @composer', async ({ page, host }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, host, board + '?project=example%2Fproject&machine=laptop&q=export')
+    const main = page.getByRole('main')
+    await expect(main.getByText('1 in progress · project · laptop · “export”', { exact: true })).toBeVisible()
+    await expect(main.getByText(/Showing.*export/)).toBeHidden()
+    await expect(main.getByRole('button', { name: 'Filters, 3 active' })).toBeVisible()
+  })
+
+  test('A phone filter preview with zero matches cannot be applied @composer', async ({ page, host }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, host, board)
+    await page.getByRole('button', { name: 'Filters', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Filters' })
+    const search = dialog.getByRole('searchbox', { name: 'Search' })
+    await search.fill('missing export fixture')
+    await expect(dialog.getByRole('button', { name: 'No matches' })).toBeDisabled()
+    await search.press('Enter')
+    await expect(dialog).toBeVisible()
+    await expect(page).toHaveURL(/#\/items\/board$/)
+    await dialog.getByRole('button', { name: 'Clear', exact: true }).click()
+    await expect(dialog.getByRole('button', { name: /^Show \d+ items$/ })).toBeEnabled()
+  })
+
+  test('Phone Board and List switches have 44px touch targets @composer', async ({ page, host }) => {
+    await page.setViewportSize({ width: 320, height: 844 })
+    await open(page, host, board)
+    const main = page.getByRole('main')
+    const view = main.getByRole('radiogroup', { name: 'View' })
+    const columns = main.getByRole('radiogroup', { name: 'Column' })
+    for (const item of await columns.getByRole('radio').all()) {
+      expect((await item.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    }
+    for (const item of await view.getByRole('radio').all()) {
+      const box = await item.boundingBox()
+      expect([box?.width, box?.height]).toEqual([44, 44])
+    }
+    await view.getByRole('radio', { name: 'List' }).click()
+    const grouping = main.getByRole('radiogroup', { name: 'Group by' })
+    await expect(grouping).toBeVisible()
+    for (const item of await grouping.getByRole('radio').all()) {
+      expect((await item.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    }
+  })
 
   test('Applying a filter reveals the matching column on a phone @composer', async ({ page, host }) => {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -216,7 +329,7 @@ test.describe('Board on a touch phone', () => {
     await expect(main.getByRole('radio', { name: 'Planned', exact: true })).toBeChecked({ timeout: 3_000 })
     await expect(main.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible()
 
-    await main.getByRole('button', { name: 'Filters (2 active)' }).click()
+    await main.getByRole('button', { name: 'Filters, 2 active' }).click()
     await dialog.getByRole('searchbox', { name: 'Search' }).fill('Document the restore settings')
     await dialog.getByRole('button', { name: 'Show 1 item', exact: true }).click()
     await expect(main.getByRole('radio', { name: 'Done', exact: true })).toBeChecked()
@@ -275,12 +388,15 @@ test.describe('Board on a touch phone', () => {
           await open(page, host, board + `?${q}&column=planned`)
           await expect(main.getByRole('region', { name: 'Planned', exact: true }).getByRole('link', { name: title })).toBeVisible()
           showPlanned = false
-          await main.getByRole('link', { name: 'Clear', exact: true }).click()
+          await main.getByRole('button', { name: 'Filters, 1 active', exact: true }).click()
+          const dialog = page.getByRole('dialog', { name: 'Filters' })
+          await dialog.getByRole('button', { name: 'Clear', exact: true }).click()
+          await dialog.getByRole('button', { name: /^Show \d+ items$/ }).click()
           await expect(page).toHaveURL(/column=planned$/)
         } else await open(page, host, board)
 
         beforeApply = page.url()
-        await main.getByRole('button', { name: scenario === 'unchanged filters' ? 'Filters (1 active)' : 'Filters', exact: true }).click()
+        await main.getByRole('button', { name: scenario === 'unchanged filters' ? 'Filters, 1 active' : 'Filters', exact: true }).click()
         const dialog = page.getByRole('dialog', { name: 'Filters' })
         await dialog.getByRole('searchbox', { name: 'Search' }).fill(title)
         await dialog.getByRole('button', { name: 'Show 1 item', exact: true }).click()
@@ -338,14 +454,13 @@ test.describe('Board on a touch phone', () => {
       expect(await fits()).toBe(true)
       await dialog.getByRole('button', { name: 'Show 4 items' }).click()
       await expect(dialog).toBeHidden()
-      await expect(main.getByRole('button', { name: 'Filters (1 active)' })).toBeFocused()
+      await expect(main.getByRole('button', { name: 'Filters, 1 active' })).toBeFocused()
       await expect(main.getByRole('link', { name: 'Check the backup schedule' })).toBeVisible()
 
       await main.getByRole('radio', { name: 'List', exact: true }).click()
       const byProject = main.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'Project' })
-      await byProject.click()
-      await expect(page).toHaveURL(/#\/items\/list\?.*group=project/)
       await expect(byProject).toBeChecked()
+      await expect(page).toHaveURL(/#\/items\/list\?machine=/)
       await expect(main.locator('summary').getByText('project', { exact: true })).toBeVisible()
       expect(await fits()).toBe(true)
     })

@@ -127,7 +127,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
     const screens = [
       ['#/items', 'Use the oldest backup'],
       ['#/items/in-progress', 'Review the export checklist'],
+      ['#/items/board?project=example%2Fproject&machine=laptop&q=export', 'Check the export format'],
       ['#/items/list?group=project', 'Check the export format'],
+      ['#/items/list?group=status', 'Check the export format'],
+      ['#/items/board?q=missing+export+fixture', 'No items match "missing export fixture"'],
       [project, 'Check the backup schedule'],
       ['#/items/inbox', 'Review the export checklist'],
       [question, 'asked you a question'],

@@ -110,7 +110,8 @@ export function BoardView({ view, thread, threads, navigate }: {
   // Show the sheet's matches while the Board is still reading the applied route.
   const items = pendingHistory?.href === href && (!matches || matches === pendingHistory.matchesBeforeApply)
     ? pendingHistory.matches : filtered
-  const recentDone = view.page === 'board' && !view.allDone
+  const list = view.page === 'list'
+  const recentDone = (!list || view.group === 'status') && !view.allDone
   const closures = useClosures(items, recentDone ? cutoff : undefined)
   const datesFailed = items?.some(({ last, message }) => last && groupOf(message.labels) === 'done' &&
     (!recentDone || Date.parse(last.createdAt) >= cutoff) && closures.get(last.id) === null)
@@ -141,7 +142,6 @@ export function BoardView({ view, thread, threads, navigate }: {
   const itemLink = (message: Message) => routeHref({ view, thread: message.labels.rid ?? null })
   const selectView = (page: BoardRoute['page']) => change({ ...view, page })
   const selected = items?.filter(({ message }) => groupOf(message.labels) === view.column).length ?? 0
-  const list = view.page === 'list'
 
   function doneAt({ message, last }: ThreadSummary) {
     if (!last) return message.createdAt
@@ -156,6 +156,27 @@ export function BoardView({ view, thread, threads, navigate }: {
   function isHistoricalDone(item: ThreadSummary) {
     // The latest activity bounds the completion date while the closing reply is unknown.
     return Date.parse(doneAt(item) ?? activityAt(item)) < cutoff
+  }
+
+  function doneItems(found: ThreadSummary[]) {
+    return (recentDone ? found.filter(isRecentDone) : [...found])
+      .sort((a, b) => (doneAt(b) ?? '').localeCompare(doneAt(a) ?? ''))
+  }
+
+  function emptyGroup(group: ItemGroup, found: ThreadSummary[]) {
+    const waitingForDates = group === 'done' && recentDone && found.some(({ last, message }) =>
+      last && !isClosure(last) && message.labels.rid && Date.parse(last.createdAt) >= cutoff && !closures.has(last.id))
+    return <p className="board-empty" role={waitingForDates ? 'status' : undefined}>
+      {waitingForDates ? 'Checking completion dates…' : group === 'done' && recentDone ? 'Nothing done in the last 7 days.' : 'No items.'}
+    </p>
+  }
+
+  function doneHistory(total: number) {
+    return <div className="board-all-done">
+      <a href={routeHref({ view: { ...view, column: 'done', allDone: !view.allDone }, thread: null })}>
+        {view.allDone ? 'Last 7 days' : `All ${total} done`}
+      </a>
+    </div>
   }
 
   // Finish the filter application once its current matches are confirmed historical.
@@ -197,11 +218,8 @@ export function BoardView({ view, thread, threads, navigate }: {
     return <a href={itemLink(message)} aria-current={thread === message.labels.rid ? 'true' : undefined}>{itemName(message)}</a>
   }
 
-  function cards(group: ItemGroup, groupItems: ThreadSummary[]) {
-    const waitingForDates = group === 'done' && recentDone && groupItems.some(({ last, message }) =>
-      last && !isClosure(last) && message.labels.rid && Date.parse(last.createdAt) >= cutoff && !closures.has(last.id))
-    if (group === 'done') groupItems = (recentDone ? groupItems.filter(isRecentDone) : [...groupItems])
-      .sort((a, b) => (doneAt(b) ?? '').localeCompare(doneAt(a) ?? ''))
+  function cards(group: ItemGroup, found: ThreadSummary[]) {
+    const groupItems = group === 'done' ? doneItems(found) : found
     return groupItems.length ? <ul className="board-cards">{groupItems.map((item) => {
       const { message } = item
       const date = group === 'done' ? doneAt(item) : activityAt(item)
@@ -218,9 +236,7 @@ export function BoardView({ view, thread, threads, navigate }: {
           </span>
         </a>
       </li>
-    })}</ul> : <p className="board-empty" role={waitingForDates ? 'status' : undefined}>
-      {waitingForDates ? 'Checking completion dates…' : group === 'done' && recentDone ? 'Nothing done in the last 7 days.' : 'No items.'}
-    </p>
+    })}</ul> : emptyGroup(group, found)
   }
 
   function rows(groupItems: ThreadSummary[]) {
@@ -292,7 +308,7 @@ export function BoardView({ view, thread, threads, navigate }: {
             onChange={(column) => change({ ...view, column })} />}
           <div className="board-phone-row">
             {list ? <BoardSwitch label="Group by" value={view.group} options={listGroups} onChange={(group) => change({ ...view, group })} />
-              : <p><strong>{selected}</strong> {groupNames[view.column].toLowerCase()} · {filters.project === null ? 'all projects' : projectLabel(filters.project)}</p>}
+              : <p><strong>{selected}</strong> {groupNames[view.column].toLowerCase()} · {scope || 'all projects'}</p>}
             <BoardSwitch label="View" value={view.page} options={viewOptions} onChange={selectView} iconsOnly />
           </div>
         </div>
@@ -300,14 +316,20 @@ export function BoardView({ view, thread, threads, navigate }: {
         <MachineSearchLimit filters={filters} result={matching} />
         {datesFailed && <p role="status" className="board-empty">Some completion dates couldn’t load.</p>}
         {!items && !matching?.error && <p className="board-empty" role="status">Loading items…</p>}
-        {items && (list
-          ? items.length === 0 ? <p className="board-empty">No matching items.</p>
-            : view.group === 'project' ? listByProject(items)
+        {items && (items.length === 0 ? <div className="board-no-matches">
+          <p className="board-empty" role="status">
+            {filters.q ? `No items match "${filters.q}"` : count ? 'No items match these filters' : 'No items.'}
+          </p>
+          {count > 0 && <Button data-variant="secondary" onClick={() => change({ ...view, filters: emptyBoardFilters })}>Clear filters</Button>}
+        </div> : list
+          ? view.group === 'project' ? listByProject(items)
             : itemGroups.map((group) => {
               const found = items.filter(({ message }) => groupOf(message.labels) === group)
+              const visible = group === 'done' ? doneItems(found) : found
               return found.length > 0 && <section className="board-status-group" key={group} aria-label={groupNames[group]}>
                 <h2><StatusDot group={group} />{groupNames[group]} <span className="board-count">{found.length}</span></h2>
-                {rows(found)}
+                {visible.length > 0 ? <ProjectRows items={visible} rows={rows} /> : emptyGroup(group, found)}
+                {group === 'done' && doneHistory(found.length)}
               </section>
             })
           : <div className="board-columns">{itemGroups.map((group) => {
@@ -315,11 +337,7 @@ export function BoardView({ view, thread, threads, navigate }: {
             return <section className="board-column" key={group} data-current={view.column === group ? '' : undefined} aria-label={groupNames[group]}>
               <h2><StatusDot group={group} />{groupNames[group]} <span className="board-count">{found.length}</span></h2>
               {cards(group, found)}
-              {group === 'done' && found.length > 0 && <div className="board-all-done">
-                <a href={routeHref({ view: { ...view, column: 'done', allDone: !view.allDone }, thread: null })}>
-                  {view.allDone ? 'Last 7 days' : `All ${found.length} done`}
-                </a>
-              </div>}
+              {group === 'done' && found.length > 0 && doneHistory(found.length)}
             </section>
           })}</div>)}
       </div>
@@ -333,11 +351,17 @@ function StatusDot({ group, children }: { group: ItemGroup; children?: string })
 }
 
 function ProjectRows({ label, open, tally, mix, items, rows }: {
-  label: string; open?: boolean; tally?: string; mix?: number[]; items: ThreadSummary[]; rows: (items: ThreadSummary[]) => ReactNode
+  label?: string; open?: boolean; tally?: string; mix?: number[]; items: ThreadSummary[]; rows: (items: ThreadSummary[]) => ReactNode
 }) {
   const id = useId()
   const [expanded, setExpanded] = useState(false)
   const limit = 5
+  const preview = <>
+    <div id={id}>{rows(expanded ? items : items.slice(0, limit))}</div>
+    {items.length > limit && <Button data-variant="text" className="board-show-more" aria-controls={id} aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : `Show ${items.length - limit} more`}<Icon name="chevron" /></Button>}
+  </>
+  if (label === undefined) return preview
   return (
     <details className="board-project-group" open={open}>
       <summary>
@@ -346,9 +370,7 @@ function ProjectRows({ label, open, tally, mix, items, rows }: {
           size > 0 && <span key={index} data-part={index} style={{ flexGrow: size }} />)}</span>}
         {tally && <span className="board-tally">{tally}</span>}
       </summary>
-      <div id={id}>{rows(expanded ? items : items.slice(0, limit))}</div>
-      {items.length > limit && <Button data-variant="text" className="board-show-more" aria-controls={id} aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : `Show ${items.length - limit} more`}<Icon name="chevron" /></Button>}
+      {preview}
     </details>
   )
 }

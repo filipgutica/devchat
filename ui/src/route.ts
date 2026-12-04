@@ -31,7 +31,7 @@ export type Route = { view: View; thread: string | null }
 export const emptyBoardFilters: BoardFilters = { project: null, machine: null, q: '' }
 
 export const boardRoute: BoardRoute = {
-  kind: 'tracker', page: 'board', filters: emptyBoardFilters, group: 'status', column: 'in-progress', allDone: false,
+  kind: 'tracker', page: 'board', filters: emptyBoardFilters, group: 'project', column: 'in-progress', allDone: false,
 }
 
 /** A repo label in a path: each segment encoded, so `%`, `?`, or `#` in a name stays part of it. */
@@ -56,7 +56,7 @@ export function parseRoute(hash: string): Route {
         machine: query.get('machine')?.toLowerCase() ?? null,
         q: (query.get('q') ?? '').trim().slice(0, 200),
       },
-      group: query.get('group') === 'project' ? 'project' : 'status',
+      group: query.get('group') === 'status' ? 'status' : boardRoute.group,
       column,
       allDone: query.get('done') === 'all',
     }, thread }
