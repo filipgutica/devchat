@@ -4,6 +4,7 @@ import { expect, open, test } from './fixtures.ts'
 const board = '#/items/board'
 const list = '#/items/list'
 const projectName = 'example/project'
+const seededDone = 'ui-10000000-0000-4000-8000-000000000003'
 
 test.beforeEach(async ({ host }) => {
   await host.seedItems()
@@ -22,7 +23,7 @@ test('Board columns follow the folded groups and a question can stay In progress
 })
 
 test('A recent comment on an old Done item does not bring it into the last seven days', async ({ page, host }) => {
-  const rid = 'ui-10000000-0000-4000-8000-000000000003'
+  const rid = seededDone
   const old = new Date(Date.now() - 8 * 86_400_000).toISOString()
   let closeDate = old
   let waitForHistory: Promise<void> | undefined
@@ -78,7 +79,7 @@ test('A recent comment on an old Done item does not bring it into the last seven
 })
 
 test('A slow completion read does not hide another recently finished item', async ({ page, host }) => {
-  const rid = 'ui-10000000-0000-4000-8000-000000000003'
+  const rid = seededDone
   const old = new Date(Date.now() - 8 * 86_400_000).toISOString()
   const recent = new Date(Date.now() - 2 * 86_400_000).toISOString()
   await page.route('**/api/ui/items', async (route) => {
@@ -222,6 +223,57 @@ test.describe('Board on a touch phone', () => {
     await expect(main.getByRole('link', { name: 'Document the restore settings' })).toBeVisible()
     await expect(main.getByRole('link', { name: 'Last 7 days' })).toBeVisible()
   })
+
+  for (const changeColumn of [false, true]) {
+    test(`An older match with a pending date ${changeColumn ? 'keeps the column the user picks' : 'opens Done history when confirmed'} @composer`, async ({ page, host }) => {
+      const old = new Date(Date.now() - 15 * 86_400_000).toISOString()
+      const completed = new Date(Date.now() - 9 * 86_400_000).toISOString()
+      await page.route((url) => url.pathname === '/api/ui/items', async (route) => {
+        const response = await route.fetch()
+        const body: { threads: ThreadSummary[] } = await response.json()
+        const item = body.threads.find(({ message }) => message.labels.rid === seededDone)
+        if (item) item.message.createdAt = old
+        await route.fulfill({ response, json: body })
+      })
+      let releaseHistory = () => {}
+      const history = new Promise<void>((resolve) => { releaseHistory = resolve })
+      await page.route('**/api/ui/thread?rid=' + seededDone, async (route) => {
+        const response = await route.fetch()
+        const thread: Thread = await response.json()
+        thread.root.createdAt = old
+        const close = thread.replies.find(({ labels }) => labels.kind === 'done')!
+        close.createdAt = completed
+        await history
+        await route.fulfill({ response, json: thread })
+      })
+      await page.setViewportSize({ width: 390, height: 844 })
+      const main = page.getByRole('main')
+      try {
+        await open(page, host, board)
+        await main.getByRole('button', { name: 'Filters', exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: 'Filters' })
+        await dialog.getByRole('searchbox', { name: 'Search' }).fill('Document the restore settings')
+        await dialog.getByRole('button', { name: 'Show 1 item', exact: true }).click()
+        await expect(main.getByRole('radio', { name: 'Done', exact: true })).toBeChecked()
+        await expect(main.getByText('Checking completion dates…')).toBeVisible()
+        if (changeColumn) await main.getByRole('radio', { name: 'Planned', exact: true }).click()
+      } finally {
+        releaseHistory()
+      }
+
+      if (changeColumn) {
+        // Wait for the completed lookup to reach the UI. Returning to Done must still show the seven-day preview.
+        await main.getByRole('radio', { name: 'Done', exact: true }).click()
+        await expect(main.getByText('Nothing done in the last 7 days.')).toBeVisible()
+        await expect(main.getByRole('link', { name: 'All 1 done' })).toBeVisible()
+      } else {
+        await expect(main.getByRole('link', { name: 'Document the restore settings' })).toBeVisible({ timeout: 3_000 })
+        await expect(main.getByRole('link', { name: 'Last 7 days' })).toBeVisible()
+        await page.goBack()
+        await expect(page).toHaveURL(/#\/items\/board$/)
+      }
+    })
+  }
 
   for (const width of [320, 390]) {
     test(`One column fits at ${width}px, and filter sheet fields stay at 16px @composer`, async ({ page, host }) => {

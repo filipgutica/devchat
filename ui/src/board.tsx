@@ -88,9 +88,11 @@ const listGroups = [{ value: 'status', label: 'Status' }, { value: 'project', la
   { value: BoardRoute['group']; label: string }[]
 
 export function BoardView({ view, thread, threads, navigate }: {
-  view: BoardRoute; thread: string | null; threads: ThreadSummary[] | undefined; navigate: (route: Route) => void
+  view: BoardRoute; thread: string | null; threads: ThreadSummary[] | undefined
+  navigate: (route: Route, options?: { replace?: boolean }) => void
 }) {
   const { filters } = view
+  const pendingHistory = useRef<string | null>(null)
   const now = useMemo(() => Date.now(), [threads])
   const cutoff = now - 7 * dayMs
   const matching = useBoardSearch(filters, threads)
@@ -117,7 +119,11 @@ export function BoardView({ view, thread, threads, navigate }: {
   const count = filterCount(filters)
   const scope = [filters.project === null ? '' : projectLabel(filters.project), filters.machine === null ? '' : filters.machine ? machineNames.get(filters.machine) : 'No thread',
     filters.q ? `“${filters.q}”` : ''].filter(Boolean).join(' · ')
-  const change = (next: BoardRoute) => navigate({ view: next, thread: null })
+  const change = (next: BoardRoute, { waitForHistory = false } = {}) => {
+    const route = { view: next, thread: null }
+    pendingHistory.current = waitForHistory ? routeHref(route) : null
+    navigate(route)
+  }
   const itemLink = (message: Message) => routeHref({ view, thread: message.labels.rid ?? null })
   const selectView = (page: BoardRoute['page']) => change({ ...view, page })
   const selected = items?.filter(({ message }) => groupOf(message.labels) === view.column).length ?? 0
@@ -133,6 +139,30 @@ export function BoardView({ view, thread, threads, navigate }: {
     return Date.parse(doneAt(item) ?? item.message.createdAt) >= cutoff
   }
 
+  function isHistoricalDone(item: ThreadSummary) {
+    // The latest activity bounds the completion date while the closing reply is unknown.
+    return Date.parse(doneAt(item) ?? activityAt(item)) < cutoff
+  }
+
+  // Finish the filter application when its results resolve. A new route or user choice cancels it.
+  useEffect(() => {
+    const pending = pendingHistory.current
+    if (!pending) return
+    if (location.hash !== pending) {
+      pendingHistory.current = null
+      return
+    }
+    if (routeHref({ view, thread }) !== pending || !items) return
+    if (!items.length || items.some((item) => groupOf(item.message.labels) !== 'done' || isRecentDone(item))) {
+      pendingHistory.current = null
+      return
+    }
+    if (items.every(isHistoricalDone)) {
+      pendingHistory.current = null
+      navigate({ view: { ...view, allDone: true }, thread: null }, { replace: true })
+    }
+  })
+
   function applyPhoneFilters(next: BoardFilters, matches: ThreadSummary[]) {
     if (list) {
       change({ ...view, filters: next })
@@ -142,9 +172,8 @@ export function BoardView({ view, thread, threads, navigate }: {
       .filter((item) => view.allDone || groupOf(item.message.labels) !== 'done' || isRecentDone(item))
       .map(({ message }) => groupOf(message.labels)))
     if (matches.length > 0 && visibleGroups.size === 0) {
-      // The latest activity bounds the completion date while the closing reply is unknown.
-      const historical = matches.every((item) => Date.parse(doneAt(item) ?? activityAt(item)) < cutoff)
-      change({ ...view, filters: next, column: 'done', allDone: historical })
+      const historical = matches.every(isHistoricalDone)
+      change({ ...view, filters: next, column: 'done', allDone: historical }, { waitForHistory: !historical })
       return
     }
     const column = visibleGroups.has(view.column) ? view.column : itemGroups.find((group) => visibleGroups.has(group)) ?? view.column

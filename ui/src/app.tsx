@@ -208,8 +208,10 @@ export function App() {
     }
   }, [refresh])
 
-  const navigate = useCallback((next: Route) => {
-    location.hash = routeHref(next)
+  const navigate = useCallback((next: Route, { replace = false } = {}) => {
+    const href = routeHref(next)
+    if (replace) location.replace(href)
+    else location.hash = href
   }, [])
 
   const onSaved = useCallback(async (message: string) => {
