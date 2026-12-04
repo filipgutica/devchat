@@ -43,7 +43,7 @@ export function CaptureItem({ repo, repos, offline, onClose, onSaved }: {
   const [project, setProject] = useState(pendingItem ? pendingItem.repo ?? '' : repo?.toLowerCase() ?? '')
   const [customRepo, setCustomRepo] = useState('')
   const [eligibleRepos, setEligibleRepos] = useState<string[]>([])
-  const options = [...new Set([...repos, ...eligibleRepos, repo, pendingItem?.repo]
+  const options = [...new Set([...repos, ...eligibleRepos, repo, project === otherRepo ? null : project]
     .flatMap((option) => option ? [option.toLowerCase()] : []))].sort()
 
   useEffect(() => {

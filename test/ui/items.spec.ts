@@ -148,3 +148,33 @@ test('A failed Capture can close, and retry keeps its request ID after a bare 40
   expect(host.writes).toHaveLength(2)
   expect(host.writes[1]).toBe(host.writes[0])
 })
+
+test('Capture keeps an explicitly entered project visible after a failed retry', async ({ page, host }) => {
+  await open(page, host, '#/items/inbox')
+  const capture = page.getByRole('button', { name: 'Capture', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'New item' })
+  const picker = dialog.getByRole('combobox', { name: 'Project' })
+  const posts = '**/api/ui/posts'
+  await capture.click()
+  await dialog.getByRole('textbox', { name: 'Title' }).fill('File the restore plan')
+  await picker.selectOption('other')
+  await dialog.getByRole('textbox', { name: 'GitHub repo' }).fill('example/project')
+
+  await page.route(posts, (route) => route.abort('failed'))
+  await dialog.getByRole('button', { name: 'Save item' }).click()
+  await expect(dialog.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await capture.click()
+  await expect(picker).toHaveValue('example/project')
+
+  await page.unroute(posts)
+  await page.route(posts, (route) => route.fulfill({ status: 422, json: { refused: 'guard' } }))
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText("That text can't go on the board.")
+  await expect(picker).toHaveValue('example/project')
+  await page.unroute(posts)
+  await dialog.getByRole('button', { name: 'Save item' }).click()
+  await expect(page).toHaveURL(/#\/items\/repo\/example\/project$/)
+  await expect(page.getByRole('link', { name: 'File the restore plan' })).toBeVisible()
+})
