@@ -1948,12 +1948,15 @@ const outstandingIntents = ({ config, snapshot, env }) => {
 }
 
 /** A board read with this machine's outstanding intents folded in. */
-const boardView = ({ config, env, live = false, snapshot = currentSnapshot({ config, env }) }) => {
+const boardView = ({
+  config, env, live = false, snapshot = currentSnapshot({ config, env }),
+  pending = outstandingIntents({ config, snapshot, env }),
+}) => {
   const roots = [...(snapshot?.items ?? []), ...(snapshot?.resolved ?? [])]
   // Each board item carries the epoch it belongs to: the snapshot's, or its outbox entry's, which
   // is null while the epoch was unknown when it was queued.
   const items = new Map(roots.map((item) => [item.rid, { ...item, source: 'board', epoch: snapshot.epoch }]))
-  for (const { intent, entry, queuedAt, source } of outstandingIntents({ config, snapshot, env })) {
+  for (const { intent, entry, queuedAt, source } of pending) {
     // MCP decides each receipt synchronously. A live read already includes sent writes.
     if (live && source === 'sent') continue
     if (isRootKind(intent.kind)) {
@@ -2492,7 +2495,7 @@ const itemGroup = ({ group, labels }) => {
   return started ? 'in-progress' : 'planned'
 }
 
-const itemRead = async ({ name, args, config, env, out }) => {
+const itemRead = async ({ name, args, config, env, out, fallback }) => {
   const snapshot = currentSnapshot({ config, env })
   const client = boardClient({ boardUrl: config.boardUrl })
   try {
@@ -2503,7 +2506,7 @@ const itemRead = async ({ name, args, config, env, out }) => {
   } catch (error) {
     if (!(error instanceof SyncStop)) throw error
     const when = snapshot ? ` from ${snapshot.pulledAt}` : ' (no board snapshot yet)'
-    out(`Using this machine's view${when}: ${error.message}`)
+    out(`${fallback ?? `Using this machine's view${when}`}: ${error.message}`)
     return null
   }
 }
@@ -2519,13 +2522,33 @@ const itemContext = ({ config, env, cwd }) => {
   return { repo: repo ?? undefined, board, local }
 }
 
-const itemView = ({ config, env, epoch, posts }) => {
+const itemView = ({ config, env, epoch, posts, pending }) => {
   const live = posts !== undefined
   const snapshot = live
     ? { epoch, items: posts.map((post) => ({ ...post, rid: post.labels.rid, channel: workChannel })) }
     : currentSnapshot({ config, env })
-  return boardView({ config, env, live, snapshot })
-    .filter((item) => item.channel === workChannel && inCurrentEpoch({ item, epoch: snapshot?.epoch ?? null }))
+  return boardView({ config, env, live, snapshot, pending }).filter((item) => item.channel === workChannel
+    && ((live && item.source === 'board') || inCurrentEpoch({ item, epoch: snapshot?.epoch ?? null })))
+}
+
+// A lost response can leave an applied reply queued. Read the history only for roots affected
+// by a queued reply, and fold from one copy of the outbox so every overlay has that check.
+const readItemList = async ({ repo, config, env, out }) => {
+  const answer = await itemRead({ name: 'item_list', args: { repo }, config, env, out })
+  if (!answer) return itemView({ config, env })
+  const { epoch } = answer
+  const pending = outstandingIntents({ config, env, snapshot: { epoch } })
+  const targets = new Set(pending.filter(({ intent, source }) => source === 'queued' && intent.root !== undefined).map(({ intent }) => intent.root))
+  const missingHistory = new Set()
+  const posts = await Promise.all(answer.items.map(async (post) => {
+    const { rid } = post.labels
+    if (!targets.has(rid)) return post
+    const detail = await itemRead({ name: 'item_show', args: { rid }, config, env, out, fallback: `Using the item list for ${rid}` })
+    if (detail && detail.epoch === epoch) return detail.item
+    missingHistory.add(rid)
+    return post
+  }))
+  return itemView({ config, env, epoch, posts: posts.filter(Boolean), pending: pending.filter(({ intent }) => !missingHistory.has(intent.root)) })
 }
 
 const itemList = async ({ args, env, cwd, out }) => {
@@ -2540,12 +2563,8 @@ const itemList = async ({ args, env, cwd, out }) => {
     : values.inbox ? null : values.all ? undefined : context.repo
   const matchesRepo = ({ labels }) => repo === undefined || (labels.repo?.toLowerCase() ?? null) === (repo?.toLowerCase() ?? null)
   const local = values.inbox || values.repo !== undefined ? context.local.filter(matchesRepo) : context.local
-  let items = []
-  if (context.board) {
-    const answer = await itemRead({ name: 'item_list', args: { repo }, config, env, out })
-    items = itemView({ config, env, epoch: answer?.epoch, posts: answer?.items }).filter(matchesRepo)
-  }
-  items = [...items, ...local].filter((entry) => values.status === undefined || itemGroup(entry) === values.status)
+  const boardItems = context.board ? (await readItemList({ repo, config, env, out })).filter(matchesRepo) : []
+  const items = [...boardItems, ...local].filter((entry) => values.status === undefined || itemGroup(entry) === values.status)
   if (items.length === 0) out('No items.')
   for (const entry of items) {
     const title = entry.text.split(/\r?\n/u).find((line) => line.trim()) ?? 'Untitled'

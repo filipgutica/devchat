@@ -5081,3 +5081,52 @@ test('item add refuses an unqualified issue for Inbox before touching the board'
   assert.match(refused.stderr, /Inbox items need a qualified issue reference/u)
   assert.deepEqual(calls, [])
 })
+
+test('live item list does not refold a queued note already on a subsequently resolved item', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const rid = 'item-ack-lost'
+  const root = { group: 'planned', text: 'Review the backup.', labels: { rid, repo: `${allowed}/tools`, stage: 'planned', status: 'open' } }
+  const replies = []
+  let detailUnavailable = false
+  proxy.mcp = (_request, body) => {
+    const { id, params } = JSON.parse(body)
+    if (params.name === 'post') {
+      const note = params.arguments
+      replies.push({ text: note.text, labels: { rid: note.rid, kind: 'note', by: note.by } })
+      replies.push({ text: 'Resolved.', labels: { rid: 'done-later', kind: 'done', by: 'user' } })
+      root.group = 'done'
+      root.labels.status = 'done'
+      return { status: 503, body: { error: 'test outage' } }
+    }
+    if (detailUnavailable && params.name === 'item_show') return { status: 503, body: { error: 'detail unavailable' } }
+    const structuredContent = { epoch: '1', ...(params.name === 'item_list' ? { items: [root] } : { item: { ...root, replies } }) }
+    return { status: 200, body: { jsonrpc: '2.0', id, result: { structuredContent } } }
+  }
+  const note = await devchatAsync({ args: ['item', 'comment', rid, 'Review passed.'] })
+  assert.match(note.stdout, /not sent yet/u)
+  assert.equal(filesIn('outbox').length, 1)
+  const show = await devchatAsync({ args: ['item', 'show', rid] })
+  assert.match(show.stdout, /board {2}done/u)
+  assert.equal(show.stdout.match(/Review passed\./gu).length, 1)
+  const list = await devchatAsync({ args: ['item', 'list', '--status', 'done'] })
+  assert.match(list.stdout, /done .* Review the backup\./u)
+  detailUnavailable = true
+  const partial = await devchatAsync({ args: ['item', 'list', '--status', 'done'] })
+  assert.match(partial.stdout, /Using the item list for item-ack-lost/u)
+  assert.match(partial.stdout, /done .* Review the backup\./u)
+})
+
+test('live item reads include canonical roots when the host epoch is null', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const rid = 'item-no-epoch'
+  const item = { group: 'planned', text: 'Review the old record.', labels: { rid, repo: `${allowed}/tools`, stage: 'planned' } }
+  proxy.mcp = (_request, body) => {
+    const { id, params } = JSON.parse(body)
+    const structuredContent = { epoch: null, ...(params.name === 'item_list' ? { items: [item] } : { item }) }
+    return { status: 200, body: { jsonrpc: '2.0', id, result: { structuredContent } } }
+  }
+  assert.match((await devchatAsync({ args: ['item', 'list'] })).stdout, /item-no-epoch {2}planned/u)
+  assert.match((await devchatAsync({ args: ['item', 'show', rid] })).stdout, /item-no-epoch {2}board {2}planned/u)
+})
