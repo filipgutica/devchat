@@ -32,7 +32,7 @@ Run `devchat` through the launcher in this skill's base directory. It finds a su
 - `--ask` asks the user a question. `--blocked` also marks the item blocked, and the note says why. End every `--ask` and `--blocked` note with your recommendation, so the user can accept it. A 👍 reply means do your recommendation; a 👎 reply means do not.
 - `--pr` links a pull request: its URL, or its number in the item's repo. `--issue` takes `#<n>`, `<owner>/<repo>#<n>`, or an issue URL. A board item takes references only to repos on the allowlist. A plain note clears an open question, and a note on a resolved item reopens it.
 - At wrap-up, run the note before `work done`: a note after it reopens the item.
-- Omit `<rid>` in a T3 Code thread: devchat finds this thread's open work item.
+- Omit `<rid>` when devchat can find this T3 thread’s open work item. Use the item’s rid when it was filed through the board’s direct inbox without a thread binding.
 - A `<rid>` must be one `work start` printed, or one the user gave you. devchat refuses a rid this machine has not seen.
 - Call each command once, when the work reaches that point. Do not list or poll on your own.
 - Write each text so it makes sense a month later: what to do, and where. Name a credential, file, or setting, never a secret value or personal data.

@@ -10,6 +10,7 @@ import type { Settings } from '../host/settings.ts'
 import { isGithubRepo } from '../shared/github.ts'
 import { cancelInboxSchedules, createBoardPort, type BoardPort } from './board-port.ts'
 import { foldState, foldVersion, isStateLabel, stateChange } from './fold.ts'
+import { guardReason } from './guard.ts'
 import { modelHarness, type LaunchRefusal } from './send-work.ts'
 
 const conversationChannels: readonly string[] = [channels.todos, channels.work, channels.msg]
@@ -135,6 +136,10 @@ export const isAllowlisted = (repo: string, allowlist: readonly string[]) => {
 
 /** The PR number of a pull request URL, for its `pr.<n>` label, or null. */
 const prNumber = (url: string) => /\/pull\/(\d{1,9})\/?$/.exec(new URL(url).pathname)?.[1] ?? null
+const issueRef = /^(?:https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d{1,9}\/?|([^/]+\/[^/]+)#\d{1,9})$/iu
+const pullRef = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d{1,9}\/?$/iu
+
+const hasGuardedField = (intent: Intent) => Object.values(intent).some((value) => typeof value === 'string' && guardReason(value) !== null)
 
 /**
  * A canonical write, or why Board refused it for good, having written nothing: `invalid` for a 400,
@@ -220,13 +225,9 @@ type LaunchChecked = { env: string; repo: string }
  */
 const mcpInboxId = (rid: string) => `mcp:${rid}`
 
-/** The app's mark on an `inbox` post MCP `post` wrote: the intent's rid, the machine whois verified, and the board epoch then. */
-type VerifiedPost = { rid: string; machine: string; epoch: string | null }
-
 /**
  * What came of an intent MCP `post` gave the app (hub plan §1.2): applied, or refused with the
- * ingest's reason. `inbox` is the Board message ID of the app's own `inbox` post for it, when one
- * holds the intent: a client reads its decision there as for its own posts (`applied`, `refused`).
+ * ingest's reason. `inbox` names the app's saved receipt when present.
  */
 export type PostDecision = { rid: string; inbox: string; applied: true } | { rid: string; inbox?: string; refused: RefusalReason }
 
@@ -241,16 +242,6 @@ export type UserWriteRefusal = 'repo' | 'root' | 're' | 'invalid' | 'conflict'
  */
 export function createStateWriter({ settings, stateFile, openBoard = () => board() }: WriterOptions) {
   let inboxSchedulesCanceled = 0
-  /**
-   * The `inbox` posts MCP `post` wrote, by the Board message ID the app's own write returned: only
-   * those roots get `mv` (hub plan §2.1). `mv` never comes from inbox text: `intentSchema` refuses
-   * it, and a client's post, even one with the same rid, has another message ID, since Board keeps
-   * the app's client IDs apart from every other author's. A mark is set only once Board accepted
-   * the app's write, in the writer's queue, so no pass sees the post before its mark. It lives only
-   * in this process: a restart before the pass that decides the post loses it, and that root then
-   * lacks `mv`, though its `machine` is the verified one the app wrote into the intent.
-   */
-  const verifiedPosts = new Map<string, VerifiedPost>()
   // The tail of the queue of passes and UI writes. A failed task still lets the next one start.
   let queue: Promise<unknown> = Promise.resolve()
   function exclusive<T>(task: () => Promise<T>): Promise<T> {
@@ -278,7 +269,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
           repo: intent.repo,
           machine,
           env: machine !== undefined && Object.hasOwn(settings.machines, machine) ? settings.machines[machine] : undefined,
-          thread: intent.thread,
+          thread: verified ? intent.thread : undefined,
           harness: intent.harness,
           issue: intent.kind === 'work' ? intent.issue : undefined,
           work: intent.kind === 'todo' && intent.work === 1 ? '1' : undefined,
@@ -305,19 +296,31 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   /** Whether `written`, the app's post `app:<rid>`, is the canonical post of this very intent. A rid reused by another intent is not. */
   function isReplay(intent: PostIntent, written: MessageView, post: { text: string; labels: Labels }, target: MessageView | null) {
     if (!('root' in intent)) {
-      // `mv` one way only. A root written with `mv` replays its intent without the mark, which lives
-      // only in this process (`verifiedPosts`): after a restart, or a pass that failed after the
-      // write, the same inbox post comes back unmarked. A root without `mv` is no replay of an
-      // intent with it: the client's claim came first, and stays one.
-      const labels = written.labels.mv === '1' && post.labels.mv === undefined ? { ...post.labels, mv: '1' } : post.labels
+      const labels = { ...post.labels }
+      // Older receipts can lack the verification labels. Replay an existing binding only when
+      // the intent still names the same thread. A verified request cannot claim an unverified root.
+      if (written.labels.mv === '1' && labels.mv === undefined) labels.mv = '1'
+      if (written.labels.thread !== undefined && 'thread' in intent && intent.thread !== undefined) labels.thread = intent.thread
       return isWrittenAs(written, { channel: intent.channel, parent: null, text: post.text, labels })
     }
     return target !== null && isWrittenAs(written, { channel: target.channel, parent: target.id, ...post })
   }
 
+  /** Recognize an existing canonical decision before consulting today's admission rules. */
+  async function findReplay(port: BoardPort, intent: PostIntent, post: { text: string; labels: Labels }, target: MessageView | null) {
+    const written = await findOwn(port, `app:${intent.rid}`)
+    return written === null || isReplay(intent, written, post, target) ? written : 'rid'
+  }
+
   async function writeRoot(port: BoardPort, intent: Extract<Intent, { channel: string }>, post: { text: string; labels: Labels }) {
     if (intent.kind === 'msg' && intent.by !== 'coordinator') return 'profile'
     if (intent.repo !== undefined && !isAllowlisted(intent.repo, settings.allowlist)) return 'repo'
+    if (intent.kind === 'work' && intent.issue !== undefined && !/^#?\d{1,9}$/.test(intent.issue)) {
+      const match = issueRef.exec(intent.issue)
+      const repo = match?.[1] ?? match?.[2]
+      if (repo === undefined) return 'invalid'
+      if (!isAllowlisted(repo, settings.allowlist)) return 'repo'
+    }
     const root = await writeCanonical(() => port.post(intent.channel, { id: `app:${intent.rid}`, ...post }))
     if (typeof root === 'string') return root === 'taken' ? 'rid' : root
     await foldThread(port, root.id)
@@ -345,6 +348,12 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     if (!target || target.deleted || target.re !== null || !conversationChannels.includes(target.channel)) return 'root'
     const refused = await replyRefusal(port, intent, target)
     if (refused) return refused
+    if (target.labels.repo !== undefined && !isAllowlisted(target.labels.repo, settings.allowlist)) return 'repo'
+    if (intent.kind === 'note' && intent.pr !== undefined) {
+      const repo = pullRef.exec(intent.pr)?.[1]
+      if (repo === undefined) return 'pr'
+      if (!isAllowlisted(repo, settings.allowlist)) return 'repo'
+    }
     if (intent.kind === 'done' || intent.kind === 'drop') {
       // Pending guard, from a fresh fold: the root's labels may predate a crash.
       const state = await foldThread(port, target.id)
@@ -370,15 +379,19 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     return null
   }
 
-  /**
-   * Writes the canonical post for one `inbox` root, or says why it is refused. `mark` is the app's
-   * own mark when this very inbox post is one MCP `post` wrote: its root gets `mv` only when the
-   * intent still has the rid and the machine the mark names.
-   */
-  async function ingest(port: BoardPort, message: MessageView, mark: VerifiedPost | undefined): Promise<RefusalReason | null> {
+  /** Writes the canonical post for one inbox root, or returns the refusal to record there. */
+  async function ingest(port: BoardPort, message: MessageView, epoch: string | null): Promise<RefusalReason | null> {
     // A native Board schedule can finish sending after cancellation and cross the restore cursor.
     if (message.schedule !== undefined) return 'invalid'
     if (message.re !== null) return 'reply'
+    const { canonical, rid } = message.labels
+    // MCP already matched this request before Board could rewrite any mentions in its text.
+    if (canonical !== undefined && rid !== undefined && (await findOwn(port, mcpInboxId(rid)))?.id === message.id) {
+      const written = await findOwn(port, `app:${rid}`)
+      if (!written || written.deleted || written.id !== canonical) return 'rid'
+      await foldThread(port, written.re ?? written.id)
+      return null
+    }
     let json: unknown
     try {
       json = JSON.parse(message.text)
@@ -388,20 +401,29 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const parsed = intentSchema.safeParse(json)
     if (!parsed.success) return 'invalid'
     const intent = parsed.data
-    if (intent.kind === 'ack') return applyAck(port, intent)
-    const verified = mark !== undefined && mark.rid === intent.rid && 'machine' in intent && intent.machine === mark.machine
-    const post = canonicalPost(intent, verified)
-    if (typeof post === 'string') return post
-    const target = 'root' in intent ? await findOwn(port, `app:${intent.root}`) : null
-    // The decision already made: this intent's canonical post means it was applied, whatever was
-    // written since, so a replay folds that post's thread and checks nothing else (§12, Recovery).
-    // No intent Board accepted fails the checks above, so they refuse nothing that was applied.
-    const written = await findOwn(port, `app:${intent.rid}`)
-    if (written) {
-      if (!isReplay(intent, written, post, target)) return 'rid'
-      await foldThread(port, written.re ?? written.id)
-      return null
+    const namesVerifiedMachine = epoch !== null && message.labels.epoch === epoch && message.labels.machine !== undefined
+      && 'machine' in intent && message.labels.machine === intent.machine
+    // Board's lookup is scoped to the app's author. A client can reuse the ID in its own post.
+    const passedGuard = message.labels.admitted === '1'
+    const ownReceipt = (passedGuard || namesVerifiedMachine) && (await findOwn(port, mcpInboxId(intent.rid)))?.id === message.id
+    const guardAlreadyPassed = ownReceipt && passedGuard
+    if (intent.kind === 'ack') {
+      if (!guardAlreadyPassed && hasGuardedField(intent)) return 'guard'
+      return applyAck(port, intent)
     }
+    const verified = ownReceipt && namesVerifiedMachine
+    const post = canonicalPost(intent, verified)
+    const target = 'root' in intent ? await findOwn(port, `app:${intent.root}`) : null
+    if (typeof post !== 'string') {
+      const replay = await findReplay(port, intent, post, target)
+      if (replay === 'rid') return replay
+      if (replay) {
+        await foldThread(port, replay.re ?? replay.id)
+        return null
+      }
+    }
+    if (!guardAlreadyPassed && hasGuardedField(intent)) return 'guard'
+    if (typeof post === 'string') return post
     // The UI namespace: only the UI route makes new posts with these rids. A UI post never replays
     // as an intent above, since no intent carries `by=user`.
     if (isUiNamespace(intent.rid)) return 'rid'
@@ -409,13 +431,11 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   }
 
   /** Decides every `inbox` post after `after`, a page at a time, and moves `applied` past each page. */
-  async function ingestInbox(port: BoardPort, marker: MessageView, after: string) {
+  async function ingestInbox(port: BoardPort, marker: MessageView, after: string, epoch: string | null) {
     for await (const page of channelPages(port, channels.inbox, after)) {
       for (const message of page.messages) {
         if (message.id === marker.id || message.deleted || message.labels.refused !== undefined) continue
-        const reason = await ingest(port, message, verifiedPosts.get(message.id))
-        // The pass that decides a post uses its mark up; a pass that fails before keeps it for the next.
-        verifiedPosts.delete(message.id)
+        const reason = await ingest(port, message, epoch)
         if (reason) await port.setLabels(message.id, { set: { refused: reason } })
       }
       // Only now: every intent of the page has its canonical post and its root labels, or `refused`.
@@ -430,8 +450,6 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
 
     const boardLabels = (await findOwn(port, boardMarker.id))?.labels
     const epoch = boardLabels?.epoch ?? null
-    // A restored board reuses message IDs: a mark made under another epoch could name a client's post.
-    for (const [id, mark] of verifiedPosts) if (mark.epoch !== epoch) verifiedPosts.delete(id)
     const saved = await readAppState(stateFile)
     // A new epoch means a restored board: every cursor holds an old board's message IDs.
     const fresh = saved === null || saved.epoch !== epoch
@@ -444,7 +462,7 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
     const restoredThrough = boardLabels?.['restored-through']
     // Keep the floor on later passes too: an empty pass leaves applied at its backed-up value.
     const after = restoredThrough !== undefined && BigInt(applied) < BigInt(restoredThrough) ? restoredThrough : applied
-    await ingestInbox(port, marker, after)
+    await ingestInbox(port, marker, after, epoch)
 
     // Recovery, and the posts this pass wrote: fold every thread with a post after the fold cursor.
     for (const channel of conversationChannels) {
@@ -459,41 +477,52 @@ export function createStateWriter({ settings, stateFile, openBoard = () => board
   type UserWriteResult = { rid: string; state: Labels; replayed: boolean } | { refused: UserWriteRefusal }
 
   /** What the app decided for its own `inbox` post `id` of `rid`, or null while no pass has. */
-  async function decisionOf(port: BoardPort, rid: string, id: string): Promise<PostDecision | null> {
-    const { refused: label } = (await port.getPost(mcpInboxId(rid))).labels
+  async function decisionOf(port: BoardPort, rid: string, { id, labels: { refused: label } }: MessageView): Promise<PostDecision | null> {
     const refused = refusalReasons.find((reason) => reason === label)
     if (refused) return { rid, inbox: id, refused }
     const applied = (await findOwn(port, appMarker.id))?.labels.applied
     return applied !== undefined && BigInt(id) <= BigInt(applied) ? { rid, inbox: id, applied: true } : null
   }
 
-  /**
-   * MCP `post` (hub plan §1.2): writes `intent` into `inbox` as the app, with `mcp:<rid>` as its
-   * client ID (`mcpInboxId`) and a `digest` label, marks it with `machine` when whois verified it,
-   * runs one pass, and answers the decision. Board answers a repeat of the app's own client ID with
-   * the post that landed, whatever its text (Board 0.56.1, `docs/04-reference/02-board.md`, `post`),
-   * so a retry writes nothing twice and answers the first decision; a `digest` that differs means an
-   * earlier `post` of the rid with another intent, and refuses it `rid` with nothing marked. A client's
-   * own `inbox` post with the same rid is another post (`verifiedPosts`); the pass decides between
-   * the two as for any reused rid. It runs in the writer's queue, so it never interleaves with a
-   * pass. It can overlap the bridge's run after a pass, as a UI write does.
-   */
-  async function postIntent({ intent, machine }: { intent: Intent; machine: string | null }): Promise<PostDecision> {
+  /** MCP saves and applies new writes in the writer's queue, with provenance on the receipt itself. */
+  async function postIntent({ intent: submitted, machine }: { intent: Intent; machine: string | null }): Promise<PostDecision> {
     const port = createBoardPort(openBoard())
+    const receiptMachine = submitted.kind === 'work' || (submitted.kind === 'todo' && submitted.work === undefined) ? machine : null
+    const intent = receiptMachine === null ? submitted : { ...submitted, machine: receiptMachine }
     const { rid } = intent
+    const id = mcpInboxId(rid)
     const { text, labels } = withDigest<{ text: string; labels: Labels }>({ text: JSON.stringify(intent), labels: {} })
-    const message = await writeCanonical(() => port.post(channels.inbox, { id: mcpInboxId(rid), text, labels }))
-    if (message === 'invalid') return { rid, refused: 'invalid' }
-    if (message === 'taken' || message.labels.digest !== labels.digest) return { rid, refused: 'rid' }
     const boardLabels = (await findOwn(port, boardMarker.id))?.labels
     const restoredThrough = boardLabels?.['restored-through']
-    // A retried inbox ID can point to a restored receipt. A later cursor does not decide it.
-    if (restoredThrough !== undefined && BigInt(message.id) <= BigInt(restoredThrough)) return { rid, refused: 'rid' }
-    const decided = await decisionOf(port, rid, message.id)
-    if (decided) return decided
-    if (machine !== null) verifiedPosts.set(message.id, { rid, machine, epoch: boardLabels?.epoch ?? null })
+    const receipt = await findOwn(port, id)
+    if (receipt) {
+      // A later applied cursor never decides an inbox receipt from the restored snapshot.
+      if (restoredThrough !== undefined && BigInt(receipt.id) <= BigInt(restoredThrough)) return { rid, refused: 'rid' }
+      if (receipt.labels.digest !== labels.digest) return { rid, refused: 'rid' }
+      const decided = await decisionOf(port, rid, receipt)
+      if (decided) return decided
+    } else {
+      const epoch = boardLabels?.epoch
+      const verified = epoch !== undefined && receiptMachine !== null
+      let replay: MessageView | 'rid' | null = null
+      if (intent.kind !== 'ack') {
+        const post = canonicalPost(intent, verified)
+        if (typeof post !== 'string') {
+          const target = 'root' in intent ? await findOwn(port, `app:${intent.root}`) : null
+          replay = await findReplay(port, intent, post, target)
+          if (replay === 'rid') return { rid, refused: replay }
+        }
+      }
+      if (!replay && hasGuardedField(submitted)) return { rid, refused: 'guard' }
+      const receiptPost = replay
+        ? { id, text: 'Previously applied.', labels: { ...labels, rid, canonical: replay.id } }
+        : { id, text, labels: { ...labels, admitted: '1', ...(verified ? { machine: receiptMachine, epoch } : {}) } }
+      const written = await writeCanonical(() => port.post(channels.inbox, receiptPost))
+      if (written === 'invalid') return { rid, refused: 'invalid' }
+      if (written === 'taken' || written.labels.digest !== labels.digest) return { rid, refused: 'rid' }
+    }
     await runPass()
-    const decision = await decisionOf(port, rid, message.id)
+    const decision = await decisionOf(port, rid, await port.getPost(id))
     if (!decision) throw new Error('the pass did not decide the app\'s inbox post')
     return decision
   }

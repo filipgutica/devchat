@@ -14,7 +14,7 @@ import { appInfo } from '../src/host/verify.ts'
 import { createApp } from '../src/server/app.ts'
 import { foldState, foldVersion, isStateLabel } from '../src/server/fold.ts'
 import { createStateWriter } from '../src/server/writer.ts'
-import { appMarker, boardMarker, refusalReasons, type Intent, type UserPostWrite } from '../src/shared/layout.ts'
+import { appMarker, boardMarker, intentSchema, refusalReasons, type Intent, type UserPostWrite } from '../src/shared/layout.ts'
 import { createMemoryBoard, deliveryRecord, startBoardServer } from '../src/testing/index.ts'
 import { sha256, withoutDigest } from './digest.ts'
 import { foldFixture } from './fold-fixture.ts'
@@ -27,7 +27,7 @@ type WriteCall = { method: 'post' | 'reply' | 'label'; id: string | undefined }
  * and user's sides: agents post intents in `inbox` as the tailnet login; `userReply` stands in for
  * the UI route (D4), which writes `by=user` posts as the owner.
  */
-async function startHost(t: TestContext, { machines = {} }: { machines?: Labels } = {}) {
+async function startHost(t: TestContext, { machines = {}, allowlist = ['Example'] }: { machines?: Labels; allowlist?: string[] } = {}) {
   const server = await startBoardServer()
   t.after(server.stop)
   process.env.BOARD_URL = server.url
@@ -36,7 +36,7 @@ async function startHost(t: TestContext, { machines = {} }: { machines?: Labels 
   const dir = await mkdtemp(join(tmpdir(), 'devchat-writer-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const stateFile = join(dir, 'app-state.json')
-  const settings = { allowlist: ['Example'], machines }
+  const settings = { allowlist, machines }
   const owner = board()
 
   /** A writer, as a fresh app process would run it; `crash` decides, after each write, whether the process dies there. */
@@ -222,6 +222,7 @@ test('Ingest: an agent resolve without re is refused while a reply is pending, a
   await host.submit({ ...base, rid: 'ask-1', kind: 'ask', root: 'work-1', text: 'Proceed?', block: 1 })
   await writer.pass()
   await host.userReply('work-1', { rid: 'answer-1', re: 'ask-1' })
+  assert.equal((await host.rootLabels('work-1')).ask, 'open', 'the committed answer has not been projected')
   const without = await host.submit({ ...base, rid: 'done-1', kind: 'done', root: 'work-1', text: '' })
   const stale = await host.submit({ ...base, rid: 'drop-1', kind: 'drop', root: 'work-1', text: '', re: 'ask-1' })
   await writer.pass()
@@ -237,6 +238,103 @@ test('Ingest: an agent resolve without re is refused while a reply is pending, a
   await host.submit({ ...base, rid: 'done-2', kind: 'done', root: 'work-1', text: '', re: 'answer-1' })
   await writer.pass()
   assert.deepEqual(await host.rootLabels('work-1'), { rid: 'work-1', by: base.by, repo: 'example/project', status: 'done' })
+})
+
+test('Ingest checks all submitted strings before promoting a direct inbox intent', async (t) => {
+  const host = await startHost(t)
+  const guarded = [
+    work('work-guarded-text', { text: 'Use api_key=example.' }),
+    work('work-guarded-profile', { by: '/home/example/notes' }),
+    { ...base, rid: 'ack-guarded-thread', kind: 'ack', by: 'coordinator',
+      delivery: 'delivery-missing', nonce: '0'.repeat(32), thread: '/home/example/notes' },
+  ]
+  for (const intent of guarded) await host.submit(intent)
+  await host.writer().pass()
+  const raw = (await host.messages('inbox')).filter(({ labels }) => labels.applied === undefined)
+  assert.deepEqual(raw.map(({ text, labels }) => [JSON.parse(text), labels.refused]), guarded.map((intent) => [intent, 'guard']))
+  assert.deepEqual(await host.messages('work'), [])
+})
+
+test('Ingest checks every structured repo reference in new writes and accepts a bare issue in the filing repo', async (t) => {
+  const host = await startHost(t)
+  await host.submit(work('work-local-issue', { issue: '#12' }))
+  const candidates: [string, { rid: string } & Record<string, unknown>][] = [
+    ['repo', work('work-foreign-issue', { issue: 'elsewhere/project#12' })],
+    ['repo', work('work-foreign-url', { issue: 'https://github.com/elsewhere/project/issues/12' })],
+    ['invalid', work('work-invalid-issue', { issue: 'https://example.com/example/project/issues/12' })],
+    ['repo', { ...base, kind: 'note', rid: 'note-foreign-pr', root: 'work-local-issue', text: 'Review.', pr: 'https://github.com/elsewhere/project/pull/1' }],
+    ['pr', { ...base, kind: 'note', rid: 'note-not-github', root: 'work-local-issue', text: 'Review.', pr: 'https://example.com/example/project/pull/1' }],
+  ]
+  const ids = new Map<string, string>()
+  for (const [, intent] of candidates) ids.set(intent.rid, await host.submit(intent))
+  await host.writer().pass()
+  const all = await host.messages('inbox')
+  for (const [reason, intent] of candidates) {
+    assert.equal(all.find(({ id }) => id === ids.get(intent.rid))?.labels.refused, reason, intent.rid)
+    assert.equal(await host.canonical(intent.rid), null)
+  }
+  assert.equal((await host.rootLabels('work-local-issue')).issue, '#12')
+})
+
+test('MCP: a restarted writer applies a receipt committed before the pass exactly once', async (t) => {
+  const host = await startHost(t, { machines: { laptop: 'env-laptop' } })
+  const intent = intentSchema.parse(work('work-durable', { machine: 'laptop', thread: 'thread-1' }))
+  const attempt = { intent, machine: 'laptop' }
+  await assert.rejects(host.writer(({ method, id }) => method === 'post' && id === 'mcp:work-durable').post(attempt), /crash/)
+  assert.equal(await host.canonical(intent.rid), null)
+  const restarted = host.writer()
+  await restarted.pass()
+  assert.deepEqual((await restarted.post(attempt)), {
+    rid: intent.rid, applied: true, inbox: (await host.owner.posted('mcp:work-durable')).id,
+  })
+  assert.equal((await host.rootLabels(intent.rid)).mv, '1')
+  assert.equal((await host.rootLabels(intent.rid)).thread, 'thread-1')
+  assert.equal((await host.messages('work')).length, 1)
+})
+
+test('MCP: a canonical reply with a resolved mention replays after the receipt survives a restart', async (t) => {
+  const host = await startHost(t)
+  await host.submit(work('work-mention'))
+  await host.writer().pass()
+  const root = await host.owner.posted('app:work-mention')
+  const intent = intentSchema.parse({ ...base, rid: 'ask-mention', root: 'work-mention', kind: 'ask', text: 'Ask @user to confirm.', block: 1 })
+  assert.equal(intent.kind, 'ask')
+  const canonical = await host.owner.reply(root.id, { id: 'app:ask-mention', text: intent.text, labels: {
+    rid: intent.rid, by: intent.by, kind: 'ask', block: '1', digest: sha256(intent.text),
+  } })
+  assert.notEqual(canonical.text, intent.text, 'Board resolved the mention')
+  assert.equal((await host.rootLabels('work-mention')).status, 'open')
+  const attempt = { intent, machine: 'laptop' }
+  await assert.rejects(host.writer(({ method, id }) => method === 'post' && id === 'mcp:ask-mention').post(attempt), /crash/)
+  const receipt = await host.owner.posted('mcp:ask-mention')
+  assert.deepEqual(await host.writer().post(attempt), { rid: intent.rid, inbox: receipt.id, applied: true })
+  assert.equal((await host.rootLabels('work-mention')).status, 'blocked')
+  assert.deepEqual((await host.owner.thread(root.id)).replies.map(({ id }) => id), [canonical.id])
+})
+
+test('MCP: a pending receipt resumes after the ingress guard on restart', async (t) => {
+  // The guard checks client submissions. A trusted name supplied by the host can match a guard pattern.
+  const machine = 'sk-' + 'x'.repeat(20)
+  const host = await startHost(t, { machines: { [machine]: 'env-laptop' } })
+  const intent = intentSchema.parse(work('work-guard-checked'))
+  const attempt = { intent, machine }
+  await assert.rejects(host.writer(({ method, id }) => method === 'post' && id === 'mcp:work-guard-checked').post(attempt), /crash/)
+  const receipt = await host.owner.posted('mcp:work-guard-checked')
+  assert.deepEqual(await host.writer().post(attempt), { rid: intent.rid, inbox: receipt.id, applied: true })
+  assert.equal((await host.rootLabels(intent.rid)).mv, '1')
+})
+
+test('MCP: a pending receipt is checked against the allowlist when the restarted writer ingests it', async (t) => {
+  const allowlist = ['example']
+  const host = await startHost(t, { allowlist })
+  const intent = intentSchema.parse(work('work-pending-policy'))
+  const attempt = { intent, machine: 'laptop' }
+  await assert.rejects(host.writer(({ method, id }) => method === 'post' && id === 'mcp:work-pending-policy').post(attempt), /crash/)
+  allowlist.pop()
+  const restarted = host.writer()
+  const denied = await restarted.post(attempt)
+  assert.deepEqual(denied, { rid: intent.rid, inbox: (await host.owner.posted('mcp:work-pending-policy')).id, refused: 'repo' })
+  assert.equal(await host.canonical(intent.rid), null)
 })
 
 test('Ingest reads inbox in log order across pages, and applied names the last inbox post handled', async (t) => {
@@ -573,11 +671,11 @@ test('State writer: a crash after any post, and a replay from an older cursor, l
 
 test('Routing labels are set once at root creation: env from the machine map, unset for an unmapped machine; no reply changes them', async (t) => {
   const host = await startHost(t, { machines: { laptop: 'env-1' } })
-  await host.submit(work('work-1', { machine: 'laptop', thread: 'thread-1', issue: 'example/project#1' }))
+  await host.writer().post({ intent: intentSchema.parse(work('work-1', { thread: 'thread-1', issue: 'example/project#1' })), machine: 'laptop' })
   await host.submit({ ...base, rid: 'todo-1', kind: 'todo', channel: 'todos', text: 'Check.', machine: 'desktop', repo: 'EXAMPLE/other' })
   await host.submit({ ...base, rid: 'todo-2', kind: 'todo', channel: 'todos', text: 'Proto.', machine: 'constructor' })
   await host.writer().pass()
-  const routing = { rid: 'work-1', by: base.by, repo: 'example/project', machine: 'laptop', env: 'env-1', thread: 'thread-1', issue: 'example/project#1' }
+  const routing = { rid: 'work-1', by: base.by, repo: 'example/project', machine: 'laptop', env: 'env-1', thread: 'thread-1', issue: 'example/project#1', mv: '1' }
   assert.deepEqual(await host.rootLabels('work-1'), { ...routing, status: 'open' })
   assert.deepEqual(await host.rootLabels('todo-1'), { rid: 'todo-1', by: base.by, repo: 'EXAMPLE/other', machine: 'desktop', status: 'open' })
   assert.deepEqual(await host.rootLabels('todo-2'), { rid: 'todo-2', by: base.by, machine: 'constructor', status: 'open' })
@@ -757,6 +855,11 @@ test('Ack: a replay only sets done again; a worker note on a queued message clea
   assert.equal((await handle.thread((await handle.posted(`out:${delivery}`)).id)).replies.length, 0, 'an ack writes no post')
   assert.deepEqual(afterFirst, { rid: queued, by: 'user', repo: 'example/project', status: 'open', dest: 'example/other' })
   assert.deepEqual(withoutDigest(await handle.posted(`app:${queued}`)).labels, afterFirst)
+  const receipt = await handle.posted(`out:${delivery}`)
+  await handle.label(receipt.id, { unset: ['done'] })
+  await handle.post('inbox', { id: 'ack-replay', text: JSON.stringify(ack) })
+  await writer.pass()
+  assert.equal((await handle.posted(`out:${delivery}`)).labels.done, '1')
 })
 
 const ui = (n: number) => `ui-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`

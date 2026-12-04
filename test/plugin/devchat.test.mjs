@@ -673,9 +673,9 @@ const joinBoard = ({ via = proxy, mode = 'readwrite', boardUrl = via.url, machin
 }
 
 // The CLI without the no-network preload, run asynchronously, unless the test keeps the preload.
-const devchatAsync = ({ args, cwd = repos.allowed, sessionEnv = boardSession, preload = false, input }) => new Promise((resolve) => {
+const devchatAsync = ({ args, cwd = repos.allowed, sessionEnv = boardSession, preload = false, input, script = launcher }) => new Promise((resolve) => {
   const { NODE_OPTIONS, ...withoutPreload } = env
-  const child = spawn('/bin/sh', [launcher, ...args], { cwd, env: { ...(preload ? env : withoutPreload), ...sessionEnv }, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
+  const child = spawn('/bin/sh', [script, ...args], { cwd, env: { ...(preload ? env : withoutPreload), ...sessionEnv }, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
   if (input !== undefined) child.stdin.end(input)
   let stdout = ''
   let stderr = ''
@@ -1006,6 +1006,19 @@ test('a refused machine check, a failed MCP call, or no answer leaves the entry 
   playMcp()
   await syncOk()
   assert.deepEqual([filesIn('outbox'), filesIn('outbox', 'sent')], [[], []])
+  proxy.mcp = null
+})
+
+test('MCP guard refusals move the write to rejected', async () => {
+  joinBoard()
+  proxy.app = mcpFixture.app
+  const guard = mcpFixture.post.cases.find(({ answer }) => answer.refused === 'guard')
+  playMcp({ door: { 'Host guard refusal.': guard.answer.refused } })
+  const guarded = await addTodo('Host guard refusal.')
+  assert.match(guarded.stdout, /: not applied: guard; moved to outbox\/rejected\/$/mu)
+  assert.deepEqual(filesIn('outbox', 'rejected').map((name) => readJson(join(stateDir(), 'outbox', 'rejected', name)).target), [guarded.rid])
+  assert.deepEqual([filesIn('outbox'), filesIn('outbox', 'sent')], [[], []])
+  assert.deepEqual(boardPosts(), [])
   proxy.mcp = null
 })
 
@@ -1725,7 +1738,7 @@ test('work start, note, and done send one label-free inbox intent each, with the
 
   writerPass()
   const labels = await rootLabels(item)
-  assert.deepEqual({ status: labels.status, issue: labels.issue, thread: labels.thread, pr: labels['pr.12'] }, { status: 'done', issue: 'example-owner/tools#12', thread, pr })
+  assert.deepEqual({ status: labels.status, issue: labels.issue, thread: labels.thread, pr: labels['pr.12'] }, { status: 'done', issue: 'example-owner/tools#12', thread: undefined, pr })
 })
 
 test('a sent intent stays in the offline view until applied covers it', async () => {
@@ -4371,6 +4384,53 @@ test('work lane: a generic todo from a work session reaches the board as the wor
   await laneCli(['sync'])
   quietNoMatch((await devchatAsync({ args: ['todo', 'list'], cwd: repos.other, sessionEnv: workSession })).stdout, new RegExp(rid, 'u'))
   quietMatch((await devchatAsync({ args: ['todo', 'list'], cwd: root, sessionEnv: workSession })).stdout, new RegExp(`^${rid} `, 'mu'))
+})
+
+test('work lane: MCP returns a receipt for new and already applied todos without machine or env', async (t) => {
+  await workMachine()
+  guideProxy.app = mcpFixture.app
+  t.after(() => { guideProxy.mcp = null })
+  const replayText = 'Review the published notes.'
+  guideProxy.mcp = (_req, body) => {
+    const { id, params: { arguments: intent } } = JSON.parse(body)
+    const alreadyApplied = intent.text === replayText ? `
+      const { board } = await import('@vercel/board')
+      await board().post('inbox', { id: ${JSON.stringify(intent.rid)}, text: ${JSON.stringify(JSON.stringify(intent))} })
+      await writer.pass()
+    ` : ''
+    const answer = runWriter(`
+      ${alreadyApplied}
+      const decision = await writer.post(${JSON.stringify({ intent, machine: 'laptop' })})
+      process.stdout.write(JSON.stringify(decision))
+    `, {
+      on: guideBoard, allowlist: intentsFixture.allowlist, stateFile: join(stateDir(), 'writer-state.json'),
+    })
+    return { status: 200, body: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: answer }], structuredContent: JSON.parse(answer) } } }
+  }
+  const script = process.env.DEVCHAT_TEST_ARCHIVED_PLUGIN_LAUNCHER ?? launcher
+  for (const text of ['Update the release checklist.', replayText]) {
+    const result = await laneCli(['todo', 'add', text], { script })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /: sent$/mu)
+    const rid = laneRid(result.stdout)
+    assert.ok(rid)
+    const { receipt, canonical } = hostRun({ on: guideBoard, script: `
+      const handle = board()
+      process.stdout.write(JSON.stringify({ receipt: await handle.posted(${JSON.stringify(`mcp:${rid}`)}), canonical: await handle.posted(${JSON.stringify(`app:${rid}`)}) }))
+    ` })
+    const fieldsToCheck = [receipt.labels, canonical.labels]
+    if (text === replayText) {
+      assert.equal(receipt.labels.canonical, canonical.id)
+    } else {
+      const intent = JSON.parse(receipt.text)
+      assert.equal(intent.work, 1)
+      fieldsToCheck.push(intent)
+    }
+    assert.equal(canonical.labels.work, '1')
+    for (const fields of fieldsToCheck) {
+      for (const key of ['machine', 'env', 'mv']) assert.equal(Object.hasOwn(fields, key), false, key)
+    }
+  }
 })
 
 test('work lane: a URL, a file path, a code span, a ticket key, or a listed term keeps a todo or capture local, naming only the class', async () => {

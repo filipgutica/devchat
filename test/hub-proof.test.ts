@@ -130,10 +130,10 @@ test('After a demo run, every row reads the app, the board, and T3 as the live p
     { machine: 'desktop', result: 'pass', actual: 'whoami machine desktop, plugin dev' },
     { machine: 'studio', result: 'pass', actual: 'whoami machine studio, plugin dev' },
   ])
-  // The dev host takes intents from inbox, not through /mcp, so the root has no `mv`: the live host's MCP sets it.
+  // The fixture uses the writer as if the agent's machine passed the MCP check.
   const four = by(4)[0]
-  assert.equal(four?.result, 'fail')
-  assert.match(four?.actual ?? '', /^machine=desktop, mv=\(unset\), harness=claude, thread=thread-\d+, title=hub demo desktop$/)
+  assert.equal(four?.result, 'pass')
+  assert.match(four?.actual ?? '', /^machine=desktop, mv=1, harness=claude, thread=thread-\d+, title=hub demo desktop$/)
   assert.deepEqual(by(5), [{ machine: 'studio', result: 'skip', actual: 'no open todo or work item without an origin on the board' }])
   // The reply went on Send work's item, so rows 6 and 7 read the launch's own thread on desktop.
   assert.equal(demo.reply?.root, demo.launch?.rid)
@@ -184,9 +184,9 @@ test('A doctor thread whose run does not end in time fails row 3 with that reaso
   assert.equal(hub.archived.length, 1)
 })
 
-test('Row 4 expects mv=1 only from a machine whose doctor goes through /mcp: an older plugin that posts to inbox fails row 3, not row 4', async (t) => {
+test('Row 4 verifies a thread binding only for an MCP machine and checks that direct inbox did not bind', async (t) => {
   const older = doctor({ machine: 'desktop', plugin: 'dev', mcp: 'ok   app: devchat dev, intent contract 4, T3 connected' })
-  const hub = await startHub(t, { answers: { 'hub proof doctor desktop': older, 'hub proof doctor studio': doctor({ machine: 'studio', plugin: 'dev' }) } })
+  const hub = await startHub(t, { directInbox: ['desktop'], answers: { 'hub proof doctor desktop': older, 'hub proof doctor studio': doctor({ machine: 'studio', plugin: 'dev' }) } })
   const log = createLog({ quiet: true })
   const machines = hubMachines({ map: hubMap, hostEnv: 'env-host', only: ['desktop', 'studio'] })
   const demo = await runDemo({ t3: hub.t3, serve: hub.serve, machines, model: 'claudeAgent/claude-opus-5-5', out: hub.out, log, browser: null, seedTimeoutMs: 10_000, pollMs: 50 })
@@ -197,7 +197,7 @@ test('Row 4 expects mv=1 only from a machine whose doctor goes through /mcp: an 
   const row = (n: number, machine: string) => rows.find((one) => one.n === n && one.machine === machine)
   assert.equal(row(3, 'desktop')?.result, 'fail')
   assert.equal(row(3, 'desktop')?.actual, 'doctor printed no mcp line')
-  assert.equal(row(4, 'desktop')?.expected, 'machine desktop, no mv (its doctor shows no /mcp), harness, thread, title set')
+  assert.equal(row(4, 'desktop')?.expected, 'machine desktop, harness set, mv, thread and title unset (direct inbox)')
   assert.equal(row(4, 'desktop')?.result, 'pass', row(4, 'desktop')?.actual)
 })
 
