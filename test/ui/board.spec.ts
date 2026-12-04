@@ -224,15 +224,23 @@ test.describe('Board on a touch phone', () => {
     await expect(main.getByRole('link', { name: 'Last 7 days' })).toBeVisible()
   })
 
-  for (const changeColumn of [false, true]) {
-    test(`An older match with a pending date ${changeColumn ? 'keeps the column the user picks' : 'opens Done history when confirmed'} @composer`, async ({ page, host }) => {
+  for (const scenario of ['fresh search', 'repeat search', 'unchanged filters', 'change column'] as const) {
+    test(`A pending completion date after ${scenario} @composer`, async ({ page, host }) => {
       const old = new Date(Date.now() - 15 * 86_400_000).toISOString()
       const completed = new Date(Date.now() - 9 * 86_400_000).toISOString()
+      const title = 'Document the restore settings'
+      let showPlanned = scenario === 'repeat search'
       await page.route((url) => url.pathname === '/api/ui/items', async (route) => {
         const response = await route.fetch()
         const body: { threads: ThreadSummary[] } = await response.json()
         const item = body.threads.find(({ message }) => message.labels.rid === seededDone)
-        if (item) item.message.createdAt = old
+        if (item) {
+          item.message.createdAt = old
+          if (showPlanned && new URL(route.request().url()).searchParams.has('q')) {
+            item.message.labels.status = 'open'
+            item.message.labels.stage = 'planned'
+          }
+        }
         await route.fulfill({ response, json: body })
       })
       let releaseHistory = () => {}
@@ -248,29 +256,40 @@ test.describe('Board on a touch phone', () => {
       })
       await page.setViewportSize({ width: 390, height: 844 })
       const main = page.getByRole('main')
+      let beforeApply: string
       try {
-        await open(page, host, board)
-        await main.getByRole('button', { name: 'Filters', exact: true }).click()
+        const q = new URLSearchParams({ q: title })
+        if (scenario === 'unchanged filters') await open(page, host, board + `?${q}&column=done`)
+        else if (scenario === 'repeat search') {
+          await open(page, host, board + `?${q}&column=planned`)
+          await expect(main.getByRole('region', { name: 'Planned', exact: true }).getByRole('link', { name: title })).toBeVisible()
+          showPlanned = false
+          await main.getByRole('link', { name: 'Clear', exact: true }).click()
+          await expect(page).toHaveURL(/column=planned$/)
+        } else await open(page, host, board)
+
+        beforeApply = page.url()
+        await main.getByRole('button', { name: scenario === 'unchanged filters' ? 'Filters (1 active)' : 'Filters', exact: true }).click()
         const dialog = page.getByRole('dialog', { name: 'Filters' })
-        await dialog.getByRole('searchbox', { name: 'Search' }).fill('Document the restore settings')
+        await dialog.getByRole('searchbox', { name: 'Search' }).fill(title)
         await dialog.getByRole('button', { name: 'Show 1 item', exact: true }).click()
         await expect(main.getByRole('radio', { name: 'Done', exact: true })).toBeChecked()
-        await expect(main.getByText('Checking completion dates…')).toBeVisible()
-        if (changeColumn) await main.getByRole('radio', { name: 'Planned', exact: true }).click()
+        if (scenario !== 'repeat search') await expect(main.getByText('Checking completion dates…')).toBeVisible()
+        if (scenario === 'change column') await main.getByRole('radio', { name: 'Planned', exact: true }).click()
       } finally {
         releaseHistory()
       }
 
-      if (changeColumn) {
-        // Wait for the completed lookup to reach the UI. Returning to Done must still show the seven-day preview.
+      if (scenario === 'change column') {
+        // Returning to Done after the read settles must still show the seven-day preview.
         await main.getByRole('radio', { name: 'Done', exact: true }).click()
         await expect(main.getByText('Nothing done in the last 7 days.')).toBeVisible()
         await expect(main.getByRole('link', { name: 'All 1 done' })).toBeVisible()
       } else {
-        await expect(main.getByRole('link', { name: 'Document the restore settings' })).toBeVisible({ timeout: 3_000 })
+        await expect(main.getByRole('link', { name: title })).toBeVisible({ timeout: 3_000 })
         await expect(main.getByRole('link', { name: 'Last 7 days' })).toBeVisible()
         await page.goBack()
-        await expect(page).toHaveURL(/#\/items\/board$/)
+        await expect(page).toHaveURL(beforeApply)
       }
     })
   }

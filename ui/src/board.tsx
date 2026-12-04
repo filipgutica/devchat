@@ -87,18 +87,26 @@ const viewOptions = [
 const listGroups = [{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }] satisfies
   { value: BoardRoute['group']; label: string }[]
 
+type PendingHistory = {
+  href: string
+  matches: ThreadSummary[]
+  replace: boolean
+}
+
 export function BoardView({ view, thread, threads, navigate }: {
   view: BoardRoute; thread: string | null; threads: ThreadSummary[] | undefined
   navigate: (route: Route, options?: { replace?: boolean }) => void
 }) {
   const { filters } = view
-  const pendingHistory = useRef<string | null>(null)
+  const [pendingHistory, setPendingHistory] = useState<PendingHistory | null>(null)
+  const href = routeHref({ view, thread })
   const now = useMemo(() => Date.now(), [threads])
   const cutoff = now - 7 * dayMs
   const matching = useBoardSearch(filters, threads)
   const matches = matching?.threads
   const { project, machine } = filters
-  const items = useMemo(() => matches && filterItems(matches, { project, machine }).sort(byActivity), [matches, project, machine])
+  const filtered = useMemo(() => matches && filterItems(matches, { project, machine }).sort(byActivity), [matches, project, machine])
+  const items = pendingHistory?.href === href ? pendingHistory.matches : filtered
   const recentDone = view.page === 'board' && !view.allDone
   const closures = useClosures(items, recentDone ? cutoff : undefined)
   const datesFailed = items?.some(({ last, message }) => last && groupOf(message.labels) === 'done' &&
@@ -119,9 +127,10 @@ export function BoardView({ view, thread, threads, navigate }: {
   const count = filterCount(filters)
   const scope = [filters.project === null ? '' : projectLabel(filters.project), filters.machine === null ? '' : filters.machine ? machineNames.get(filters.machine) : 'No thread',
     filters.q ? `“${filters.q}”` : ''].filter(Boolean).join(' · ')
-  const change = (next: BoardRoute, { waitForHistory = false } = {}) => {
+  const change = (next: BoardRoute, { historyMatches }: { historyMatches?: ThreadSummary[] | undefined } = {}) => {
     const route = { view: next, thread: null }
-    pendingHistory.current = waitForHistory ? routeHref(route) : null
+    const target = routeHref(route)
+    setPendingHistory(historyMatches ? { href: target, matches: historyMatches, replace: location.hash !== target } : null)
     navigate(route)
   }
   const itemLink = (message: Message) => routeHref({ view, thread: message.labels.rid ?? null })
@@ -144,22 +153,21 @@ export function BoardView({ view, thread, threads, navigate }: {
     return Date.parse(doneAt(item) ?? activityAt(item)) < cutoff
   }
 
-  // Finish the filter application when its results resolve. A new route or user choice cancels it.
+  // The sheet's matches belong to this application. The list may still be reading the new query.
   useEffect(() => {
-    const pending = pendingHistory.current
-    if (!pending) return
-    if (location.hash !== pending) {
-      pendingHistory.current = null
+    if (!pendingHistory) return
+    if (location.hash !== pendingHistory.href) {
+      setPendingHistory(null)
       return
     }
-    if (routeHref({ view, thread }) !== pending || !items) return
-    if (!items.length || items.some((item) => groupOf(item.message.labels) !== 'done' || isRecentDone(item))) {
-      pendingHistory.current = null
+    if (href !== pendingHistory.href) return
+    if (pendingHistory.matches.some(isRecentDone)) {
+      setPendingHistory(null)
       return
     }
-    if (items.every(isHistoricalDone)) {
-      pendingHistory.current = null
-      navigate({ view: { ...view, allDone: true }, thread: null }, { replace: true })
+    if (pendingHistory.matches.every(isHistoricalDone)) {
+      setPendingHistory(null)
+      navigate({ view: { ...view, allDone: true }, thread: null }, { replace: pendingHistory.replace })
     }
   })
 
@@ -173,7 +181,7 @@ export function BoardView({ view, thread, threads, navigate }: {
       .map(({ message }) => groupOf(message.labels)))
     if (matches.length > 0 && visibleGroups.size === 0) {
       const historical = matches.every(isHistoricalDone)
-      change({ ...view, filters: next, column: 'done', allDone: historical }, { waitForHistory: !historical })
+      change({ ...view, filters: next, column: 'done', allDone: historical }, { historyMatches: historical ? undefined : matches })
       return
     }
     const column = visibleGroups.has(view.column) ? view.column : itemGroups.find((group) => visibleGroups.has(group)) ?? view.column

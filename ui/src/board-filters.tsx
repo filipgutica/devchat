@@ -16,7 +16,9 @@ export const filterCount = ({ project, machine, q }: BoardFilters) =>
 
 /** The server searches reply bodies and old revisions, which the item summaries don't carry. */
 export function useBoardSearch({ q, project }: SearchQuery, inventory: ThreadSummary[] | undefined): SearchResult | undefined {
-  const [result, setResult] = useState<SearchResult>()
+  const [result, setResult] = useState<SearchResult>({ q, project })
+  // Leaving a query invalidates its results, including when the same search is started again.
+  if (result.q !== q || result.project !== project) setResult({ q, project })
   useEffect(() => {
     if (!q || !inventory) return
     let current = true
@@ -27,7 +29,7 @@ export function useBoardSearch({ q, project }: SearchQuery, inventory: ThreadSum
         (error: unknown) => {
           if (current) setResult((previous) => ({
             q, project,
-            ...(previous?.q === q && previous.project === project && previous.threads ? { threads: previous.threads } : {}),
+            ...(previous.q === q && previous.project === project && previous.threads ? { threads: previous.threads } : {}),
             error: error instanceof Error ? error.message : String(error),
           }))
         },
@@ -35,7 +37,7 @@ export function useBoardSearch({ q, project }: SearchQuery, inventory: ThreadSum
     }, 180)
     return () => { current = false; window.clearTimeout(timer) }
   }, [q, project, inventory])
-  return q ? result?.q === q && result.project === project ? result : undefined : { q, project, threads: inventory }
+  return q ? result.q === q && result.project === project ? result : undefined : { q, project, threads: inventory }
 }
 
 // The item endpoint caps text search within the selected project before the client can filter by machine.
