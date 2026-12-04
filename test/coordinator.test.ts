@@ -988,6 +988,19 @@ test('The summary state lists deliveries T3 took over a day ago that no ack sett
   assert.doesNotMatch(state, /secret|Never acted/i, 'rids only, and none off the allowlist')
 })
 
+test('The summary does not ask for an acknowledgement for an item launch', async (t) => {
+  const host = await startHost(t)
+  const item = ui(1)
+  const rid = ui(2)
+  await host.write({ kind: 'item', rid: item, text: 'Check the archive', repo: 'example/project' })
+  const root = await host.owner.posted('app:' + item)
+  await host.owner.reply(root.id, { id: 'app:' + rid, text: 'Check the archive', labels: { rid, kind: 'launch', by: 'user', fwd: 'thread-1' } })
+  const { channel, ...record } = deliveryRecord({ id: rid, kind: 'launch', src: rid, root: item, date: localDate(new Date()), nonce: '0123456789abcdef0123456789abcdef' })
+  await host.owner.post(channel, record)
+  host.clock.now = new Date(Date.now() + 2 * day)
+  assert.deepEqual(noAckLines(await host.coordinator().summaryState(localDate(host.clock.now))), [])
+})
+
 test('The summary state lists deliveries with no ack from the last 7 days only, newest first, and none whose message the user resolved', async (t) => {
   const host = await startHost(t)
   // Board stamps posts with the real time; a record's `date` is the host's, which the clock sets.

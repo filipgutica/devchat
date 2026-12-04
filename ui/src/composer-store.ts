@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { UserWrite } from '../../src/shared/layout.ts'
+import type { LaunchWrite, UserWrite } from '../../src/shared/layout.ts'
 import { sendWrite } from './api.ts'
 
 /**
@@ -19,7 +19,7 @@ export type Status =
   /** The board confirmed the write; `stamp` orders it against the page's reads (see `stamp`). */
   | { status: 'saved'; stamp: number }
   /** `retry` is set while the outcome is unknown: the pending write can only be resent or discarded. */
-  | { status: 'error'; message: string; retry: boolean }
+  | { status: 'error'; message: string; retry: boolean; refused?: string }
 
 /** One draft and write. Resolve uses only `status` and `pending`. */
 export type ComposerState = Readonly<{
@@ -30,6 +30,7 @@ export type ComposerState = Readonly<{
   revision: number
   status: Status
   pending: PendingWrite | null
+  lastLaunch?: LaunchWrite
 }>
 
 const empty: ComposerState = Object.freeze({ text: '', bound: null, revision: 0, status: { status: 'idle' as const }, pending: null })
@@ -67,7 +68,7 @@ export async function attemptWrite(key: string, write: PendingWrite, confirmed: 
   const outcome = await sendWrite(write.body)
   if (!outcome.ok) {
     updateComposer(key, () => ({
-      status: { status: 'error', message: outcome.message, retry: !outcome.settled },
+      status: { status: 'error', message: outcome.message, retry: !outcome.settled, ...(outcome.refused ? { refused: outcome.refused } : {}) },
       ...(outcome.settled ? { pending: null } : {}),
     }))
     return false

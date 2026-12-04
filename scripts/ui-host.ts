@@ -164,6 +164,8 @@ export async function startUiHost({
   const bridgeStateFile = join(stateDir, 'bridge-state.json')
   /** How far the bridge's clock runs from the real one: the seed sends one delivery a day early, so its watch has run out. */
   let clockShift = 0
+  /** With `t3`, Send work: the seed's machines, their links, and each machine's projects in the fake. */
+  const sendWork = t3 ? createSendWork({ t3: t3Port, settings: { machines, allowlist } }) : undefined
   const bridge = t3 && createBridge({
     t3: t3Port,
     stateFile: bridgeStateFile,
@@ -171,6 +173,7 @@ export async function startUiHost({
     // A thread's answer comes back through the writer, as on the host (hub plan §3.3).
     mirror: { write: writer.mirror, allowlist },
     machines,
+    ...(sendWork ? { itemLaunch: { check: sendWork.check, serialize: writer.serialize, allowlist } } : {}),
     ...(coordinatorOn ? {
       async coordinatorThread(date: string) {
         if (goneThread) return goneThread
@@ -182,8 +185,6 @@ export async function startUiHost({
   })
   /** With `t3`, the origin fill: a root's title and harness from its T3 thread, once the token works. */
   const origins = t3 && createOriginFill({ t3: t3Port, machines, serialize: writer.serialize })
-  /** With `t3`, Send work: the seed's machines, their links, and each machine's projects in the fake. */
-  const sendWork = t3 ? createSendWork({ t3: t3Port, settings: { machines, allowlist } }) : undefined
 
   // The front server listens first: the app's route needs its port, which is the page's origin.
   const front = createServer((req, res) => void forward(req, res))
@@ -632,6 +633,34 @@ export async function startUiHost({
       await submitVerified({ ...demo, kind: 'start', rid: 'seed-start-seed-export-thread', root: asking, machine: 'laptop', harness: 'codex', thread: 'seed-export-thread' })
       await submit({ ...demo, kind: 'ask', rid: 'seed-ask-export', root: asking, text: 'Keep CSV as the default format?' })
       await pass()
+    },
+    /** Start work states on the dev board, each with its own existing item. */
+    async seedStartWork() {
+      if (!bridge || !sendWork || failing !== null) return
+      const prefix = 'ui-10000000-0000-4000-8000-0000000001'
+      const sample = async (suffix: string, title: string) => {
+        const item = prefix + suffix
+        await writer.writeUser({ kind: 'item', rid: item, repo: 'example/project', text: title })
+        const request = { kind: 'launch' as const, rid: prefix + '1' + suffix.at(-1), item, machine: 'laptop',
+          project: 'seed-project', model: 'codex/gpt-6.2-sol' }
+        const result = await writer.launch(request, () => sendWork.check(request))
+        if ('refused' in result) throw new Error('Start work seed refused: ' + result.refused)
+        return request.rid
+      }
+      await sample('01', 'Run the archive checks')
+      await pass()
+      lostLaunches.add(await sample('02', 'Review the cleanup plan'))
+      await pass()
+      const stopped = await sample('03', 'Retry the backup report')
+      lostLaunches.add(stopped)
+      await pass()
+      await bridge.stop(stopped, prefix + '23')
+      await sample('04', 'Check the archive on laptop')
+      const originalLinks = links
+      links = links.filter(({ environmentId }) => environmentId !== 'env-laptop')
+      await pass()
+      links = originalLinks
+      await sample('05', 'Start the weekly restore check')
     },
     /** More sample work for the cross-project Board and List in `pnpm dev`. */
     async seedBoard() {

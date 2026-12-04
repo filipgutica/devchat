@@ -1,3 +1,10 @@
+export const isUiNamespace = (value: string) => /^ui-/i.test(value)
+
+/** Labels of a Start work reply, written only by the UI route. */
+export function isItemLaunch(labels: Readonly<Record<string, string>>) {
+  return labels.kind === 'launch' && labels.by === 'user' && labels.rid !== undefined && isUiNamespace(labels.rid)
+}
+
 export const attachmentFields = ['machine', 'env', 'thread', 'harness', 'title'] as const
 
 /** An item's attached thread. Legacy roots recorded the thread on the root itself. */

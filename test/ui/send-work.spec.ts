@@ -61,7 +61,7 @@ test('Send work starts a T3 thread from the keyboard, then opens its work item',
   })])
   await page.reload()
   await expect(rootLine(page)).toContainText(/^Started/)
-  await expect(page.getByRole('list', { name: 'Thread root' }).locator('.author')).toHaveText('desktop · Codex · Fix the flaky push test.')
+  await expect(page.getByRole('list', { name: 'Thread root' }).locator('.author')).toHaveText('You → desktop · Codex · Fix the flaky push test.')
 })
 
 test('Send work says what is missing, explains a machine with no repo, and starts nothing until both are there', { tag: '@composer' }, async ({ page, host }) => {

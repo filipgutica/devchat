@@ -322,7 +322,8 @@ export function App() {
             navigate({ view: { kind: 'tracker', page: 'project', repo, q: '' }, thread: null })
             await onSaved('Item captured')
           }} />}
-        {!refused && <SendWorkSheet offline={offline} onStarted={async ({ rid, repo, machine }) => {
+        {!refused && <SendWorkSheet offline={offline} onStarted={async ({ rid, repo, machine, item }) => {
+          if (item !== undefined) return onSaved('Starting on ' + machine)
           // The new work item opens in its repo's Work tab, where its line says it is starting.
           navigate({ view: { kind: 'channel', repo, tab: 'work', resolved: false }, thread: rid })
           await onSaved(`Work sent to ${machine}`)

@@ -495,5 +495,21 @@
         "rootLabels": {"rid": "ui-item-fold", "by": "user", "repo": "example/project", "item": "1", "req": "1:c92f901159f48042efa2954b4b5c51cdacce1c1a6cfb0d9ca43dd7cd55621abc", "status": "open", "stage": "started", "name": "Plan the next handoff."}
       }
     ]
+  },
+  {
+    "name": "a forwarded tracker launch attaches its item",
+    "channel": "work",
+    "steps": [
+      {
+        "post": {"text":"Check the archive.","labels":{"rid":"archive-item","by":"agent","repo":"example/project","item":"1","req":"1:8ae64c832cba330dd12a0f80122a6310af4f3c32d1a3d9179a54fc2178b1b2b4"}},
+        "rootLabels": {"rid":"archive-item","by":"agent","repo":"example/project","item":"1","req":"1:8ae64c832cba330dd12a0f80122a6310af4f3c32d1a3d9179a54fc2178b1b2b4","status":"open","stage":"planned"},
+        "group": "planned"
+      },
+      {
+        "post": {"text":"Check the archive.\n\nThis thread works on devchat item `archive-item` (example/project). Read it with `devchat item show archive-item`. Do not repeat the devchat attempt line or its key in your replies.","labels":{"rid":"ui-00000000-0000-4000-8000-000000000102","by":"user","kind":"launch","fwd":"archive-thread","machine":"laptop","env":"env-laptop","project":"p-1","model":"codex/gpt-6.2-sol","harness":"codex","repo":"example/tools","req":"1:e12ce44ca052c89813d0df6c2427c768aa75998a9bf5e2e9ea7bc6ac6abeccf3","title":"Check the archive · example/project"}},
+        "rootLabels": {"rid":"archive-item","by":"agent","repo":"example/project","item":"1","req":"1:8ae64c832cba330dd12a0f80122a6310af4f3c32d1a3d9179a54fc2178b1b2b4","status":"open","stage":"started","att":"ui-00000000-0000-4000-8000-000000000102","att.machine":"laptop","att.env":"env-laptop","att.thread":"archive-thread","att.harness":"codex","att.title":"Check the archive · example/project"},
+        "group": "in-progress"
+      }
+    ]
   }
 ]

@@ -200,6 +200,47 @@ main:focus { outline: none; }
 .send-work .select::after { content: ""; position: absolute; right: var(--space-3); top: 50%; width: var(--space-2); height: var(--space-2); border-right: 1.5px solid var(--color-muted); border-bottom: 1.5px solid var(--color-muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
 .send-work [data-slot="field"] { justify-items: stretch; }
 .send-work [data-slot="field"] > p > button { vertical-align: baseline; }
+.start-work[data-slot="dialog-content"] {
+  width: min(24rem, calc(100% - 2 * var(--space-4)));
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--color-surface-raised);
+}
+.start-work > :is(header, footer, form) { padding: var(--space-4); }
+.start-work > header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.start-work > form { overflow-y: auto; overscroll-behavior: contain; }
+.start-work .send-work-body { gap: var(--space-3); }
+.start-work > footer { display: flex; flex: 0 0 auto; justify-content: flex-end; }
+.start-destination {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.start-work :is(button, select, textarea, .radio-card) { min-height: var(--control-touch); min-width: var(--control-touch); }
+.start-work button:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+@media (min-width: 801px) {
+  .start-work-backdrop { background: transparent; }
+  .start-work[data-slot="dialog-content"] {
+    inset: clamp(var(--space-4), var(--start-top, 8rem), 42dvh) var(--start-right, var(--space-5)) auto auto;
+    max-height: calc(100dvh - clamp(var(--space-4), var(--start-top, 8rem), 42dvh) - var(--space-4));
+    margin: var(--space-2) 0 0;
+  }
+}
+@media (max-width: 800px) {
+  .start-work[data-slot="dialog-content"] {
+    inset: auto 0 var(--keyboard-inset, 0px);
+    width: 100%;
+    max-height: calc(100dvh - var(--keyboard-inset, 0px) - var(--space-4));
+    margin: 0;
+    border-radius: var(--radius-base) var(--radius-base) 0 0;
+  }
+  .start-work > header { border-block-end: 1px solid var(--color-border-subtle); }
+  .start-work > footer {
+    border-block-start: 1px solid var(--color-border-subtle);
+    padding-block-end: calc(var(--space-4) + env(safe-area-inset-bottom));
+  }
+  .start-work > footer button { width: 100%; }
+}
 .field-note { font-size: var(--text-sm); color: var(--color-muted); }
 
 /* Radio card group, copied from components.html: the native radio owns selection, the label the card surface. */
@@ -273,7 +314,9 @@ main:focus { outline: none; }
   padding: var(--space-1) var(--space-4); border-block-end: 1px solid var(--color-border-subtle);
 }
 .item-pane-content { max-width: 48rem; margin-inline: auto; padding: var(--space-4) var(--space-5); }
-.item-pane-content > :is(h2, .item-sentence, .msg-links, button) { margin-block-end: var(--space-2); }
+.item-pane-content > :is(h2, .item-status-row) { margin-block-end: var(--space-2); }
+.item-status-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.item-status-row > .item-sentence { margin: 0; }
 .item-sentence { font-size: var(--text-lg); overflow-wrap: anywhere; }
 .item-sentence::before {
   content: ''; display: inline-block; width: var(--space-2); height: var(--space-2); border-radius: 50%;
@@ -288,6 +331,7 @@ main:focus { outline: none; }
 .item-conversation { border-block-start: 1px solid var(--color-border-subtle); margin-block-start: var(--space-5); padding-block-start: var(--space-3); }
 .item-conversation > ol, .item-history > ol { display: grid; gap: var(--space-3); }
 .item-conversation li.item-question { background: var(--color-warning-surface); border-radius: var(--radius-base); padding: var(--space-3); }
+.item-status-row > button, .item-conversation .msg-links > button { min-height: var(--control-touch); }
 .item-history { color: var(--color-muted); font-size: var(--text-sm); }
 .item-history li { border-inline-start: 1px solid var(--color-border); padding-inline-start: var(--space-3); }
 .item-pane-foot { padding: var(--space-2) var(--space-4) var(--space-3); }
@@ -322,6 +366,7 @@ main:focus { outline: none; }
   .item-pane { flex: 1; border: 0; }
   .item-pane-scroll { overflow: visible; }
   .item-pane-content { padding-inline: var(--space-4); }
+  .item-status-row { flex-direction: column; align-items: flex-start; }
   .item-pane-foot { position: sticky; bottom: var(--keyboard-inset, 0px); z-index: 1; background: var(--color-bg); }
   .tabbar.tracker-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)) var(--control-touch); }
   .tabbar .tracker-new { color: var(--color-nav-current-text); }

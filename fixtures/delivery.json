@@ -24,6 +24,36 @@
   },
   "records": [
     {
+      "name": "a Start work request on an existing item",
+      "input": {
+        "id": "ui-00000000-0000-4000-8000-000000000102",
+        "kind": "launch",
+        "src": "ui-00000000-0000-4000-8000-000000000102",
+        "root": "archive-item",
+        "date": "2026-12-01",
+        "nonce": "0123456789abcdef0123456789abcdef",
+        "repo": "example/project",
+        "machine": "laptop",
+        "env": "env-laptop"
+      },
+      "record": {
+        "id": "out:ui-00000000-0000-4000-8000-000000000102",
+        "channel": "out",
+        "text": "devchat delivery.",
+        "labels": {
+          "rid": "ui-00000000-0000-4000-8000-000000000102",
+          "kind": "launch",
+          "src": "ui-00000000-0000-4000-8000-000000000102",
+          "root": "archive-item",
+          "date": "2026-12-01",
+          "nonce": "0123456789abcdef0123456789abcdef",
+          "repo": "example/project",
+          "machine": "laptop",
+          "env": "env-laptop"
+        }
+      }
+    },
+    {
       "name": "an order: the user's message root",
       "input": {
         "id": "ui-00000000-0000-4000-8000-000000000001",

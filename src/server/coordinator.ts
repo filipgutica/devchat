@@ -116,10 +116,10 @@ export function createCoordinator({ t3, stateFile, settings, openBoard = () => b
     return { waiting: waiting.sort((a, b) => byAge(a.item, b.item)), quiet: quiet.sort(byAge) }
   }
 
-  /** Whether an `out` record still waits for an ack: a delivery over a day old, not a summary, with no `done` or `undeliverable`, on the allowlist. */
+  /** Whether an `out` record still waits for an ack: an order or answer over a day old with no `done` or `undeliverable`, on the allowlist. */
   const awaitsAck = (record: MessageView) => {
     const { rid, kind, done, undeliverable } = record.labels
-    if (rid === undefined || kind === 'summary' || done !== undefined || undeliverable !== undefined) return false
+    if (rid === undefined || kind === 'summary' || kind === 'launch' || done !== undefined || undeliverable !== undefined) return false
     return now().getTime() - Date.parse(record.createdAt) > day && !offList(record)
   }
 

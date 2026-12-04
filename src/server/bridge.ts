@@ -4,14 +4,15 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, localDate, type DeliveryState } from '../shared/delivery.ts'
-import { boardMarker, boardTextLimit, channels, isStorable, parseDeliveryId } from '../shared/layout.ts'
+import { attemptKey, attemptLine, dataLine, deliveryRecord, envelopeLine, localDate, startFailureReasons, type DeliveryState, type StartFailureReason } from '../shared/delivery.ts'
+import { boardMarker, boardTextLimit, channels, isItemLaunch, isStorable, parseDeliveryId } from '../shared/layout.ts'
 import { createBoardPort, type BoardPort } from './board-port.ts'
 import { guardReason } from './guard.ts'
 import { attachmentOf } from '../shared/items.ts'
-import { launchTitle } from './origins.ts'
+import type { SendWork } from './send-work.ts'
+import { launchTitle, titleLabel } from './origins.ts'
 import { linkState, T3Error, type T3Link, type T3Message, type T3Port, type T3Status } from './t3-port.ts'
-import { canMirrorRepo, channelPages, findOwn, originEnv, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
+import { canMirrorRepo, channelPages, findOwn, foldThread, isAllowlisted, originEnv, readWholeThread, setLabelsUnlessDeleted, withDigest, type StateWriter } from './writer.ts'
 
 /** The channels whose posts can be messages to the coordinator (§13): a todo or a schedule's root never is. */
 const messageChannels = [channels.work, channels.msg] as const
@@ -339,6 +340,8 @@ type BridgeOptions = {
   mirror?: { write: StateWriter['mirror']; allowlist: readonly string[] }
   /** The host's machine map: a root with `machine` and `thread` but no `env` is delivered to the machine it names (`originEnv`). */
   machines?: Readonly<Record<string, string>>
+  /** Item requests repeat the route's check and project their attachment through the writer. */
+  itemLaunch?: { check: SendWork['check']; serialize: StateWriter['serialize']; allowlist: readonly string[] }
 }
 
 /** The newest undeliverable records one deliveries read adds, asked for or not. */
@@ -362,7 +365,7 @@ const standingLimit = 100
  * whose last line carries the attempt's key. Found: it marks and sends nothing. A definite
  * failure clears the attempt and is retried.
  */
-export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), cutoverRetry = 2_000, readLimit = 100, readPages = 50, scanLimit = 500, mirror, machines = {} }: BridgeOptions) {
+export function createBridge({ t3, stateFile, coordinatorThread, summary, openBoard = () => board(), now = () => new Date(), cutoverRetry = 2_000, readLimit = 100, readPages = 50, scanLimit = 500, mirror, machines = {}, itemLaunch }: BridgeOptions) {
   /**
    * The T3 thread a message under this root is answered in (hub plan §3.1): the root's own `thread`,
    * on the machine its `env` names, or for an older root without `env`, the machine map's entry for
@@ -619,13 +622,16 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * root starts, or the coordinator while one is set. An answer under a launch root goes only to the
    * thread it started: before that it waits behind the root, and once the launch stopped it has none.
    */
-  const targeted = (root: MessageView, message: MessageView = root) => originOf(root) !== null
+  const isLaunchReply = (message: MessageView) => !message.deleted && message.re !== null
+    && message.channel === channels.work && isItemLaunch(message.labels)
+
+  const targeted = (root: MessageView, message: MessageView = root) => isLaunchReply(message) || originOf(root) !== null
     || (isLaunchRoot(root) ? message === root : coordinatorThread !== undefined)
 
   /** Whether `message` may be a message to deliver, from its own labels alone: a launch root is one until T3 started its thread. */
   const isCandidate = (message: MessageView) => !message.deleted && message.labels.by === 'user'
     && message.labels.local !== '1' && message.labels.fwd === undefined && message.labels.rid !== undefined
-    && (message.re === null ? message.channel === channels.msg || (isLaunchRoot(message) && !attachmentOf(message.labels)) : message.labels.kind === 'answer')
+    && (message.re === null ? message.channel === channels.msg || (isLaunchRoot(message) && !attachmentOf(message.labels)) : message.labels.kind === 'answer' || isLaunchReply(message))
 
   /**
    * Whether T3 confirms the thread is gone: a read that answers `thread-missing`. Any other
@@ -667,7 +673,9 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     const live = await liveMessage(port, message)
     if (!live) return 'settled'
     const id = message.labels.rid ?? ''
-    if (live.shown === live.root && isLaunchRoot(live.root)) return launch(port, state, live.root)
+    if ((live.shown === live.root && isLaunchRoot(live.root)) || isLaunchReply(live.shown)) {
+      return launch({ port, state, message: live.shown, root: live.root })
+    }
     const record = await recordFor(port, id, live.shown, live.root, runBoundary)
     if (record === 'untargeted' || record === 'unsent') return 'settled'
     if (record === 'no-cutover') return record
@@ -699,9 +707,13 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * turn for the report (§3.3). A launch answer that was lost holds it: no read can find a thread
    * T3 may have started, so only Send again launches again, and that may start a second thread.
    */
-  async function launch(port: BoardPort, state: BridgeState, root: MessageView): Promise<Outcome> {
-    const id = root.labels.rid ?? ''
-    const { env = '', project = '', model = '', repo, machine } = root.labels
+  async function launch({ port, state, message, root }: { port: BoardPort; state: BridgeState; message: MessageView; root: MessageView }): Promise<Outcome> {
+    const id = message.labels.rid ?? ''
+    const rootRid = root.labels.rid ?? ''
+    const { env = '', project = '', model = '', machine } = message.labels
+    const { repo } = root.labels
+    const item = isLaunchReply(message) ? itemLaunch : undefined
+    if (message !== root && !item) throw new Error('item launches require the state writer and route check')
     const existing = await findOwn(port, `out:${id}`)
     let record: string
     if (existing) {
@@ -713,18 +725,45 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       record = existing.id
     } else {
       const { channel, ...input } = deliveryRecord({
-        id, kind: 'launch', src: id, root: id, date: localDate(now()), nonce: randomBytes(16).toString('hex'),
+        id, kind: 'launch', src: id, root: rootRid, date: localDate(now()), nonce: randomBytes(16).toString('hex'),
         ...Object.fromEntries(Object.entries({ repo, machine, env }).filter(([, value]) => value !== undefined)),
       })
       record = (await port.post(channel, withDigest(input))).id
     }
-    const title = launchTitle(root.text)
+    const attempt = state.attempts[id]
+    // A held attempt gets no second dispatch check until the user asks to try again.
+    if (item && !attempt?.started && (!attempt?.tries.length || attempt.resend)) {
+      const checked = repo !== undefined && !isAllowlisted(repo, item.allowlist) ? { refused: 'repo' }
+        : guardReason(message.text) ? { refused: 'guard' } : await item.check({ machine: machine ?? '', project, model })
+      const reason = 'refused' in checked ? checked.refused : checked.env !== env ? 'machine' : null
+      if (reason) {
+        await port.setLabels(record, { set: { undeliverable: reason, ...(attempt?.tries.length ? { unconfirmed: '1' } : {}) } })
+        return 'settled'
+      }
+    }
+    const title = item
+      ? titleLabel(`${launchTitle(message.text)} · ${repo ?? 'Inbox'}`) ?? launchTitle(message.text)
+      : launchTitle(message.text)
     return forward({
       port, state, id, record, env, target: null,
-      call: async (key) => t3.launch({ title, projectId: project, model, message: `${root.text}\n\n${attemptLine(key)}`, clientRequestId: id, ...await onMachine(env) }),
-      // Legacy Send work created a root before its thread existed. Keep that completion write.
-      mark: async ({ threadId }) => setLabelsUnlessDeleted(port, root.id, { set: { thread: threadId ?? '', title, fwd: threadId ?? '' } }),
-      ...(mirrors(root) ? { watch: ({ threadId }: Taken) => ({ root: id, thread: threadId ?? '', env }) } : {}),
+      call: async (key) => t3.launch({ title, projectId: project, model, message: `${message.text}\n\n${attemptLine(key)}`, clientRequestId: id, ...await onMachine(env) }),
+      mark: async ({ threadId }) => {
+        if (!threadId) throw new Error('T3 answered a launch without a thread ID')
+        if (!item) return setLabelsUnlessDeleted(port, root.id, { set: { thread: threadId, title, fwd: threadId } })
+        await item.serialize(async () => {
+          const fresh = await findOwn(port, `app:${id}`)
+          if (!fresh || fresh.deleted) return
+          if (fresh.labels.fwd !== threadId || fresh.labels.title !== title) {
+            await setLabelsUnlessDeleted(port, message.id, { set: { title, fwd: threadId } })
+          }
+          const projected = await foldThread(port, root.id)
+          if (projected.att !== id) {
+            const current = await findOwn(port, `app:${id}`)
+            if (current && !current.deleted) throw new Error('the launch attachment was not projected')
+          }
+        })
+      },
+      ...(mirrors(root) ? { watch: ({ threadId }: Taken) => ({ root: rootRid, thread: threadId ?? '', env }) } : {}),
     })
   }
 
@@ -1204,6 +1243,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
     links = undefined
     timedOut.clear()
     try {
+      if (state !== null) await recoverItemLaunches(port, state)
       status = await t3.status()
       if (status.state !== 'connected' || state === null) return
       const blocked = new Set<string>()
@@ -1214,6 +1254,21 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
       await runWatches(port, state)
     } catch (error) {
       stopped(error)
+    }
+  }
+
+  /** Complete accepted item launches even when both Board cursors already passed their request. */
+  async function recoverItemLaunches(port: BoardPort, state: BridgeState) {
+    for (const [id, attempt] of Object.entries(state.attempts)) {
+      if (!attempt.started) continue
+      const message = await findOwn(port, `app:${id}`)
+      if (!message || message.re === null || !isLaunchReply(message)) continue
+      const { message: root } = await port.readThread(message.re, { limit: 1 })
+      if (!root.deleted) await launch({ port, state, message, root })
+      if (id in state.attempts) {
+        delete state.attempts[id]
+        await writeBridgeState(stateFile, state)
+      }
     }
   }
 
@@ -1324,7 +1379,10 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
   function recordedState(id: string, labels: Record<string, string>, state: BridgeState): DeliveryState {
     const unconfirmed = labels.unconfirmed === '1'
     if (labels.undeliverable === 'given-up') return unconfirmed ? 'given-up-unconfirmed' : 'given-up'
-    if (labels.undeliverable !== undefined) return unconfirmed ? 'unconfirmed' : 'undeliverable'
+    if (unconfirmed && labels.undeliverable !== undefined) return 'unconfirmed'
+    const failure = startFailureReasons.find((reason): reason is StartFailureReason => reason === labels.undeliverable)
+    if (failure) return `start-${failure}`
+    if (labels.undeliverable !== undefined) return 'undeliverable'
     const attempt = state.attempts[id]
     // T3 started the launch's thread; only the root's labels wait for the next run.
     if (attempt?.started) return 'confirming'
@@ -1377,7 +1435,7 @@ export function createBridge({ t3, stateFile, coordinatorThread, summary, openBo
    * root only when one of them could apply.
    */
   async function unrecordedState(port: BoardPort, boundary: Cutover | null, message: MessageView): Promise<DeliveryState | undefined> {
-    if (!isCandidate(message)) return undefined
+    if (!isCandidate(message) || isLaunchReply(message)) return undefined
     const old = beforeCutover(boundary, message) === true
     const answer = message.re !== null && message.channel === channels.work && coordinatorThread === undefined
     if (!old && !answer) return undefined

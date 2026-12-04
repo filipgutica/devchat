@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import { channels, deliveryId, labelValue, rid } from './layout.ts'
+import { channels, deliveryId, labelValue, rid, uiRid } from './layout.ts'
+import { launchRefusalReasons } from './post-refusals.ts'
+
+export const startFailureReasons = [...launchRefusalReasons, 'guard'] as const
+export type StartFailureReason = typeof startFailureReasons[number]
+export type StartFailureState = `start-${StartFailureReason}`
 
 /**
  * A delivery record (§13): the root `out:<delivery id>` in `out`, which only the app writes. The
@@ -49,7 +54,7 @@ const routing = {
 /**
  * A record's labels as the app writes them: the delivery ID as `rid`, `kind`, the message (`src`),
  * its root, the ask it answers (`re`), the date, the thread it goes to (`to`: the root's own `thread`
- * when the root names one, else the coordinator thread; none for a launch, whose `src` is its root), a random `nonce`,
+ * when the root names one, else the coordinator thread; none for a launch), a random `nonce`,
  * and copies of the root's routing labels and `dest`. A summary has no `src`, `root`, or `re`.
  * `done=1` follows an accepted ack; a summary record gets `fwd` once its pointer is sent. The app
  * adds `digest`, as on every post it writes.
@@ -70,7 +75,7 @@ export const deliveryLabelsSchema = z.strictObject({
    * `to-missing`: set by the bridge only when a read confirms the `to` thread is gone. `given-up`:
    * the user chose Stop trying while T3 refused every send. Either way the record keeps its `to`.
    */
-  undeliverable: z.enum(['to-missing', 'given-up']).optional(),
+  undeliverable: z.enum(['to-missing', 'given-up', ...startFailureReasons]).optional(),
   /**
    * Set with `undeliverable`, in the same update, when T3 may have taken a try first: the delivery
    * could not be confirmed either way. A reader ignores it.
@@ -81,8 +86,12 @@ export const deliveryLabelsSchema = z.strictObject({
   ? src === undefined && root === undefined && re === undefined
   : src !== undefined && root !== undefined && (kind === 'answer' || re === undefined)),
 'A summary has no src, root, or re; an order, answer, or launch has src and root, and only an answer has re')
-  .refine(({ kind, src, root, to }) => (kind === 'launch' ? src === root && to === undefined : to !== undefined),
-    'A launch record is its own root\'s and has no to; every other record has to')
+  .refine(({ kind, rid, src, root, to }) => (kind === 'launch'
+    ? to === undefined && src === rid && (src === root || uiRid.safeParse(src).success)
+    : to !== undefined),
+  'A launch names its UI request and has no to; every other record has to')
+  .refine(({ kind, undeliverable }) => undeliverable === undefined || undeliverable === 'to-missing'
+    || undeliverable === 'given-up' || kind === 'launch', 'Only a launch has a start failure')
 export type DeliveryLabels = z.infer<typeof deliveryLabelsSchema>
 
 /** A record's labels, its ID, and for a summary the board state its text carries. */
@@ -128,7 +137,7 @@ export function deliveryRecord({ id, state, ...labels }: DeliveryInput) {
  * - `no-answer`: 24 hours passed without its turn completing; the bridge stopped reading the thread.
  */
 export type DeliveryState = 'waiting' | 'confirming' | 'uncertain' | 'sending' | 'checking' | 'refused' | 'model-unavailable' | 'undeliverable' | 'unconfirmed' | 'given-up' | 'given-up-unconfirmed' | 'offline' | 'link-expired' | 'unsent' | 'untargeted'
-  | 'busy' | 'answered' | 'ended' | 'no-answer'
+  | 'busy' | 'answered' | 'ended' | 'no-answer' | StartFailureState
 /** The host's calendar date, used for delivery records and the daily coordinator. */
 export const localDate = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`

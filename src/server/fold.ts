@@ -1,5 +1,5 @@
 import { attachmentFields } from '../shared/items.ts'
-import { channels } from '../shared/layout.ts'
+import { channels, isItemLaunch } from '../shared/layout.ts'
 
 type Labels = Record<string, string>
 
@@ -11,7 +11,7 @@ export const isStateLabel = (key: string) => key === 'status' || key === 'ask' |
  * The fold's version. Raise it when the fold gives a thread it already folded other labels: the
  * writer then folds every thread again once, so existing roots get them too.
  */
-export const foldVersion = 4
+export const foldVersion = 5
 
 /**
  * A root's state labels from its own labels and its replies' labels, in board log order: the §2
@@ -46,13 +46,16 @@ export function foldState({ channel, root, replies }: { channel: string; root: L
       continue
     }
     // Starting changes metadata even while an answer is pending.
-    if (work && post.kind === 'start') {
+    if (work && (post.kind === 'start' || isItemLaunch(post))) {
+      const launched = post.kind === 'launch'
+      const thread = launched ? post.fwd : post.mv === '1' ? post.thread : undefined
+      if (launched && thread === undefined) continue
       state.stage = 'started'
-      if (state.status === 'done' || state.status === 'dropped') state.status = 'open'
-      if (post.mv === '1' && post.thread !== undefined && post.rid !== undefined) {
+      if (!launched && (state.status === 'done' || state.status === 'dropped')) state.status = 'open'
+      if (thread !== undefined && post.rid !== undefined) {
         state.att = post.rid
         for (const field of attachmentFields) {
-          const value = post[field]
+          const value = field === 'thread' ? thread : post[field]
           if (value === undefined) delete state['att.' + field]
           else state['att.' + field] = value
         }

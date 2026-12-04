@@ -41,6 +41,7 @@ const ui = await startUiHost({ bind, host, loopbackAliases, port: Number(values.
 await ui.seed()
 await ui.seedItems()
 await ui.seedBoard()
+await ui.seedStartWork()
 console.log(`devchat UI: ${ui.urls.join(' or ')}  (local board with sample items; Ctrl+C stops it)`)
 
 const stop = async () => {

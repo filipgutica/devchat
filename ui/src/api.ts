@@ -218,7 +218,7 @@ export function newRid() {
 export type WriteOutcome =
   /** `state` is what the app says came of it, such as `used` for a Send again already sent. */
   | { ok: true; state?: string }
-  | { ok: false; settled: boolean; message: string }
+  | { ok: false; settled: boolean; message: string; refused?: string }
 
 /** The answers that refuse a body for good: an invalid write, a rid conflict, or the text guard. */
 const settles = new Set([400, 409, 422])
@@ -268,9 +268,17 @@ export async function sendWrite(body: UserWrite): Promise<WriteOutcome> {
     return { ok: true, ...(state ? { state } : {}) }
   }
   const launch = body.kind === 'launch'
-  if (launch && (response.status === 503 || response.status === 404)) {
+  const itemLaunch = launch && body.item !== undefined
+  if (launch && !itemLaunch && (response.status === 503 || response.status === 404)) {
     const why = response.status === 404 ? 'T3 is off on this host' : 'T3 didn\'t answer'
     return { ok: false, settled: false, message: `Not started: ${why}. ${kept} is kept; retry to send it once.` }
+  }
+  if (itemLaunch) {
+    const { refused } = await refusalOf(response)
+    if (refused && isPostRefusal(refused)) {
+      const message = refused === 'offline' ? body.machine + ' is offline.' : postRefusals[refused][1]
+      return { ok: false, settled: settles.has(response.status) || refused === 'root' || refused === 't3', message, refused }
+    }
   }
   if (response.status === 503) {
     return { ok: false, settled: false, message: `Not sent: devchat's text guard isn't loaded, so it refuses every write until the host is fixed. ${kept} is kept; retry then.` }

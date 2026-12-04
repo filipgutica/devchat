@@ -1,6 +1,8 @@
 import { Button } from '@ui-sdk/react/button'
 import { createContext, useContext, useRef, useState } from 'react'
-import { attachmentOf } from '../../src/shared/items.ts'
+import { attachmentOf, isItemLaunch } from '../../src/shared/items.ts'
+import type { StartFailureState } from '../../src/shared/delivery.ts'
+import { postRefusals } from '../../src/shared/post-refusals.ts'
 import { newRid, sendWrite, type DeliveryState, type Message, type T3State } from './api.ts'
 import { threadName } from './format.ts'
 import { Icon } from './icons.tsx'
@@ -25,13 +27,15 @@ export const DeliveriesInView = createContext<Deliveries>({ t3: 'off', t3Off: fa
 
 /** Whether a root is one the user's Send work made, which the bridge starts as a T3 thread (hub plan §3.4). */
 export const isLaunchRoot = (message: Message) => message.re === null && message.channel === 'work' && message.labels.by === 'user' && message.labels.mv === '1'
+export const isLaunchReply = (message: Message) => message.re !== null && message.channel === 'work' && isItemLaunch(message.labels)
 
 /**
  * Whether the bridge forwards this kind of post: the user's message root in `msg`, the user's answer
  * in `msg` or `work`, or a Send work root, which it starts.
  */
 export const isUserMessage = (message: Message) => message.labels.by === 'user'
-  && (message.re === null ? message.channel === 'msg' || isLaunchRoot(message) : message.labels.kind === 'answer' && (message.channel === 'msg' || message.channel === 'work'))
+  && (message.re === null ? message.channel === 'msg' || isLaunchRoot(message)
+    : isLaunchReply(message) || (message.labels.kind === 'answer' && (message.channel === 'msg' || message.channel === 'work')))
 
 /** The states only a delivery to the root's own thread has: not sent while its machine can't be reached, and after T3 took it. */
 type OriginState = 'offline' | 'link-expired' | WatchState
@@ -46,7 +50,7 @@ const watchText: Record<WatchState, string> = {
 const isWatchState = (state: DeliveryState | undefined): state is WatchState => state !== undefined && Object.hasOwn(watchText, state)
 
 /** The line each delivery state reads, but `waiting` and the states only an origin delivery has, which read by where it goes. */
-const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string> = {
+const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState | StartFailureState>, string> = {
   confirming: 'Waiting for T3 to confirm',
   uncertain: 'Delivery uncertain',
   sending: 'Sending again',
@@ -63,6 +67,23 @@ const stateText: Record<Exclude<DeliveryState, 'waiting' | OriginState>, string>
   unsent: 'Not sent: sent before devchat could deliver it. Send it again.',
   // An answer whose root names no thread, with no coordinator set: it stays on the board.
   untargeted: 'Saved. No thread to deliver to.',
+}
+
+const startFailureText: Record<StartFailureState, (machine: string) => string> = {
+  'start-offline': (machine) => machine + ' is offline.',
+  'start-link-expired': () => postRefusals['link-expired'][1],
+  'start-project': () => postRefusals.project[1],
+  'start-repo': () => postRefusals.repo[1],
+  'start-model': () => postRefusals.model[1],
+  'start-machine': () => postRefusals.machine[1],
+  'start-guard': () => postRefusals.guard[1],
+  'start-t3': () => postRefusals.t3[1],
+}
+
+export function launchFailure(state: DeliveryState | undefined, machine: string) {
+  if (state === 'given-up') return 'Start stopped.'
+  if (state === 'given-up-unconfirmed' || state === 'unconfirmed') return 'T3 may have started a thread.'
+  return state && Object.hasOwn(startFailureText, state) ? startFailureText[state as StartFailureState](machine) : null
 }
 
 /**
@@ -144,6 +165,11 @@ export function deliveryText(message: Message, { t3, t3Off, states }: Pick<Deliv
   if (!isUserMessage(message)) return null
   if (message.labels.local === '1') return 'Saved to the board'
   if (isLaunchRoot(message)) return launchText(message, message.labels.rid === undefined ? undefined : states[message.labels.rid], t3, now)
+  if (isLaunchReply(message)) {
+    const state = states[message.labels.rid ?? '']
+    if (message.labels.fwd) return state && launchStateText[state] || 'Thread started'
+    return launchFailure(state, message.labels.machine ?? 'The machine') || (state && launchStateText[state]) || 'Start requested'
+  }
   // An answer under Send work's item goes only to the thread it starts, never to the coordinator.
   if (isLaunchRoot(root) && !attachmentOf(root.labels)) {
     const start = root.labels.rid === undefined ? undefined : states[root.labels.rid]
@@ -154,11 +180,12 @@ export function deliveryText(message: Message, { t3, t3Off, states }: Pick<Deliv
   const state = message.labels.rid === undefined ? undefined : states[message.labels.rid]
   if (message.labels.fwd) {
     if (!origin || message.labels.fwd !== target.thread) return 'Sent to the coordinator'
-    return isWatchState(state) ? watchText[state] : origin.sent
+    if (isWatchState(state)) return watchText[state]
+    return attachmentOf(root.labels)?.rid?.startsWith('ui-') ? 'Sent to ' + target.name + ' on ' + target.machine : origin.sent
   }
   if (state === 'offline' || state === 'link-expired') return origin ? origin[state] : null
   if (isWatchState(state)) return null
-  if (state && state !== 'waiting') return stateText[state]
+  if (state && state !== 'waiting' && Object.hasOwn(stateText, state)) return stateText[state as keyof typeof stateText]
   const late = state === 'waiting' && t3 === 'connected' && now - Date.parse(message.createdAt) >= undeliveredAfterMs
   if (origin && state) return late ? origin.late : origin.waiting
   if (late) return 'Not delivered to the coordinator'
@@ -178,7 +205,7 @@ export function Delivery({ message, root = message }: { message: Message; root?:
   const deliveries = useContext(DeliveriesInView)
   const text = deliveryText(message, deliveries, root)
   const target = originTarget(root)
-  const launch = isLaunchRoot(message) && message.labels.att === undefined
+  const launch = isLaunchReply(message) || (isLaunchRoot(message) && message.labels.att === undefined)
   const machine = message.labels.machine ?? 'its machine'
   const attachment = attachmentOf(root.labels)
   // A saved record can predate the attachment. The reply alone cannot identify its target.

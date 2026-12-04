@@ -125,6 +125,9 @@ export const showsOrigin = (message: Message) => message.channel === 'todos' || 
  */
 export function postAuthor(message: Message, root: Message = message) {
   const { by = 'unknown', machine, harness, thread } = message.labels
+  if (message.re === null && message.channel === 'work' && by === 'user' && message.labels.mv === '1' && message.labels.project) {
+    return 'You → ' + originLine(message.labels)
+  }
   const origin = message.re === null && showsOrigin(message) && (by === 'user' || message.labels.att !== undefined || machine !== undefined || harness !== undefined || thread !== undefined)
   return origin ? originLine(message.labels) : readableName(by, attachmentOf(root.labels)?.machine ?? root.labels.machine)
 }

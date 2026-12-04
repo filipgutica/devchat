@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { isGithubRepo } from './github.ts'
 
-export { attachmentOf, groupOf, itemGroups, type ItemGroup } from './items.ts'
+export { attachmentOf, groupOf, isItemLaunch, isUiNamespace, itemGroups, type ItemGroup } from './items.ts'
 
 export const channels = {
   inbox: 'inbox',
@@ -57,8 +57,6 @@ export type Reaction = typeof reactions[number]
  * with `ui-`, ignoring case, so no agent can claim or forge a UI post's rid.
  */
 export const uiRid = z.string().regex(/^ui-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'A UI rid is ui-<lowercase UUID>')
-export const isUiNamespace = (value: string) => /^ui-/i.test(value)
-
 const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/
 const isCalendarDate = (value: string) => {
   const [, year, month, day] = isoDate.exec(value) ?? []
@@ -369,7 +367,8 @@ export const userWriteSchema = z.discriminatedUnion('kind', [
   // text as its first message, on a machine of the host's map (`machine`), in one of that machine's
   // T3 projects (`project`, its ID), with one of the host's launch models (`model`). The route checks
   // all three against T3 and the host's settings before the writer posts the root.
-  z.strictObject({ kind: z.literal('launch'), rid: uiRid, machine: labelValue, project: labelValue, model: labelValue, text }),
+  z.strictObject({ kind: z.literal('launch'), rid: uiRid, machine: labelValue, project: labelValue, model: labelValue, item: rid.optional(), text: text.optional() })
+    .refine(({ item, text }) => item !== undefined || text !== undefined, 'Send work requires text'),
   // The Guidance tab (D3.2): the user's writes on a guidance record, named by its channel and `rid`
   // (`target`). `act` is the record's `act` as the UI showed it, null while unset; a pin carries none (§6).
   z.strictObject({ kind: z.literal('guide-edit'), rid: uiRid, channel: guideChannel, target: guideRecordRid, act: counter.nullable(), text }),

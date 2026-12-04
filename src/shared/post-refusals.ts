@@ -1,6 +1,6 @@
 import type { RefusalReason } from './layout.ts'
 
-export const userWriteRefusals = ['repo', 'root', 're', 'invalid', 'conflict', 'stale', 'unresolved', 'resolved'] as const
+export const userWriteRefusals = ['repo', 'root', 're', 'invalid', 'conflict', 'stale', 'unresolved', 'resolved', 'guard', 'attached', 'starting'] as const
 export type UserWriteRefusal = typeof userWriteRefusals[number]
 
 export const launchRefusalReasons = ['machine', 'model', 'repo', 'project', 'offline', 'link-expired', 't3'] as const
