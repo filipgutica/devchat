@@ -1797,16 +1797,32 @@ test('activation refreshes a stale timer shim and preserves its state path', sys
   const shim = join(home, '.local/bin/devchat')
   const doctor = runTimer(`/bin/sh "${shim}" doctor`)
   assert.match(doctor.stdout, /^ok {3}plugin path file: version 1\.28\.1$/mu)
-  assert.match(doctor.stdout, /^ok {3}sync plugin: .*Run devchat doctor from release 1\.28\.2 or later\.$/mu)
+  assert.match(doctor.stdout, /^FAIL sync plugin: .*cannot verify.*Install devchat 1\.28\.2 or later if needed, then run its doctor\.$/mu)
   assert.doesNotMatch(doctor.stdout, /admin activate/u)
-  assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr)
+  assert.equal(doctor.status, 1, doctor.stdout + doctor.stderr)
   const currentDoctor = await devchatAsync({ args: ['doctor'], script })
   assert.match(currentDoctor.stdout, /^ok {3}sync plugin: 1\.28\.0 /mu)
 
   recordPlugin(join(home, 'removed'), '1.28.1')
   const stalePath = devchat({ args: ['doctor'] })
-  assert.match(stalePath.stdout, /^FAIL plugin path file: stale: .*Run devchat doctor from release 1\.28\.2 or later\.$/mu)
+  assert.match(stalePath.stdout, /^FAIL plugin path file: stale: .*Install devchat 1\.28\.2 or later if needed, then run its doctor\.$/mu)
   assert.doesNotMatch(stalePath.stdout, /admin activate/u)
+})
+
+test('older doctor fails when it cannot verify a newer timer shim', systemdTest, async () => {
+  const updated = copyToCodexCache('1.28.2')
+  const command = await setupTimer(join(updated, 'skills/devchat/scripts/devchat.sh'))
+  writeConfig({ mode: 'off', machine: 'laptop' })
+  recordPlugin(pluginRoot, '1.28.1')
+  rmSync(updated, { recursive: true })
+  const sync = runTimer(command)
+  assert.equal(sync.status, 127, sync.stdout + sync.stderr)
+  assert.match(sync.stderr, /no complete devchat plugin/u)
+
+  const doctor = devchat({ args: ['doctor'] })
+  assert.equal(doctor.status, 1, doctor.stdout + doctor.stderr)
+  assert.match(doctor.stdout, /^FAIL sync plugin: .*cannot verify.*Install devchat 1\.28\.2 or later if needed, then run its doctor\.$/mu)
+  assert.doesNotMatch(doctor.stdout, /admin activate/u)
 })
 
 test('doctor reports a managed timer with a missing or unmanaged shim', systemdTest, async () => {

@@ -3020,7 +3020,7 @@ const syncPluginCheck = ({ shim, shimIsCurrent, cached, env, newerShimAdvice }) 
     if (shim === undefined) return { ok: false, line: 'sync plugin: the devchat shim is missing. Run devchat setup.' }
     return { ok: false, line: `sync plugin: the timer needs a devchat-managed shim at ${shimPath()}. Move the current file or directory aside and run devchat setup.` }
   }
-  if (newerShimAdvice) return { ok: true, line: `sync plugin: the devchat shim comes from a newer release. ${newerShimAdvice}` }
+  if (newerShimAdvice) return { ok: false, line: `sync plugin: this release cannot verify the newer shim's selection. ${newerShimAdvice}` }
   if (!shimIsCurrent) return { ok: false, line: `sync plugin: the devchat shim needs an update. Run ${activationCommand()}` }
   if (!cached) return { ok: false, line: `sync plugin: ${noSyncPlugin}` }
   return { ok: true, line: `sync plugin: ${cached.version} (${cached.launcher})` }
@@ -3039,7 +3039,7 @@ const localChecks = ({ config, env, cwd }) => {
   const shim = hasSyncTimer() ? readManagedFile(shimPath()) : null
   const shimVersion = parseJson(shim?.match(shimVersionLine)?.[1] ?? 'null')
   const newerShimAdvice = shimVersion && isNewerPluginVersion(shimVersion, pluginVersion(pluginRoot))
-    ? `Run devchat doctor from release ${shimVersion} or later.`
+    ? `Install devchat ${shimVersion} or later if needed, then run its doctor.`
     : null
   const shimIsCurrent = Boolean(shim) && !newerShimAdvice && shim === refreshedShimScript(shim)
   const cached = shimIsCurrent ? resolveSyncPlugin() : null
